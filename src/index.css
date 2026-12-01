@@ -1,0 +1,172 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: #F4F6F9;
+    color: #0F172A;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp light scrollbars for high-density POS register & back-office tables */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.5);
+}
+
+/* Dedicated 80mm Thermal Receipt, A4 Invoice, and Sticky Barcode Label print styles */
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .printable-area,
+  .printable-area *,
+  .printable-thermal-80mm,
+  .printable-thermal-80mm *,
+  .printable-a4-invoice,
+  .printable-a4-invoice *,
+  .printable-barcode-labels,
+  .printable-barcode-labels * {
+    visibility: visible !important;
+  }
+
+  .printable-area {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 12mm !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .printable-thermal-80mm {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 80mm !important;
+    max-width: 80mm !important;
+    margin: 0 !important;
+    padding: 3mm 4mm !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .printable-a4-invoice {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 210mm !important;
+    max-width: 210mm !important;
+    min-height: 297mm !important;
+    margin: 0 !important;
+    padding: 14mm !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .printable-barcode-labels {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: var(--lbl-paper-width, 58mm) !important;
+    max-width: var(--lbl-paper-width, 58mm) !important;
+    margin: 0 !important;
+    padding-top: var(--lbl-margin-top, 0mm) !important;
+    padding-right: var(--lbl-margin-right, 0mm) !important;
+    padding-bottom: var(--lbl-margin-bottom, 0mm) !important;
+    padding-left: var(--lbl-margin-left, 0mm) !important;
+    box-sizing: border-box !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .printable-barcode-labels .printable-barcode-grid {
+    display: grid !important;
+    grid-template-columns: repeat(var(--lbl-cols, 1), var(--lbl-width, 50mm)) !important;
+    gap: var(--lbl-gap, 2mm) !important;
+    justify-content: start !important;
+    align-content: start !important;
+  }
+
+  .printable-barcode-labels .barcode-label-card {
+    width: var(--lbl-width, 50mm) !important;
+    height: var(--lbl-height, 25mm) !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+  }
+
+  .printable-barcode-labels[data-paper-preset="a4"] .barcode-label-card {
+    border: 0.25pt solid #cbd5e1 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}

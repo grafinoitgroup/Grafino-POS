@@ -1,0 +1,1274 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Award,
+  Banknote,
+  BookOpen,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  Copy,
+  CreditCard,
+  Download,
+  MessageCircle,
+  Plus,
+  Printer,
+  Search,
+  Send,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  UserPlus,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { usePOS } from '../../context/POSContext';
+import type {
+  AroniumDocument,
+  Entity,
+  PaymentMethod,
+  PaymentSplit,
+  ReceiptPaperSize,
+} from '../../types/pos';
+import {
+  calculateCartTotals,
+  calculatePaymentSummary,
+  formatMoney,
+  roundMoney,
+} from '../../utils/posEngine';
+import {
+  buildReceiptWhatsAppMessage,
+  buildWhatsAppShareUrl,
+  executeReceiptDirectPrint,
+  saveReceiptAsA4Pdf,
+} from '../../utils/receiptPrinter';
+import { addDaysIsoDate } from '../../utils/udharEngine';
+import { A4InvoiceView, ThermalReceipt80mm } from '../print/ReceiptPrintViews';
+
+interface PaymentModalProps {
+  initialMethod?: PaymentMethod;
+  completedSale: AroniumDocument | null;
+  onSaleCompleted: (sale: AroniumDocument) => void;
+  onClose: () => void;
+}
+
+export const PaymentModal: React.FC<PaymentModalProps> = ({
+  initialMethod = 'cash',
+  completedSale,
+  onSaleCompleted,
+  onClose,
+}) => {
+  const {
+    cartItems,
+    cartDiscount,
+    priceTier,
+    taxExempt,
+    setTaxExempt,
+    promotions,
+    attachedCustomer,
+    attachCustomer,
+    customers,
+    saveEntity,
+    completeSale,
+    activeBranch,
+    settings,
+    showToast,
+  } = usePOS();
+
+  const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>(initialMethod);
+  const [payments, setPayments] = useState<PaymentSplit[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [printingReceipt, setPrintingReceipt] = useState(false);
+  const [whatsAppPanelOpen, setWhatsAppPanelOpen] = useState(false);
+  const [whatsAppPhone, setWhatsAppPhone] = useState('');
+  const [showWhatsAppPreview, setShowWhatsAppPreview] = useState(false);
+  const [copiedWhatsAppMsg, setCopiedWhatsAppMsg] = useState(false);
+  const receiptPreviewRef = useRef<HTMLDivElement | null>(null);
+  const autoPrintedDocIdRef = useRef<string | null>(null);
+
+  // Udhar / Credit Customer inline selector & quick-add state
+  const [localSelectedCustomer, setLocalSelectedCustomer] = useState<Entity | null>(null);
+  const [showCustomerPicker, setShowCustomerPicker] = useState<boolean>(false);
+  const [customerSearch, setCustomerSearch] = useState<string>('');
+  const [showQuickAddCustomer, setShowQuickAddCustomer] = useState<boolean>(false);
+  const [newCustName, setNewCustName] = useState<string>('');
+  const [newCustPhone, setNewCustPhone] = useState<string>('');
+  const [newCustAddress, setNewCustAddress] = useState<string>('');
+  const [newCustLimit, setNewCustLimit] = useState<string>('1000');
+  const [savingCustomer, setSavingCustomer] = useState<boolean>(false);
+
+  // Promised payment date & note for Credit / Udhar
+  const [promiseDate, setPromiseDate] = useState<string>(() => addDaysIsoDate(7));
+  const [promiseNote, setPromiseNote] = useState<string>('');
+
+  const effectiveCustomer = useMemo(() => {
+    if (attachedCustomer) return attachedCustomer;
+    if (localSelectedCustomer) {
+      return customers.find((c) => c.id === localSelectedCustomer.id) ?? localSelectedCustomer;
+    }
+    return null;
+  }, [attachedCustomer, localSelectedCustomer, customers]);
+
+  useEffect(() => {
+    setSelectedMethod(initialMethod);
+    if (initialMethod === 'credit' && !attachedCustomer) {
+      setShowCustomerPicker(true);
+    }
+  }, [initialMethod, attachedCustomer]);
+
+  const liveTotals = useMemo(
+    () => calculateCartTotals(cartItems, cartDiscount, priceTier, taxExempt, promotions),
+    [cartItems, cartDiscount, priceTier, taxExempt, promotions]
+  );
+
+  const summary = useMemo(
+    () => calculatePaymentSummary(liveTotals.grandTotal, payments),
+    [liveTotals.grandTotal, payments]
+  );
+
+  const [tenderInput, setTenderInput] = useState<string>(liveTotals.grandTotal.toFixed(2));
+
+  useEffect(() => {
+    setTenderInput(summary.remainingDue > 0 ? summary.remainingDue.toFixed(2) : '0.00');
+  }, [summary.remainingDue]);
+
+  useEffect(() => {
+    if (!completedSale) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const targetTag = (e.target as HTMLElement | null)?.tagName;
+      if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [completedSale, onClose]);
+
+  const enabledMethods = useMemo(() => {
+    const configured = settings.customPaymentMethods?.filter((m) => m.enabled) ?? [];
+    if (configured.length > 0) {
+      return configured.map((m) =>
+        m.code === 'credit' ? { ...m, name: 'Credit / Udhar', requiresCustomer: true } : m
+      );
+    }
+    return [
+      { id: 'pm-cash', code: 'cash', name: 'Cash', enabled: true, isBuiltIn: true },
+      { id: 'pm-card', code: 'card', name: 'Credit / Debit Card', enabled: true, isBuiltIn: true },
+      { id: 'pm-mobile', code: 'mobile', name: 'Mobile Wallet', enabled: true, isBuiltIn: true },
+      {
+        id: 'pm-credit',
+        code: 'credit',
+        name: 'Credit / Udhar',
+        enabled: true,
+        isBuiltIn: true,
+        requiresCustomer: true,
+      },
+      {
+        id: 'pm-loyalty',
+        code: 'loyalty',
+        name: 'Loyalty Points',
+        enabled: true,
+        isBuiltIn: true,
+        requiresCustomer: true,
+      },
+    ];
+  }, [settings.customPaymentMethods]);
+
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    const list = customers.filter((c) => c.isCustomer);
+    if (!q) return list;
+    return list.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        c.code.toLowerCase().includes(q)
+    );
+  }, [customers, customerSearch]);
+
+  const pointValue = settings.loyaltyPointValue || 0.05;
+  const maxLoyaltyCashValue = effectiveCustomer
+    ? roundMoney(effectiveCustomer.loyaltyPoints * pointValue)
+    : 0;
+  const availableCreditRoom = effectiveCustomer
+    ? roundMoney(Math.max(0, effectiveCustomer.creditLimit - effectiveCustomer.creditBalance))
+    : 0;
+
+  const alreadyAllocatedCredit = roundMoney(
+    payments.filter((p) => p.method === 'credit').reduce((s, p) => s + p.amount, 0)
+  );
+  const alreadyAllocatedLoyalty = roundMoney(
+    payments.filter((p) => p.method === 'loyalty').reduce((s, p) => s + p.amount, 0)
+  );
+  const hasCreditIntent = selectedMethod === 'credit' || alreadyAllocatedCredit > 0;
+
+  const getMethodIcon = (code: string) => {
+    if (code === 'cash') return Banknote;
+    if (code === 'card') return CreditCard;
+    if (code === 'mobile') return Smartphone;
+    if (code === 'credit') return BookOpen;
+    if (code === 'loyalty') return Award;
+    return Wallet;
+  };
+
+  const handleSelectCustomerInline = (cust: Entity) => {
+    setLocalSelectedCustomer(cust);
+    attachCustomer(cust.id);
+    setShowCustomerPicker(false);
+    setShowQuickAddCustomer(false);
+    setValidationError(null);
+  };
+
+  const handleQuickAddCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newCustName.trim();
+    const phone = newCustPhone.trim();
+    if (!name) {
+      setValidationError('Please enter the customer name.');
+      return;
+    }
+    if (!phone) {
+      setValidationError('Please enter the customer phone number for Udhar tracking.');
+      return;
+    }
+    const parsedLimit = Math.max(0, Number.parseFloat(newCustLimit) || 1000);
+    setSavingCustomer(true);
+    setValidationError(null);
+    try {
+      const created: Entity = {
+        id: `cust-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        name,
+        code: `UDH-${String(customers.length + 101).padStart(4, '0')}`,
+        phone,
+        email: '',
+        address: newCustAddress.trim() || undefined,
+        isCustomer: true,
+        isSupplier: false,
+        defaultTier: priceTier,
+        creditLimit: parsedLimit,
+        creditBalance: 0,
+        loyaltyPoints: 0,
+        creditHistory: [],
+      };
+      await saveEntity(created);
+      setLocalSelectedCustomer(created);
+      attachCustomer(created.id);
+      setNewCustName('');
+      setNewCustPhone('');
+      setNewCustAddress('');
+      setNewCustLimit('1000');
+      setShowQuickAddCustomer(false);
+      setShowCustomerPicker(false);
+    } finally {
+      setSavingCustomer(false);
+    }
+  };
+
+  const validateAndBuildSplit = (method: PaymentMethod, amount: number): PaymentSplit | null => {
+    setValidationError(null);
+    const clean = roundMoney(amount);
+    if (clean <= 0) {
+      setValidationError('Enter an amount greater than $0.00.');
+      return null;
+    }
+
+    const methodDef = enabledMethods.find((m) => m.code === method);
+    if (
+      (method === 'credit' || method === 'loyalty' || methodDef?.requiresCustomer) &&
+      !effectiveCustomer
+    ) {
+      setShowCustomerPicker(true);
+      setValidationError(
+        method === 'credit'
+          ? 'Select an existing customer or add a new customer below before recording Credit / Udhar.'
+          : 'Select a customer first to redeem Loyalty Points.'
+      );
+      return null;
+    }
+
+    if (method === 'credit' && effectiveCustomer) {
+      const remainingCreditRoom = roundMoney(availableCreditRoom - alreadyAllocatedCredit);
+      if (effectiveCustomer.creditLimit > 0 && clean > remainingCreditRoom + 0.001) {
+        setValidationError(
+          `Exceeds ${effectiveCustomer.name}'s available Udhar limit (${formatMoney(
+            remainingCreditRoom
+          )} available of ${formatMoney(effectiveCustomer.creditLimit)}).`
+        );
+        return null;
+      }
+    }
+
+    let pointsRedeemed: number | undefined;
+    if (method === 'loyalty' && effectiveCustomer) {
+      const remainingLoyaltyVal = roundMoney(maxLoyaltyCashValue - alreadyAllocatedLoyalty);
+      if (clean > remainingLoyaltyVal + 0.001) {
+        setValidationError(
+          `Available loyalty balance is ${formatMoney(remainingLoyaltyVal)} (${
+            effectiveCustomer.loyaltyPoints
+          } pts).`
+        );
+        return null;
+      }
+      pointsRedeemed = Math.ceil(clean / pointValue);
+    }
+
+    return {
+      id: `pay-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      method,
+      label: method === 'credit' ? 'Credit / Udhar' : methodDef?.name ?? method,
+      amount: clean,
+      pointsRedeemed,
+      reference:
+        method === 'card'
+          ? 'EMV TERMINAL'
+          : method === 'mobile'
+            ? 'NFC WALLET'
+            : method === 'credit'
+              ? `UDHAR · ${effectiveCustomer?.code ?? ''}${
+                  promiseDate ? ` · Due ${promiseDate}` : ''
+                }`
+              : method === 'loyalty'
+                ? `${pointsRedeemed ?? 0} PTS`
+                : undefined,
+      note: method === 'credit' && promiseNote.trim() ? promiseNote.trim() : undefined,
+    };
+  };
+
+  const addPaymentSplit = (method: PaymentMethod, amount: number) => {
+    const split = validateAndBuildSplit(method, amount);
+    if (!split) return;
+    setPayments((prev) => [...prev, split]);
+  };
+
+  const handleAddCurrentTender = (e: React.FormEvent) => {
+    e.preventDefault();
+    const val = Number.parseFloat(tenderInput);
+    if (Number.isNaN(val) || val <= 0) return;
+    addPaymentSplit(selectedMethod, val);
+  };
+
+  const handleQuickCash = (bill: number) => {
+    setSelectedMethod('cash');
+    addPaymentSplit('cash', bill);
+  };
+
+  const handlePutRemainingOnUdhar = () => {
+    setSelectedMethod('credit');
+    if (!effectiveCustomer) {
+      setShowCustomerPicker(true);
+      setValidationError('Select or add a customer first to put the remaining balance on Credit / Udhar.');
+      return;
+    }
+    if (summary.remainingDue > 0) {
+      addPaymentSplit('credit', summary.remainingDue);
+    }
+  };
+
+  const handleFinalize = async () => {
+    setValidationError(null);
+    let finalPayments = payments;
+    if (!summary.isSettled) {
+      const val = Number.parseFloat(tenderInput);
+      if (!Number.isNaN(val) && val > 0) {
+        const split = validateAndBuildSplit(selectedMethod, val);
+        if (!split) return;
+        const candidate = [...payments, split];
+        const candidateSummary = calculatePaymentSummary(liveTotals.grandTotal, candidate);
+        if (!candidateSummary.isSettled) {
+          setValidationError(
+            `Still short by ${formatMoney(
+              candidateSummary.remainingDue
+            )}. Add another split or put the remaining balance on Credit / Udhar.`
+          );
+          return;
+        }
+        finalPayments = candidate;
+      } else {
+        return;
+      }
+    }
+
+    const usesCredit = finalPayments.some((p) => p.method === 'credit');
+    if (usesCredit && !effectiveCustomer) {
+      setShowCustomerPicker(true);
+      setValidationError('A customer is required to complete a Credit / Udhar sale.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const sale = await completeSale(finalPayments, taxExempt, {
+        dueDate: usesCredit ? promiseDate : undefined,
+        promiseNote: usesCredit ? promiseNote : undefined,
+        customerOverride: effectiveCustomer,
+      });
+      onSaleCompleted(sale);
+    } catch (err) {
+      setValidationError(err instanceof Error ? err.message : 'Transaction failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const canFinalizeNow = useMemo(() => {
+    if (summary.isSettled) return true;
+    const val = Number.parseFloat(tenderInput);
+    if (Number.isNaN(val) || val <= 0) return false;
+    return roundMoney(summary.totalPaid + val) >= liveTotals.grandTotal;
+  }, [summary, tenderInput, liveTotals.grandTotal]);
+
+  const configuredPaperSize: ReceiptPaperSize = settings.receiptPaperSize || '80mm';
+  const configuredPaperLabel =
+    configuredPaperSize === '58mm'
+      ? '58 mm'
+      : configuredPaperSize === 'a4'
+        ? 'A4'
+        : '80 mm';
+  const configuredPrinterLabel =
+    settings.receiptPrinterId && settings.receiptPrinterId !== 'pdf'
+      ? settings.receiptPrinterName || settings.receiptPrinterId.replace(/^(pc:|usb:)/, '')
+      : 'Save as PDF';
+
+  const handleDirectPrintReceipt = useCallback(async () => {
+    if (!completedSale || printingReceipt) return;
+    setPrintingReceipt(true);
+    try {
+      const svgEl = receiptPreviewRef.current?.querySelector('svg') ?? null;
+      const result = await executeReceiptDirectPrint({
+        document: completedSale,
+        branch: activeBranch,
+        settings,
+        paperSize: configuredPaperSize,
+        barcodeSvgEl: svgEl,
+      });
+
+      if (result.mode === 'pc-bridge' || result.mode === 'webusb') {
+        showToast(
+          'success',
+          `Receipt (${configuredPaperLabel}) sent directly to ${result.printerName}`
+        );
+      } else if (result.mode === 'pdf-fallback') {
+        showToast(
+          'warning',
+          `Printer "${result.printerName}" is not reachable. Saved receipt PDF (${result.filename}) instead.`
+        );
+      } else {
+        showToast(
+          'success',
+          `Saved ${configuredPaperLabel} receipt PDF: ${result.filename}`
+        );
+      }
+    } finally {
+      setPrintingReceipt(false);
+    }
+  }, [
+    completedSale,
+    printingReceipt,
+    activeBranch,
+    settings,
+    configuredPaperSize,
+    configuredPaperLabel,
+    showToast,
+  ]);
+
+  const handleSaveA4Pdf = useCallback(() => {
+    if (!completedSale) return;
+    const svgEl = receiptPreviewRef.current?.querySelector('svg') ?? null;
+    const { filename } = saveReceiptAsA4Pdf({
+      document: completedSale,
+      branch: activeBranch,
+      settings,
+      barcodeSvgEl: svgEl,
+    });
+    showToast('success', `Saved A4 PDF: ${filename}`);
+  }, [completedSale, activeBranch, settings, showToast]);
+
+  // Pre-fill customer phone for WhatsApp share when sale completes
+  useEffect(() => {
+    if (!completedSale) {
+      setWhatsAppPanelOpen(false);
+      setShowWhatsAppPreview(false);
+      setCopiedWhatsAppMsg(false);
+      return;
+    }
+    const matchedCustomer = completedSale.customerId
+      ? customers.find((c) => c.id === completedSale.customerId)
+      : effectiveCustomer;
+    setWhatsAppPhone(matchedCustomer?.phone?.trim() || '');
+  }, [completedSale, customers, effectiveCustomer]);
+
+  const whatsAppMessage = useMemo(() => {
+    if (!completedSale) return '';
+    return buildReceiptWhatsAppMessage({
+      document: completedSale,
+      branch: activeBranch,
+      settings,
+    });
+  }, [completedSale, activeBranch, settings]);
+
+  const whatsAppShareUrl = useMemo(() => {
+    if (!whatsAppMessage) return 'https://wa.me/';
+    return buildWhatsAppShareUrl(whatsAppMessage, whatsAppPhone);
+  }, [whatsAppMessage, whatsAppPhone]);
+
+  const handleCopyWhatsAppMessage = useCallback(async () => {
+    if (!whatsAppMessage) return;
+    try {
+      await navigator.clipboard.writeText(whatsAppMessage);
+      setCopiedWhatsAppMsg(true);
+      showToast('success', 'Billing receipt message copied for WhatsApp');
+      window.setTimeout(() => setCopiedWhatsAppMsg(false), 1800);
+    } catch {
+      showToast('warning', 'Unable to copy automatically. Use Send on WhatsApp directly.');
+    }
+  }, [whatsAppMessage, showToast]);
+
+  // Trigger silent direct print automatically if enabled in Settings
+  useEffect(() => {
+    if (!completedSale || !settings.autoPrintReceipt) return;
+    if (autoPrintedDocIdRef.current === completedSale.id) return;
+    autoPrintedDocIdRef.current = completedSale.id;
+    const timer = window.setTimeout(() => {
+      void handleDirectPrintReceipt();
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [completedSale, settings.autoPrintReceipt, handleDirectPrintReceipt]);
+
+  // --- Post-Sale Receipt Popup: Direct Print (Configured Printer & Size) + Save PDF (A4) ---
+  if (completedSale) {
+    const completedUdharAmt = roundMoney(
+      completedSale.payments
+        .filter((p) => p.method === 'credit')
+        .reduce((s, p) => s + p.amount, 0)
+    );
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Sale Completed Receipt"
+      >
+        <div
+          className={`w-full ${
+            configuredPaperSize === 'a4' ? 'max-w-4xl' : 'max-w-xl'
+          } bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xl flex flex-col max-h-[92vh] transition-all text-slate-900`}
+        >
+          <div className="no-print px-5 py-3.5 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="font-display text-base font-bold text-slate-900 truncate">
+                  {completedUdharAmt > 0 ? 'Udhar Sale Recorded' : 'Sale Settled'} ·{' '}
+                  <span className="font-mono">{completedSale.documentNumber}</span>
+                </h2>
+                <p className="text-xs text-emerald-800 font-mono tabular-nums truncate">
+                  Total {formatMoney(completedSale.grandTotal)}
+                  {completedUdharAmt > 0
+                    ? ` · Paid Now ${formatMoney(completedSale.totalPaid)} · Credit/Udhar ${formatMoney(
+                        completedUdharAmt
+                      )}${completedSale.dueDate ? ` (Promised ${completedSale.dueDate})` : ''}`
+                    : ` · Change Due ${formatMoney(completedSale.changeDue)}`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <div
+                data-testid="receipt-popup-printer-meta"
+                className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border border-emerald-200 text-[11px] font-medium text-slate-700"
+              >
+                <Printer className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+                <span className="max-w-[160px] truncate">{configuredPrinterLabel}</span>
+                <span className="text-slate-300">|</span>
+                <span className="font-mono font-bold text-slate-900">{configuredPaperLabel}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close receipt preview"
+                className="w-8 h-8 rounded-lg hover:bg-emerald-100 flex items-center justify-center text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div ref={receiptPreviewRef} className="p-5 overflow-y-auto flex-1 bg-slate-100">
+            {configuredPaperSize === 'a4' ? (
+              <A4InvoiceView
+                document={completedSale}
+                branch={activeBranch}
+                settings={settings}
+              />
+            ) : (
+              <ThermalReceipt80mm
+                document={completedSale}
+                branch={activeBranch}
+                settings={settings}
+                paperSize={configuredPaperSize}
+              />
+            )}
+          </div>
+
+          <div className="no-print px-5 py-4 bg-white border-t border-slate-200 space-y-3">
+            {whatsAppPanelOpen && (
+              <div
+                data-testid="whatsapp-share-panel"
+                className="rounded-lg bg-emerald-50/70 border border-emerald-200 p-3 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
+                    <MessageCircle className="w-4 h-4 text-[#25D366] shrink-0" />
+                    <span>Share Billing Receipt &amp; Thank-You via WhatsApp</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowWhatsAppPreview((prev) => !prev)}
+                    className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 underline underline-offset-2 cursor-pointer"
+                  >
+                    {showWhatsAppPreview ? 'Hide Message' : 'Preview Message'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                  <input
+                    type="tel"
+                    data-testid="input-whatsapp-phone"
+                    value={whatsAppPhone}
+                    onChange={(e) => setWhatsAppPhone(e.target.value)}
+                    placeholder="Customer WhatsApp (e.g. +923001234567) or leave blank"
+                    className="flex-1 min-w-[200px] h-9 px-3 rounded-lg bg-white border border-emerald-300 text-xs font-mono text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:border-[#128C7E]"
+                  />
+                  <a
+                    href={whatsAppShareUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="link-send-whatsapp"
+                    onClick={() =>
+                      showToast(
+                        'success',
+                        whatsAppPhone.trim()
+                          ? `Opening WhatsApp for ${whatsAppPhone.trim()} with billing details`
+                          : 'Opening WhatsApp with billing receipt & thank-you message'
+                      )
+                    }
+                    className="h-9 px-3.5 rounded-lg bg-[#25D366] hover:bg-[#1FB859] text-white text-xs font-bold whitespace-nowrap inline-flex items-center justify-center gap-1.5 shadow-2xs transition-colors"
+                  >
+                    <Send className="w-3.5 h-3.5 shrink-0" />
+                    <span>Send on WhatsApp</span>
+                  </a>
+                  <button
+                    type="button"
+                    data-testid="btn-copy-whatsapp-message"
+                    onClick={() => void handleCopyWhatsAppMessage()}
+                    className="h-9 px-3 rounded-lg bg-white hover:bg-emerald-50 border border-emerald-300 text-xs font-semibold text-emerald-900 whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedWhatsAppMsg ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {showWhatsAppPreview && (
+                  <pre className="max-h-36 overflow-y-auto rounded-md bg-white border border-emerald-200 p-2.5 text-[11px] font-mono text-slate-700 whitespace-pre-wrap leading-relaxed">
+                    {whatsAppMessage}
+                  </pre>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="btn-direct-print-receipt"
+                disabled={printingReceipt}
+                onClick={() => void handleDirectPrintReceipt()}
+                className="flex-1 h-11 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-xs font-bold text-white whitespace-nowrap flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Printer className="w-4 h-4 shrink-0" />
+                <span>
+                  {printingReceipt
+                    ? 'Sending to Printer...'
+                    : `Print Receipt (${configuredPaperLabel})`}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="btn-whatsapp-receipt"
+                aria-expanded={whatsAppPanelOpen}
+                onClick={() => setWhatsAppPanelOpen((prev) => !prev)}
+                className={`h-11 px-3.5 rounded-lg border text-xs font-bold whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  whatsAppPanelOpen
+                    ? 'bg-[#25D366] border-[#1FB859] text-white'
+                    : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-[#075E54]'
+                }`}
+              >
+                <MessageCircle
+                  className={`w-4 h-4 shrink-0 ${
+                    whatsAppPanelOpen ? 'text-white' : 'text-[#25D366]'
+                  }`}
+                />
+                <span>WhatsApp</span>
+              </button>
+              <button
+                type="button"
+                data-testid="btn-save-receipt-a4-pdf"
+                onClick={handleSaveA4Pdf}
+                className="h-11 px-3.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-800 whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <span>Save PDF (A4)</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-11 px-4 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white font-display font-bold text-sm whitespace-nowrap cursor-pointer"
+              >
+                New Sale (Enter)
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Order Payment"
+    >
+      <div className="w-full max-w-4xl bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xl text-slate-900 max-h-[94vh] flex flex-col">
+        {/* Header */}
+        <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-4 shrink-0">
+          <div>
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Multi-Tender Checkout Settlement
+            </h2>
+            <p className="text-xs text-slate-500">
+              Supports full payment, split tenders, and partial payment with remaining balance on{' '}
+              <strong className="text-slate-700">Credit / Udhar</strong>.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={taxExempt}
+              onClick={() => setTaxExempt(!taxExempt)}
+              className={`h-9 px-3 rounded-lg border text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer ${
+                taxExempt
+                  ? 'bg-amber-50 border-amber-300 text-amber-800'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>Tax Exempt: {taxExempt ? 'ON' : 'OFF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close payment modal"
+              className="w-9 h-9 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="p-6 grid grid-cols-1 md:grid-cols-12 gap-6 overflow-y-auto flex-1">
+          {/* Left: Tender Methods, Inline Customer Udhar Panel & Amount Entry */}
+          <div className="md:col-span-7 space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {enabledMethods.map((m) => {
+                const Icon = getMethodIcon(m.code);
+                const isCredit = m.code === 'credit';
+                const isSelected = selectedMethod === m.code;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    data-testid={`payment-method-${m.code}`}
+                    onClick={() => {
+                      setSelectedMethod(m.code);
+                      setValidationError(null);
+                      if ((m.code === 'credit' || m.code === 'loyalty') && !effectiveCustomer) {
+                        setShowCustomerPicker(true);
+                      }
+                    }}
+                    aria-pressed={isSelected}
+                    className={`h-12 px-2.5 rounded-lg border font-display text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      isSelected
+                        ? isCredit
+                          ? 'bg-amber-50 border-amber-500 text-amber-900 shadow-xs'
+                          : 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
+                        : isCredit
+                          ? 'bg-amber-50/40 border-amber-200 text-amber-800 hover:bg-amber-50'
+                          : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{m.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Credit / Udhar & Loyalty Customer Panel */}
+            {(hasCreditIntent || selectedMethod === 'loyalty') && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Users className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span className="text-xs font-bold text-slate-900">
+                      {hasCreditIntent ? 'Credit / Udhar Customer Account' : 'Loyalty Customer'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {effectiveCustomer && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowCustomerPicker((v) => !v);
+                          setShowQuickAddCustomer(false);
+                        }}
+                        className="px-2.5 py-1 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        {showCustomerPicker ? 'Hide List' : 'Change'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="payment-new-customer-btn"
+                      onClick={() => {
+                        setShowCustomerPicker(true);
+                        setShowQuickAddCustomer((v) => !v);
+                        setValidationError(null);
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>{showQuickAddCustomer ? 'Pick Existing' : '+ New Customer'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Attached Customer Summary */}
+                {effectiveCustomer && !showCustomerPicker && (
+                  <div className="bg-white border border-amber-200/80 rounded-lg px-3 py-2.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 truncate">
+                        {effectiveCustomer.name}{' '}
+                        <span className="font-mono font-normal text-slate-500">
+                          ({effectiveCustomer.code})
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {effectiveCustomer.phone || 'No phone'}
+                        {effectiveCustomer.address ? ` · ${effectiveCustomer.address}` : ''}
+                      </div>
+                    </div>
+                    {hasCreditIntent ? (
+                      <div className="text-right shrink-0">
+                        <div className="text-[11px] text-slate-500">
+                          Current Udhar:{' '}
+                          <span className="font-mono font-semibold text-amber-700">
+                            {formatMoney(effectiveCustomer.creditBalance)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-emerald-700 font-semibold">
+                          Avail. {formatMoney(availableCreditRoom - alreadyAllocatedCredit)} /{' '}
+                          {formatMoney(effectiveCustomer.creditLimit)}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-right shrink-0 font-mono text-xs text-emerald-700 font-semibold">
+                        {effectiveCustomer.loyaltyPoints} pts (
+                        {formatMoney(maxLoyaltyCashValue - alreadyAllocatedLoyalty)})
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Inline Customer Selection OR Quick-Add Customer Form */}
+                {(!effectiveCustomer || showCustomerPicker) && (
+                  <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
+                    {showQuickAddCustomer ? (
+                      <form onSubmit={handleQuickAddCustomer} className="space-y-2.5">
+                        <div className="text-xs font-bold text-slate-800">
+                          Add New Customer for Credit / Udhar
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Customer Name *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              placeholder="e.g. Ali Khan"
+                              value={newCustName}
+                              onChange={(e) => setNewCustName(e.target.value)}
+                              className="w-full h-9 px-2.5 rounded-lg border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Phone Number *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              placeholder="e.g. 0300-5551234"
+                              value={newCustPhone}
+                              onChange={(e) => setNewCustPhone(e.target.value)}
+                              className="w-full h-9 px-2.5 rounded-lg border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Address / Area
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="Street / Shop address"
+                              value={newCustAddress}
+                              onChange={(e) => setNewCustAddress(e.target.value)}
+                              className="w-full h-9 px-2.5 rounded-lg border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Udhar Credit Limit ($)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="10"
+                              value={newCustLimit}
+                              onChange={(e) => setNewCustLimit(e.target.value)}
+                              className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setShowQuickAddCustomer(false)}
+                            className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingCustomer}
+                            className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            {savingCustomer ? 'Saving...' : 'Save & Attach Customer'}
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={customerSearch}
+                            onChange={(e) => setCustomerSearch(e.target.value)}
+                            placeholder="Search customer by name, phone, or code..."
+                            className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-[#2563EB]"
+                          />
+                        </div>
+                        <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded-lg">
+                          {filteredCustomers.length === 0 ? (
+                            <div className="p-3 text-center text-xs text-slate-500">
+                              No matching customer found. Click <strong>+ New Customer</strong> above to create one.
+                            </div>
+                          ) : (
+                            filteredCustomers.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() => handleSelectCustomerInline(c)}
+                                className="w-full px-3 py-2 text-left hover:bg-blue-50/70 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold text-slate-900 truncate">
+                                    {c.name}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 truncate">
+                                    {c.phone || c.code}
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <div className="text-[11px] font-mono font-semibold text-amber-700">
+                                    Due {formatMoney(c.creditBalance)}
+                                  </div>
+                                  <div className="text-[10px] font-mono text-slate-400">
+                                    Limit {formatMoney(c.creditLimit)}
+                                  </div>
+                                </div>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* Promised Payment Date & Note for Credit / Udhar */}
+                {hasCreditIntent && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                    <div>
+                      <label
+                        htmlFor="udhar-promise-date"
+                        className="flex items-center gap-1 text-[11px] font-semibold text-slate-700 mb-1"
+                      >
+                        <CalendarClock className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Promised Payment Date</span>
+                      </label>
+                      <input
+                        id="udhar-promise-date"
+                        type="date"
+                        value={promiseDate}
+                        onChange={(e) => setPromiseDate(e.target.value)}
+                        className="w-full h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="udhar-promise-note"
+                        className="block text-[11px] font-semibold text-slate-700 mb-1"
+                      >
+                        Promise / Udhar Note
+                      </label>
+                      <input
+                        id="udhar-promise-note"
+                        type="text"
+                        placeholder="e.g. Promised to pay by Friday"
+                        value={promiseNote}
+                        onChange={(e) => setPromiseNote(e.target.value)}
+                        className="w-full h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <form onSubmit={handleAddCurrentTender} className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="payment-tender-input"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Tender Amount ($) —{' '}
+                  <span className="text-[#2563EB]">
+                    {enabledMethods.find((m) => m.code === selectedMethod)?.name ?? selectedMethod}
+                  </span>
+                </label>
+                {summary.remainingDue > 0 && selectedMethod !== 'credit' && (
+                  <button
+                    type="button"
+                    onClick={handlePutRemainingOnUdhar}
+                    className="text-[11px] font-semibold text-amber-700 hover:text-amber-900 underline underline-offset-2 cursor-pointer"
+                  >
+                    Put Remaining ({formatMoney(summary.remainingDue)}) on Credit / Udhar
+                  </button>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  id="payment-tender-input"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={tenderInput}
+                  onChange={(e) => setTenderInput(e.target.value)}
+                  className="flex-1 h-12 px-4 rounded-lg bg-white border border-slate-300 font-mono tabular-nums text-xl font-bold text-slate-900 focus:outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15"
+                />
+                <button
+                  type="submit"
+                  className="h-12 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-semibold text-slate-800 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add Split</span>
+                </button>
+              </div>
+            </form>
+
+            {validationError && (
+              <div
+                role="alert"
+                className="px-3.5 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium"
+              >
+                {validationError}
+              </div>
+            )}
+
+            <div>
+              <div className="text-xs font-medium text-slate-500 mb-2">
+                Quick Banknotes & Exact Settlement
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => addPaymentSplit(selectedMethod, summary.remainingDue)}
+                  disabled={summary.remainingDue <= 0}
+                  className="h-10 rounded-lg bg-[#EFF6FF] hover:bg-blue-100 disabled:opacity-40 border border-[#2563EB]/30 font-mono tabular-nums text-xs font-semibold text-[#1D4ED8] cursor-pointer"
+                >
+                  Exact {formatMoney(summary.remainingDue)}
+                </button>
+                {[5, 10, 20, 50, 100].map((bill) => (
+                  <button
+                    key={bill}
+                    type="button"
+                    onClick={() => handleQuickCash(bill)}
+                    className="h-10 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 font-mono tabular-nums text-sm font-semibold text-slate-900 cursor-pointer"
+                  >
+                    ${bill}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Live Settlement Summary & Applied Splits */}
+          <div className="md:col-span-5 bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col justify-between space-y-4">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span>Subtotal / Tax</span>
+                <span className="font-mono tabular-nums text-slate-800 font-medium">
+                  {formatMoney(liveTotals.subtotalAfterItemDiscounts - liveTotals.cartDiscountAmount)}{' '}
+                  + {formatMoney(liveTotals.taxTotal)}
+                </span>
+              </div>
+              {liveTotals.totalSavings > 0 && (
+                <div className="flex items-center justify-between text-xs text-emerald-700 font-medium">
+                  <span>MRP & Promo Savings</span>
+                  <span className="font-mono tabular-nums font-semibold">
+                    {formatMoney(liveTotals.totalSavings)}
+                  </span>
+                </div>
+              )}
+              <div className="pt-2 border-t border-slate-200 flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-600">Grand Total</span>
+                <span
+                  data-testid="payment-grand-total"
+                  className="font-mono tabular-nums text-2xl font-extrabold text-slate-900"
+                >
+                  {formatMoney(liveTotals.grandTotal)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-slate-600">Cash / Card Paid Now</span>
+                <span className="font-mono tabular-nums font-semibold text-emerald-700">
+                  {formatMoney(roundMoney(summary.totalPaid - alreadyAllocatedCredit))}
+                </span>
+              </div>
+              {alreadyAllocatedCredit > 0 && (
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-amber-800 font-medium">On Credit / Udhar</span>
+                  <span className="font-mono tabular-nums font-bold text-amber-700">
+                    {formatMoney(alreadyAllocatedCredit)}
+                  </span>
+                </div>
+              )}
+              <div className="pt-2 border-t border-slate-200 flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-700">
+                  {summary.changeDue > 0 ? 'Change Due' : 'Remaining to Allocate'}
+                </span>
+                <span
+                  className={`font-mono tabular-nums text-lg font-bold ${
+                    summary.changeDue > 0
+                      ? 'text-emerald-700'
+                      : summary.remainingDue > 0
+                        ? 'text-amber-600'
+                        : 'text-emerald-700'
+                  }`}
+                >
+                  {summary.changeDue > 0
+                    ? formatMoney(summary.changeDue)
+                    : formatMoney(summary.remainingDue)}
+                </span>
+              </div>
+
+              {payments.length > 0 && (
+                <div className="pt-2 border-t border-slate-200 space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="text-[11px] font-semibold text-slate-500">Applied Splits</div>
+                  {payments.map((p) => (
+                    <div
+                      key={p.id}
+                      className={`flex items-center justify-between text-xs px-2.5 py-1.5 rounded border ${
+                        p.method === 'credit'
+                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                          : 'bg-white border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      <span className="truncate pr-2 font-medium">{p.label || p.method}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono tabular-nums font-semibold">
+                          {formatMoney(p.amount)}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${p.label || p.method} tender`}
+                          onClick={() => setPayments((prev) => prev.filter((x) => x.id !== p.id))}
+                          className="text-slate-400 hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              {summary.remainingDue > 0 && payments.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handlePutRemainingOnUdhar}
+                  className="w-full h-10 rounded-lg bg-amber-100 hover:bg-amber-200/80 border border-amber-300 text-amber-900 font-display font-semibold text-xs cursor-pointer transition-colors"
+                >
+                  Put Remaining {formatMoney(summary.remainingDue)} on Credit / Udhar
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={!canFinalizeNow || submitting}
+                onClick={() => void handleFinalize()}
+                className="w-full h-12 rounded-lg bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-45 disabled:cursor-not-allowed text-white font-display font-bold text-sm cursor-pointer transition-colors shadow-sm"
+              >
+                {submitting
+                  ? 'Committing Transaction...'
+                  : hasCreditIntent
+                    ? 'Confirm & Save Udhar Sale'
+                    : 'Confirm & Settle Payment'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

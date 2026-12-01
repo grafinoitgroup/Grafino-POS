@@ -1,0 +1,6 @@
+{
+  "name": "Grafino POS",
+  "description": "Cloud supermarket Point of Sale web application modeled on Aronium POS with offline-first Firestore sync, EAN-13 weight barcode parsing, held orders, and back-office management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

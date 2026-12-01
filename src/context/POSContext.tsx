@@ -1,0 +1,2618 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  createPOSDataProvider,
+  isFirebaseConfigured,
+  signInAdminWithEmail,
+  signOutAdmin,
+  type POSDataProvider,
+} from '../lib/firebase';
+import { SEED_BRANCHES, SEED_SETTINGS, SEED_STORES } from '../data/seedData';
+import type {
+  ActiveView,
+  AroniumDocument,
+  Branch,
+  CartItem,
+  CartTotals,
+  CashMovement,
+  CatalogViewMode,
+  Category,
+  CreditLedgerEntry,
+  Customer,
+  Discount,
+  DocumentLineItem,
+  Entity,
+  HeldOrder,
+  ManagementModuleId,
+  PaymentMethod,
+  PaymentSplit,
+  PriceTier,
+  Product,
+  ProductBatch,
+  Promotion,
+  RegisterTerminal,
+  SaleTransaction,
+  StaffMember,
+  StoreSettings,
+  StoreTenant,
+  SyncStatus,
+  ZReportArchive,
+} from '../types/pos';
+import {
+  SUPER_ADMIN_CREDENTIALS,
+  authenticateAccountByEmailPassword,
+  authenticateStaffByPin,
+  calculateCartTotals,
+  calculatePaymentSummary,
+  computeZReport,
+  formatMoney,
+  formatQuantity,
+  getDefaultPermissionsForRole,
+  getStoreQuotaUsage,
+  resolveScannedInput,
+  roundMoney,
+  roundWeight,
+  setActiveCurrencySymbol,
+  validateBranchCreationQuota,
+  validateCashierCounterBinding,
+  validateCashierCreationQuota,
+  validateCashierDeviceLogin,
+  validateCounterCreationQuota,
+  type StoreQuotaUsage,
+} from '../utils/posEngine';
+import {
+  computeDocumentPaymentStatus,
+  computeStockDeltasForDocumentChange,
+  formatAroniumDocumentNumber,
+  getNextYearlyDocumentSequence,
+} from '../utils/documentsEngine';
+import {
+  applyCustomerUdharPaymentToDocuments,
+  computeCustomerSaleUdharStatus,
+  getTodayIsoDate,
+} from '../utils/udharEngine';
+
+const DEVICE_STORAGE_KEY = 'grafino_pos_device_id';
+
+function getCurrentDeviceId(): string {
+  if (typeof window === 'undefined') return 'DEV-SERVER';
+  try {
+    let existing = window.localStorage.getItem(DEVICE_STORAGE_KEY);
+    if (!existing) {
+      const token = Math.random().toString(36).slice(2, 8).toUpperCase();
+      existing = `DEV-${token}`;
+      window.localStorage.setItem(DEVICE_STORAGE_KEY, existing);
+    }
+    return existing;
+  } catch {
+    return 'DEV-LOCAL1';
+  }
+}
+
+function getDeviceLabel(deviceId: string): string {
+  if (typeof navigator === 'undefined') return `POS Terminal · ${deviceId}`;
+  const ua = navigator.userAgent || '';
+  const browser = ua.includes('Edg')
+    ? 'Edge'
+    : ua.includes('Chrome')
+      ? 'Chrome'
+      : ua.includes('Firefox')
+        ? 'Firefox'
+        : ua.includes('Safari')
+          ? 'Safari'
+          : 'Terminal';
+  return `${browser} POS · ${deviceId}`;
+}
+
+export type AuthStage = 'login' | 'terminal-setup' | 'pin-lock' | 'ready';
+
+export interface ToastNotice {
+  id: string;
+  tone: 'success' | 'warning' | 'error' | 'info';
+  message: string;
+}
+
+interface POSContextValue {
+  // Session & Navigation
+  authStage: AuthStage;
+  isDemoMode: boolean;
+  isSuperAdmin: boolean;
+  adminEmail: string | null;
+  stores: StoreTenant[];
+  activeStore: StoreTenant;
+  allBranches: Branch[];
+  branches: Branch[];
+  activeStoreQuota: StoreQuotaUsage;
+  currentDeviceId: string;
+  currentDeviceLabel: string;
+  activeBranch: Branch;
+  activeRegister: RegisterTerminal;
+  activeCashier: StaffMember | null;
+  activeView: ActiveView;
+  setActiveView: (view: ActiveView) => void;
+  activeManagementModule: ManagementModuleId;
+  setActiveManagementModule: (mod: ManagementModuleId) => void;
+  drawerOpen: boolean;
+  setDrawerOpen: (open: boolean) => void;
+  catalogViewMode: CatalogViewMode;
+  setCatalogViewMode: (mode: CatalogViewMode) => void;
+  syncStatus: SyncStatus;
+  isOnline: boolean;
+  shiftStartedAt: string;
+  openingFloat: number;
+
+  // Quick Overlay Modals accessible from POS menu
+  quickReturnModalOpen: boolean;
+  setQuickReturnModalOpen: (open: boolean) => void;
+  cashInOutModalOpen: boolean;
+  setCashInOutModalOpen: (open: boolean) => void;
+  zReportModalOpen: boolean;
+  setZReportModalOpen: (open: boolean) => void;
+
+  // Auth & Super Admin Actions
+  loginWithFirebase: (email: string, password: string) => Promise<void>;
+  loginWithCredentials: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  enterDemoMode: () => void;
+  enterSuperAdminDemo: () => void;
+  createStoreWithOwner: (params: {
+    name: string;
+    code: string;
+    address: string;
+    phone: string;
+    taxNumber: string;
+    ownerName: string;
+    ownerEmail: string;
+    ownerPassword: string;
+    ownerPin?: string;
+    maxBranches: number;
+    maxCashiers: number;
+  }) => Promise<{ ok: boolean; error?: string; store?: StoreTenant; owner?: StaffMember }>;
+  toggleStoreStatus: (storeId: string) => Promise<void>;
+  updateStoreOwnerCredentials: (
+    storeId: string,
+    ownerName: string,
+    ownerEmail: string,
+    ownerPassword: string
+  ) => Promise<void>;
+  updateStoreQuotas: (
+    storeId: string,
+    maxBranches: number,
+    maxCashiers: number
+  ) => Promise<void>;
+  createStoreBranch: (params: {
+    name: string;
+    code?: string;
+    address: string;
+    phone: string;
+    taxNumber: string;
+    registerCount?: number;
+  }) => Promise<{ ok: boolean; error?: string; branch?: Branch }>;
+  deleteStoreBranch: (branchId: string) => Promise<{ ok: boolean; error?: string }>;
+  addCounterToBranch: (
+    branchId: string,
+    name?: string,
+    code?: string
+  ) => Promise<{ ok: boolean; error?: string; register?: RegisterTerminal }>;
+  removeCounterFromBranch: (
+    branchId: string,
+    registerId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  resetCashierDeviceLock: (staffId: string) => Promise<void>;
+  enterStoreAsSuperAdmin: (storeId: string) => void;
+  selectTerminal: (branchId: string, registerId: string, openingFloatAmount: number) => void;
+  unlockWithPin: (pin: string) => { ok: boolean; error?: string; staff?: StaffMember };
+  lockTerminal: () => void;
+  logoutCompletely: () => Promise<void>;
+
+  // Core Data Collections
+  products: Product[];
+  productBatches: ProductBatch[];
+  categories: Category[];
+  entities: Entity[];
+  customers: Customer[]; // derived entities where isCustomer === true
+  suppliers: Entity[]; // derived entities where isSupplier === true
+  staff: StaffMember[]; // store-scoped staff for active store
+  allStaff: StaffMember[]; // platform-wide staff registry for Super Admin
+  heldOrders: HeldOrder[];
+  documents: AroniumDocument[];
+  sales: SaleTransaction[]; // derived documents where type === '200'
+  cashMovements: CashMovement[];
+  promotions: Promotion[];
+  zReportHistory: ZReportArchive[];
+  settings: StoreSettings;
+
+  // Cart State
+  cartItems: CartItem[];
+  selectedLineId: string | null;
+  setSelectedLineId: (lineId: string | null) => void;
+  cartDiscount: Discount | null;
+  priceTier: PriceTier;
+  setPriceTier: (tier: PriceTier) => void;
+  taxExempt: boolean;
+  setTaxExempt: (exempt: boolean) => void;
+  attachedCustomerId: string | null;
+  attachedCustomer: Customer | null;
+  cartTotals: CartTotals;
+
+  // Cart & Atomic Document Actions
+  addProductToCart: (
+    product: Product,
+    quantity?: number,
+    scannedBarcode?: string,
+    packLabel?: string,
+    packMultiplier?: number
+  ) => void;
+  scanBarcode: (rawInput: string) => { ok: boolean; message: string; product?: Product };
+  updateLineQuantity: (lineId: string, quantity: number) => void;
+  incrementLine: (lineId: string, delta: number) => void;
+  removeLine: (lineId: string) => void;
+  applyItemDiscount: (lineId: string, discount: Discount | null) => void;
+  applyCartDiscount: (discount: Discount | null) => void;
+  attachCustomer: (customerId: string | null) => void;
+  holdCurrentOrder: (referenceName: string, note?: string) => Promise<void>;
+  resumeHeldOrder: (heldOrderId: string) => Promise<void>;
+  deleteHeldOrder: (heldOrderId: string) => Promise<void>;
+  voidCurrentOrder: (supervisor: StaffMember, reason?: string) => Promise<void>;
+  completeSale: (
+    payments: PaymentSplit[],
+    overrideTaxExempt?: boolean,
+    options?: {
+      dueDate?: string;
+      promiseNote?: string;
+      customerOverride?: Entity | null;
+    }
+  ) => Promise<AroniumDocument>;
+  createRefundDocument: (params: {
+    originalSale: AroniumDocument;
+    returnedLines: Array<{
+      line: DocumentLineItem;
+      returnQty: number;
+      restockUndamaged: boolean;
+    }>;
+    refundMethod: PaymentMethod;
+    supervisor: StaffMember;
+    reason?: string;
+  }) => Promise<AroniumDocument>;
+  createPurchaseGRN: (params: {
+    supplierId: string | null;
+    supplierName: string | null;
+    note?: string;
+    lines: Array<{
+      product: Product;
+      quantity: number;
+      costPrice: number;
+      batchNumber: string;
+      expiryDate: string;
+    }>;
+  }) => Promise<AroniumDocument>;
+  createInventoryCount: (params: {
+    note?: string;
+    counts: Array<{ product: Product; countedQty: number }>;
+  }) => Promise<AroniumDocument>;
+  createLossDamage: (params: {
+    note?: string;
+    entries: Array<{ product: Product; quantity: number }>;
+  }) => Promise<AroniumDocument>;
+  saveManagedDocument: (
+    doc: AroniumDocument,
+    previousDoc?: AroniumDocument | null
+  ) => Promise<AroniumDocument>;
+  deleteManagedDocument: (doc: AroniumDocument) => Promise<void>;
+  clearCart: () => void;
+
+  // Cash Drawer & Shift
+  recordCashMovement: (
+    type: 'cash_in' | 'cash_out',
+    amount: number,
+    reason: string,
+    note?: string
+  ) => Promise<void>;
+  triggerOpenCashDrawer: () => void;
+  zReport: ReturnType<typeof computeZReport>;
+  closeShiftAndStartNew: (nextFloat: number, countedCash?: number) => Promise<ZReportArchive>;
+
+  // Back-Office CRUD
+  saveProduct: (product: Product) => Promise<void>;
+  deleteProduct: (id: string) => Promise<void>;
+  saveBatch: (batch: ProductBatch) => Promise<void>;
+  applyBatchClearance: (batch: ProductBatch, discountPercent: number) => Promise<void>;
+  saveCategory: (category: Category) => Promise<void>;
+  deleteCategory: (id: string) => Promise<void>;
+  saveEntity: (entity: Entity) => Promise<void>;
+  deleteEntity: (id: string) => Promise<void>;
+  receiveCreditPayment: (
+    entityId: string,
+    amount: number,
+    method: PaymentMethod,
+    note?: string,
+    options?: {
+      targetDocumentId?: string | null;
+      nextPromiseDate?: string | null;
+      reference?: string;
+    }
+  ) => Promise<void>;
+  saveCustomer: (customer: Customer) => Promise<void>;
+  deleteCustomer: (id: string) => Promise<void>;
+  savePromotion: (promo: Promotion) => Promise<void>;
+  deletePromotion: (id: string) => Promise<void>;
+  saveStaffMember: (member: StaffMember) => Promise<{ ok: boolean; error?: string }>;
+  deleteStaffMember: (id: string) => Promise<void>;
+  saveBranch: (branch: Branch) => Promise<void>;
+  saveSettings: (settings: StoreSettings) => Promise<void>;
+  seedDemoToFirestore: () => Promise<void>;
+  resetDemoCatalog: () => void;
+
+  // Notifications
+  toast: ToastNotice | null;
+  showToast: (tone: ToastNotice['tone'], message: string) => void;
+  dismissToast: () => void;
+}
+
+const POSContext = createContext<POSContextValue | null>(null);
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function getAutostartFlag(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('autostart') === '1';
+}
+
+export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const autostart = useMemo(() => getAutostartFlag(), []);
+  const [currentDeviceId, setCurrentDeviceId] = useState<string>(() => getCurrentDeviceId());
+  const currentDeviceLabel = useMemo(() => getDeviceLabel(currentDeviceId), [currentDeviceId]);
+
+  const [authStage, setAuthStage] = useState<AuthStage>(autostart ? 'ready' : 'login');
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(autostart ? true : !isFirebaseConfigured);
+  const [isSuperAdmin, setIsSuperAdmin] = useState<boolean>(false);
+  const [adminEmail, setAdminEmail] = useState<string | null>(
+    autostart ? 'owner@grafinopos.com' : null
+  );
+
+  const [stores, setStores] = useState<StoreTenant[]>(SEED_STORES);
+  const [activeStoreId, setActiveStoreId] = useState<string>(SEED_STORES[0].id);
+  const [activeBranchId, setActiveBranchId] = useState<string>(SEED_BRANCHES[0].id);
+  const [activeRegisterId, setActiveRegisterId] = useState<string>(
+    SEED_BRANCHES[0].registers[0].id
+  );
+  const [openingFloat, setOpeningFloat] = useState<number>(250);
+  const [shiftStartedAt, setShiftStartedAt] = useState<string>(() => {
+    const start = new Date();
+    start.setHours(8, 0, 0, 0);
+    return start.toISOString();
+  });
+
+  const [activeCashier, setActiveCashier] = useState<StaffMember | null>(null);
+  const [activeView, setActiveView] = useState<ActiveView>('register');
+  const [activeManagementModule, setActiveManagementModule] =
+    useState<ManagementModuleId>('dashboard');
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [catalogViewMode, setCatalogViewMode] = useState<CatalogViewMode>('grid');
+
+  // POS Quick Modals
+  const [quickReturnModalOpen, setQuickReturnModalOpen] = useState(false);
+  const [cashInOutModalOpen, setCashInOutModalOpen] = useState(false);
+  const [zReportModalOpen, setZReportModalOpen] = useState(false);
+
+  // Connectivity & Sync state
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [hasPendingWrites, setHasPendingWrites] = useState<boolean>(false);
+
+  // Collections
+  const [products, setProducts] = useState<Product[]>([]);
+  const [productBatches, setProductBatches] = useState<ProductBatch[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [entities, setEntities] = useState<Entity[]>([]);
+  const [allStaff, setAllStaff] = useState<StaffMember[]>([]);
+  const [heldOrders, setHeldOrders] = useState<HeldOrder[]>([]);
+  const [documents, setDocuments] = useState<AroniumDocument[]>([]);
+  const [cashMovements, setCashMovements] = useState<CashMovement[]>([]);
+  const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const [zReportHistory, setZReportHistory] = useState<ZReportArchive[]>([]);
+  const [allBranches, setAllBranches] = useState<Branch[]>(SEED_BRANCHES);
+  const [settings, setSettings] = useState<StoreSettings>(SEED_SETTINGS);
+  // Keep global money formatters synced synchronously with active store settings
+  setActiveCurrencySymbol(settings.currencySymbol || '$');
+
+  // Active Cart State
+  const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
+  const [cartDiscount, setCartDiscount] = useState<Discount | null>(null);
+  const [priceTier, setPriceTier] = useState<PriceTier>('retail');
+  const [taxExempt, setTaxExempt] = useState<boolean>(false);
+  const [attachedCustomerId, setAttachedCustomerId] = useState<string | null>(null);
+
+  // Toast
+  const [toast, setToast] = useState<ToastNotice | null>(null);
+
+  const showToast = useCallback((tone: ToastNotice['tone'], message: string) => {
+    setToast({ id: makeId('toast'), tone, message });
+  }, []);
+
+  const dismissToast = useCallback(() => setToast(null), []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  // Browser online/offline tracking
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  // Data Provider (Firestore when cloud authenticated & configured, otherwise Demo Local Storage)
+  const provider: POSDataProvider = useMemo(
+    () => createPOSDataProvider(!isDemoMode && isFirebaseConfigured),
+    [isDemoMode]
+  );
+
+  // Subscribe to all collections
+  useEffect(() => {
+    const unsubs = [
+      provider.subscribe<StoreTenant>('stores', (items) => {
+        if (items.length > 0) setStores(items);
+      }),
+      provider.subscribe<Product>('products', (items, pending) => {
+        setProducts(
+          items.map((p) => ({
+            ...p,
+            stockQty: typeof p.stockQty === 'number' ? p.stockQty : p.stock,
+            stock: typeof p.stockQty === 'number' ? p.stockQty : p.stock,
+            mrp: typeof p.mrp === 'number' ? p.mrp : roundMoney(p.retailPrice * 1.1),
+            vipPrice: typeof p.vipPrice === 'number' ? p.vipPrice : p.wholesalePrice,
+          }))
+        );
+        if (pending) setHasPendingWrites(true);
+      }),
+      provider.subscribe<ProductBatch>('productBatches', (items) => {
+        setProductBatches(
+          [...items].sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))
+        );
+      }),
+      provider.subscribe<Category>('categories', (items) => {
+        setCategories([...items].sort((a, b) => a.sortOrder - b.sortOrder));
+      }),
+      provider.subscribe<Entity>('entities', (items) => {
+        setEntities(items);
+      }),
+      provider.subscribe<StaffMember>('staff', (items) => {
+        setAllStaff(items);
+        if (autostart) {
+          setActiveCashier(
+            (prev) =>
+              prev ??
+              items.find((s) => s.storeId === SEED_STORES[0].id && s.role === 'owner') ??
+              items[0] ??
+              null
+          );
+        }
+      }),
+      provider.subscribe<HeldOrder>('held_orders', (items, pending) => {
+        setHeldOrders(
+          [...items].sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          )
+        );
+        setHasPendingWrites(pending);
+      }),
+      provider.subscribe<AroniumDocument>('documents', (items, pending) => {
+        setDocuments(
+          [...items].sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          )
+        );
+        setHasPendingWrites(pending);
+      }),
+      provider.subscribe<CashMovement>('cash_movements', (items) => {
+        setCashMovements(
+          [...items].sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          )
+        );
+      }),
+      provider.subscribe<Promotion>('promotions', (items) => {
+        setPromotions(items);
+      }),
+      provider.subscribe<ZReportArchive>('z_reports', (items) => {
+        setZReportHistory(
+          [...items].sort(
+            (a, b) => new Date(b.closedAt).getTime() - new Date(a.closedAt).getTime()
+          )
+        );
+      }),
+      provider.subscribe<Branch>('branches', (items) => {
+        if (items.length > 0) setAllBranches(items);
+      }),
+      provider.subscribe<StoreSettings>('settings', (items) => {
+        if (items[0]) setSettings(items[0]);
+      }),
+    ];
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [provider, autostart]);
+
+  const activeStore = useMemo(
+    () => stores.find((s) => s.id === activeStoreId) ?? stores[0] ?? SEED_STORES[0],
+    [stores, activeStoreId]
+  );
+
+  // Staff list scoped to the active store tenant
+  const staff = useMemo(
+    () => allStaff.filter((s) => !s.storeId || s.storeId === activeStore.id),
+    [allStaff, activeStore.id]
+  );
+
+  const customers = useMemo(() => entities.filter((e) => e.isCustomer), [entities]);
+  const suppliers = useMemo(() => entities.filter((e) => e.isSupplier), [entities]);
+  const sales = useMemo(() => documents.filter((d) => d.type === '200'), [documents]);
+
+  // Branches scoped to the active store tenant
+  const branches = useMemo<Branch[]>(() => {
+    const scoped = allBranches.filter((b) => b.storeId === activeStore.id);
+    if (scoped.length > 0) return scoped;
+    return [
+      {
+        id: `${activeStore.id}-branch-main`,
+        storeId: activeStore.id,
+        code: `${activeStore.code}-B1`,
+        name: `${activeStore.name} — Main Branch`,
+        address: activeStore.address,
+        phone: activeStore.phone,
+        taxNumber: activeStore.taxNumber,
+        registers:
+          activeStore.registers && activeStore.registers.length > 0
+            ? activeStore.registers
+            : SEED_BRANCHES[0].registers,
+      },
+    ];
+  }, [allBranches, activeStore]);
+
+  const activeStoreQuota = useMemo<StoreQuotaUsage>(
+    () => getStoreQuotaUsage(activeStore, allBranches, allStaff),
+    [activeStore, allBranches, allStaff]
+  );
+
+  const activeBranch = useMemo<Branch>(() => {
+    return branches.find((b) => b.id === activeBranchId) ?? branches[0];
+  }, [branches, activeBranchId]);
+
+  const activeRegister = useMemo(
+    () =>
+      activeBranch.registers.find((r) => r.id === activeRegisterId) ??
+      activeBranch.registers[0] ??
+      SEED_BRANCHES[0].registers[0],
+    [activeBranch, activeRegisterId]
+  );
+
+  const syncStatus: SyncStatus = useMemo(() => {
+    if (!isOnline) return 'offline';
+    if (provider.mode === 'demo') return 'demo';
+    if (hasPendingWrites) return 'syncing';
+    return 'synced';
+  }, [isOnline, provider.mode, hasPendingWrites]);
+
+  const attachedCustomer = useMemo(
+    () => customers.find((c) => c.id === attachedCustomerId) ?? null,
+    [customers, attachedCustomerId]
+  );
+
+  const cartTotals = useMemo(
+    () => calculateCartTotals(cartItems, cartDiscount, priceTier, taxExempt, promotions),
+    [cartItems, cartDiscount, priceTier, taxExempt, promotions]
+  );
+
+  // --- Auth, Super Admin & Terminal Flow ---
+  const loginWithFirebase = useCallback(async (email: string, password: string) => {
+    const user = await signInAdminWithEmail(email, password);
+    setIsDemoMode(false);
+    setIsSuperAdmin(false);
+    setAdminEmail(user.email ?? email);
+    setAuthStage('terminal-setup');
+  }, []);
+
+  const loginWithCredentials = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      const localAuth = authenticateAccountByEmailPassword(email, password, allStaff, stores);
+      if (localAuth.ok) {
+        if (localAuth.kind === 'super_admin') {
+          setIsSuperAdmin(true);
+          setAdminEmail(localAuth.email);
+          setActiveCashier({
+            id: 'super-admin-root',
+            storeId: activeStore.id,
+            name: localAuth.name,
+            email: localAuth.email,
+            role: 'super_admin',
+            pin: '0000',
+            active: true,
+            permissions: getDefaultPermissionsForRole('super_admin'),
+          });
+          setAuthStage('ready');
+          setActiveView('super-admin');
+          showToast('success', 'Signed in to Grafino POS Super Admin Console');
+          return { ok: true };
+        }
+
+        // Store Owner / Admin / Manager / Cashier login
+        const liveDeviceId = getCurrentDeviceId();
+        setCurrentDeviceId(liveDeviceId);
+        const liveDeviceLabel = getDeviceLabel(liveDeviceId);
+
+        if (localAuth.user.role === 'cashier') {
+          const deviceCheck = validateCashierDeviceLogin(localAuth.user, liveDeviceId);
+          if (!deviceCheck.ok) {
+            return { ok: false, error: deviceCheck.error };
+          }
+        }
+
+        const lockedUser: StaffMember =
+          localAuth.user.role === 'cashier'
+            ? {
+                ...localAuth.user,
+                activeDeviceId: liveDeviceId,
+                activeDeviceLabel: liveDeviceLabel,
+                lastLoginAt: new Date().toISOString(),
+              }
+            : localAuth.user;
+
+        if (localAuth.user.role === 'cashier') {
+          await provider.upsert('staff', lockedUser);
+        }
+
+        setIsSuperAdmin(false);
+        setActiveStoreId(localAuth.store.id);
+        const storeBranches = allBranches.filter((b) => b.storeId === localAuth.store.id);
+        const branchByRegister = localAuth.user.registerId
+          ? storeBranches.find((b) =>
+              b.registers.some((r) => r.id === localAuth.user.registerId)
+            )
+          : undefined;
+        const assignedBranch =
+          branchByRegister ??
+          storeBranches.find((b) => b.id === localAuth.user.branchId) ??
+          storeBranches[0];
+        const assignedRegisterId =
+          (localAuth.user.registerId &&
+            assignedBranch?.registers.some((r) => r.id === localAuth.user.registerId) &&
+            localAuth.user.registerId) ||
+          assignedBranch?.registers[0]?.id ||
+          localAuth.store.registers[0]?.id ||
+          'reg-c1';
+        setActiveBranchId(assignedBranch?.id ?? `${localAuth.store.id}-branch-main`);
+        setActiveRegisterId(assignedRegisterId);
+        setAdminEmail(lockedUser.email ?? email);
+        setActiveCashier(lockedUser);
+        setAuthStage('ready');
+        setActiveView('register');
+        showToast(
+          'success',
+          lockedUser.role === 'cashier'
+            ? `Signed in as ${lockedUser.name} on ${liveDeviceLabel} (1 Device Lock Active)`
+            : `Signed in to ${localAuth.store.name} as ${lockedUser.name} (${lockedUser.role.toUpperCase()})`
+        );
+        return { ok: true };
+      }
+
+      if (isFirebaseConfigured) {
+        try {
+          await loginWithFirebase(email, password);
+          return { ok: true };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : localAuth.error,
+          };
+        }
+      }
+
+      return { ok: false, error: localAuth.error };
+    },
+    [allStaff, stores, allBranches, activeStore.id, loginWithFirebase, provider, showToast]
+  );
+
+  const enterDemoMode = useCallback(() => {
+    setIsDemoMode(true);
+    setIsSuperAdmin(false);
+    setActiveStoreId(SEED_STORES[0].id);
+    setAdminEmail('owner@grafinopos.com');
+    setAuthStage('terminal-setup');
+  }, []);
+
+  const enterSuperAdminDemo = useCallback(() => {
+    setIsDemoMode(true);
+    setIsSuperAdmin(true);
+    setAdminEmail(SUPER_ADMIN_CREDENTIALS.email);
+    setActiveCashier({
+      id: 'super-admin-root',
+      storeId: activeStore.id,
+      name: SUPER_ADMIN_CREDENTIALS.name,
+      email: SUPER_ADMIN_CREDENTIALS.email,
+      role: 'super_admin',
+      pin: '0000',
+      active: true,
+      permissions: getDefaultPermissionsForRole('super_admin'),
+    });
+    setAuthStage('ready');
+    setActiveView('super-admin');
+    showToast('success', 'Opened Super Admin Store Provisioning Console');
+  }, [activeStore.id, showToast]);
+
+  const createStoreWithOwner: POSContextValue['createStoreWithOwner'] = useCallback(
+    async ({
+      name,
+      code,
+      address,
+      phone,
+      taxNumber,
+      ownerName,
+      ownerEmail,
+      ownerPassword,
+      ownerPin,
+      maxBranches,
+      maxCashiers,
+    }) => {
+      const cleanEmail = ownerEmail.trim().toLowerCase();
+      if (!name.trim() || !ownerName.trim() || !cleanEmail || !ownerPassword.trim()) {
+        return { ok: false, error: 'Store name, owner name, email, and password are all required.' };
+      }
+
+      const duplicate = allStaff.find(
+        (u) => u.email && u.email.trim().toLowerCase() === cleanEmail
+      );
+      if (duplicate) {
+        return { ok: false, error: `An account with email "${cleanEmail}" already exists.` };
+      }
+
+      const safeMaxBranches = Math.max(1, Math.floor(Number(maxBranches) || 1));
+      const safeMaxCashiers = Math.max(0, Math.floor(Number(maxCashiers) || 0));
+
+      const storeId = makeId('store');
+      const storeCode = code.trim().toUpperCase() || `STR-${String(stores.length + 1).padStart(3, '0')}`;
+      // 1 Counter = 1 Cashier: seed 1 initial counter if quota >= 1
+      const defaultRegisters: RegisterTerminal[] =
+        safeMaxCashiers > 0
+          ? [{ id: `${storeId}-reg-1`, name: 'Counter 1', code: `${storeCode}-01` }]
+          : [];
+
+      const newStore: StoreTenant = {
+        id: storeId,
+        name: name.trim(),
+        code: storeCode,
+        address: address.trim() || 'Main Street Retail Plaza',
+        phone: phone.trim() || '(555) 000-0100',
+        taxNumber: taxNumber.trim() || `TAX-${storeCode}`,
+        ownerName: ownerName.trim(),
+        ownerEmail: cleanEmail,
+        status: 'active',
+        createdAt: new Date().toISOString(),
+        maxBranches: safeMaxBranches,
+        maxCashiers: safeMaxCashiers,
+        registers: defaultRegisters,
+      };
+
+      const primaryBranch: Branch = {
+        id: `${storeId}-branch-1`,
+        storeId,
+        code: `${storeCode}-B1`,
+        name: `${name.trim()} — Main Branch`,
+        address: newStore.address,
+        phone: newStore.phone,
+        taxNumber: newStore.taxNumber,
+        registers: defaultRegisters,
+      };
+
+      const ownerAccount: StaffMember = {
+        id: makeId('owner'),
+        storeId,
+        branchId: primaryBranch.id,
+        name: ownerName.trim(),
+        email: cleanEmail,
+        password: ownerPassword.trim(),
+        role: 'owner',
+        pin: ownerPin && /^\d{4}$/.test(ownerPin) ? ownerPin : '1234',
+        active: true,
+        permissions: getDefaultPermissionsForRole('owner'),
+      };
+
+      await provider.upsert('stores', newStore);
+      await provider.upsert('branches', primaryBranch);
+      await provider.upsert('staff', ownerAccount);
+      showToast(
+        'success',
+        `Provisioned "${newStore.name}" (${safeMaxBranches} branches / ${safeMaxCashiers} cashiers quota) and assigned Owner (${cleanEmail})`
+      );
+      return { ok: true, store: newStore, owner: ownerAccount };
+    },
+    [allStaff, stores.length, provider, showToast]
+  );
+
+  const toggleStoreStatus = useCallback(
+    async (storeId: string) => {
+      const target = stores.find((s) => s.id === storeId);
+      if (!target) return;
+      const nextStatus: StoreTenant['status'] =
+        target.status === 'active' ? 'suspended' : 'active';
+      await provider.upsert('stores', { ...target, status: nextStatus });
+      showToast(
+        nextStatus === 'active' ? 'success' : 'warning',
+        `Store "${target.name}" is now ${nextStatus.toUpperCase()}`
+      );
+    },
+    [stores, provider, showToast]
+  );
+
+  const updateStoreOwnerCredentials = useCallback(
+    async (storeId: string, ownerName: string, ownerEmail: string, ownerPassword: string) => {
+      const targetStore = stores.find((s) => s.id === storeId);
+      if (!targetStore) return;
+      const cleanEmail = ownerEmail.trim().toLowerCase();
+      await provider.upsert('stores', {
+        ...targetStore,
+        ownerName: ownerName.trim(),
+        ownerEmail: cleanEmail,
+      });
+
+      const ownerRecord = allStaff.find((s) => s.storeId === storeId && s.role === 'owner');
+      if (ownerRecord) {
+        await provider.upsert('staff', {
+          ...ownerRecord,
+          name: ownerName.trim(),
+          email: cleanEmail,
+          password: ownerPassword.trim() || ownerRecord.password,
+        });
+      }
+      showToast('success', `Updated owner credentials for "${targetStore.name}"`);
+    },
+    [stores, allStaff, provider, showToast]
+  );
+
+  const updateStoreQuotas = useCallback(
+    async (storeId: string, maxBranches: number, maxCashiers: number) => {
+      const targetStore = stores.find((s) => s.id === storeId);
+      if (!targetStore) return;
+      const safeMaxBranches = Math.max(1, Math.floor(Number(maxBranches) || 1));
+      const safeMaxCashiers = Math.max(0, Math.floor(Number(maxCashiers) || 0));
+      await provider.upsert('stores', {
+        ...targetStore,
+        maxBranches: safeMaxBranches,
+        maxCashiers: safeMaxCashiers,
+      });
+      showToast(
+        'success',
+        `Updated "${targetStore.name}" quota to ${safeMaxBranches} branches & ${safeMaxCashiers} cashiers`
+      );
+    },
+    [stores, provider, showToast]
+  );
+
+  const createStoreBranch: POSContextValue['createStoreBranch'] = useCallback(
+    async ({ name, code, address, phone, taxNumber, registerCount = 1 }) => {
+      if (!name.trim() || !address.trim()) {
+        const error = 'Branch name and street address are required.';
+        showToast('warning', error);
+        return { ok: false, error };
+      }
+
+      const check = validateBranchCreationQuota(activeStore, allBranches);
+      if (!check.ok) {
+        showToast('warning', check.error);
+        return { ok: false, error: check.error };
+      }
+
+      const requestedCounters = Math.min(10, Math.max(0, Math.floor(registerCount ?? 0)));
+      if (requestedCounters > 0) {
+        const counterCheck = validateCounterCreationQuota(
+          activeStore,
+          allBranches,
+          requestedCounters
+        );
+        if (!counterCheck.ok) {
+          showToast('warning', counterCheck.error);
+          return { ok: false, error: counterCheck.error };
+        }
+      }
+
+      const branchId = makeId('branch');
+      const existingCount = allBranches.filter((b) => b.storeId === activeStore.id).length;
+      const branchCode =
+        code?.trim().toUpperCase() || `${activeStore.code}-B${existingCount + 1}`;
+      const registers: RegisterTerminal[] = Array.from({ length: requestedCounters }, (_, idx) => ({
+        id: `${branchId}-reg-${idx + 1}`,
+        name: `Counter ${idx + 1}`,
+        code: `${branchCode}-0${idx + 1}`,
+      }));
+
+      const newBranch: Branch = {
+        id: branchId,
+        storeId: activeStore.id,
+        code: branchCode,
+        name: name.trim(),
+        address: address.trim(),
+        phone: phone.trim() || activeStore.phone,
+        taxNumber: taxNumber.trim() || activeStore.taxNumber,
+        registers,
+      };
+
+      await provider.upsert('branches', newBranch);
+      showToast(
+        'success',
+        `Created branch "${newBranch.name}" (${registers.length} ${registers.length === 1 ? 'counter' : 'counters'})`
+      );
+      return { ok: true, branch: newBranch };
+    },
+    [activeStore, allBranches, provider, showToast]
+  );
+
+  const deleteStoreBranch: POSContextValue['deleteStoreBranch'] = useCallback(
+    async (branchId: string) => {
+      const storeBranches = allBranches.filter((b) => b.storeId === activeStore.id);
+      if (storeBranches.length <= 1) {
+        const error = 'A store must keep at least 1 active branch.';
+        showToast('warning', error);
+        return { ok: false, error };
+      }
+      const assignedCashier = allStaff.find(
+        (s) => s.storeId === activeStore.id && s.role === 'cashier' && s.branchId === branchId
+      );
+      if (assignedCashier) {
+        const error = `Reassign or remove cashier "${assignedCashier.name}" before deleting this branch.`;
+        showToast('warning', error);
+        return { ok: false, error };
+      }
+      await provider.remove('branches', branchId);
+      if (activeBranchId === branchId) {
+        const fallback = storeBranches.find((b) => b.id !== branchId);
+        if (fallback) {
+          setActiveBranchId(fallback.id);
+          setActiveRegisterId(fallback.registers[0]?.id ?? 'reg-c1');
+        }
+      }
+      showToast('info', 'Branch removed from store');
+      return { ok: true };
+    },
+    [allBranches, allStaff, activeStore.id, activeBranchId, provider, showToast]
+  );
+
+  const addCounterToBranch: POSContextValue['addCounterToBranch'] = useCallback(
+    async (branchId: string, name?: string, code?: string) => {
+      const branch = allBranches.find((b) => b.id === branchId && b.storeId === activeStore.id);
+      if (!branch) {
+        return { ok: false, error: 'Branch not found.' };
+      }
+      const counterCheck = validateCounterCreationQuota(activeStore, allBranches, 1);
+      if (!counterCheck.ok) {
+        showToast('warning', counterCheck.error);
+        return { ok: false, error: counterCheck.error };
+      }
+      const nextIdx = branch.registers.length + 1;
+      const prefix = branch.code || activeStore.code;
+      const newReg: RegisterTerminal = {
+        id: `${branch.id}-reg-${Date.now().toString(36)}`,
+        name: name?.trim() || `Counter ${nextIdx}`,
+        code: code?.trim().toUpperCase() || `${prefix}-0${nextIdx}`,
+      };
+      await provider.upsert('branches', {
+        ...branch,
+        registers: [...branch.registers, newReg],
+      });
+      showToast('success', `Added ${newReg.name} to ${branch.name}`);
+      return { ok: true, register: newReg };
+    },
+    [allBranches, activeStore, provider, showToast]
+  );
+
+  const removeCounterFromBranch: POSContextValue['removeCounterFromBranch'] = useCallback(
+    async (branchId: string, registerId: string) => {
+      const branch = allBranches.find((b) => b.id === branchId && b.storeId === activeStore.id);
+      if (!branch) return { ok: false, error: 'Branch not found.' };
+
+      const assignedCashier = allStaff.find(
+        (s) =>
+          s.storeId === activeStore.id &&
+          s.role === 'cashier' &&
+          s.registerId === registerId
+      );
+      if (assignedCashier) {
+        const error = `Cannot remove counter while assigned to cashier "${assignedCashier.name}". Reassign or remove that cashier first.`;
+        showToast('warning', error);
+        return { ok: false, error };
+      }
+
+      await provider.upsert('branches', {
+        ...branch,
+        registers: branch.registers.filter((r) => r.id !== registerId),
+      });
+      showToast('info', 'Counter removed — slot freed for another branch');
+      return { ok: true };
+    },
+    [allBranches, allStaff, activeStore.id, provider, showToast]
+  );
+
+  const resetCashierDeviceLock: POSContextValue['resetCashierDeviceLock'] = useCallback(
+    async (staffId: string) => {
+      const target = allStaff.find((s) => s.id === staffId);
+      if (!target) return;
+      await provider.upsert('staff', {
+        ...target,
+        activeDeviceId: null,
+        activeDeviceLabel: null,
+      });
+      if (activeCashier?.id === staffId) {
+        setActiveCashier({
+          ...target,
+          activeDeviceId: null,
+          activeDeviceLabel: null,
+        });
+      }
+      showToast(
+        'success',
+        `Device lock reset for "${target.name}" — ready for 1 device login`
+      );
+    },
+    [allStaff, activeCashier?.id, provider, showToast]
+  );
+
+  const enterStoreAsSuperAdmin = useCallback(
+    (storeId: string) => {
+      const target = stores.find((s) => s.id === storeId);
+      if (!target) return;
+      const storeBranches = allBranches.filter((b) => b.storeId === target.id);
+      const primary = storeBranches[0];
+      setActiveStoreId(target.id);
+      setActiveBranchId(primary?.id ?? `${target.id}-branch-main`);
+      setActiveRegisterId(primary?.registers[0]?.id ?? target.registers[0]?.id ?? 'reg-c1');
+      setActiveView('register');
+      showToast('info', `Entered "${target.name}" as Super Admin`);
+    },
+    [stores, allBranches, showToast]
+  );
+
+  const selectTerminal = useCallback(
+    (branchId: string, registerId: string, openingFloatAmount: number) => {
+      setActiveBranchId(branchId);
+      setActiveRegisterId(registerId);
+      setOpeningFloat(roundMoney(Math.max(0, openingFloatAmount)));
+      setAuthStage('pin-lock');
+    },
+    []
+  );
+
+  const unlockWithPin = useCallback(
+    (pin: string) => {
+      const matched = authenticateStaffByPin(pin, staff);
+      if (!matched) {
+        return {
+          ok: false,
+          error: 'Invalid 4-digit PIN for this store. Try Owner (1234), Admin (1000), Manager (2222), or Cashier (1111).',
+        };
+      }
+      if (matched.role === 'cashier') {
+        const liveDeviceId = getCurrentDeviceId();
+        setCurrentDeviceId(liveDeviceId);
+        const deviceCheck = validateCashierDeviceLogin(matched, liveDeviceId);
+        if (!deviceCheck.ok) {
+          return { ok: false, error: deviceCheck.error };
+        }
+        const liveDeviceLabel = getDeviceLabel(liveDeviceId);
+        const lockedCashier: StaffMember = {
+          ...matched,
+          activeDeviceId: liveDeviceId,
+          activeDeviceLabel: liveDeviceLabel,
+          lastLoginAt: new Date().toISOString(),
+        };
+        void provider.upsert('staff', lockedCashier);
+        if (lockedCashier.branchId) setActiveBranchId(lockedCashier.branchId);
+        if (lockedCashier.registerId) setActiveRegisterId(lockedCashier.registerId);
+        setActiveCashier(lockedCashier);
+        setAuthStage('ready');
+        setActiveView('register');
+        showToast('success', `Signed in as ${lockedCashier.name} (${liveDeviceLabel})`);
+        return { ok: true, staff: lockedCashier };
+      }
+      setActiveCashier(matched);
+      setAuthStage('ready');
+      setActiveView('register');
+      showToast('success', `Signed in as ${matched.name} (${matched.role.toUpperCase()})`);
+      return { ok: true, staff: matched };
+    },
+    [staff, provider, showToast]
+  );
+
+  const lockTerminal = useCallback(() => {
+    setDrawerOpen(false);
+    setAuthStage('pin-lock');
+  }, []);
+
+  const logoutCompletely = useCallback(async () => {
+    setDrawerOpen(false);
+    if (activeCashier?.role === 'cashier') {
+      const latest = allStaff.find((s) => s.id === activeCashier.id) ?? activeCashier;
+      if (latest.activeDeviceId === getCurrentDeviceId()) {
+        await provider.upsert('staff', {
+          ...latest,
+          activeDeviceId: null,
+          activeDeviceLabel: null,
+        });
+      }
+    }
+    await signOutAdmin();
+    setIsSuperAdmin(false);
+    setActiveCashier(null);
+    setAdminEmail(null);
+    setAuthStage('login');
+  }, [activeCashier, allStaff, provider]);
+
+  // --- Cart Operations ---
+  const addProductToCart = useCallback(
+    (
+      product: Product,
+      quantity = 1,
+      scannedBarcode?: string,
+      packLabel?: string,
+      packMultiplier = 1
+    ) => {
+      const safeQty = product.isWeighed ? roundWeight(quantity) : Math.max(1, quantity);
+      const clearanceDiscount: Discount | null =
+        product.clearanceDiscountPercent && product.clearanceDiscountPercent > 0
+          ? {
+              type: 'percent',
+              value: product.clearanceDiscountPercent,
+              reason: 'Expiry Clearance',
+            }
+          : null;
+
+      setCartItems((prev) => {
+        if (!product.isWeighed && !clearanceDiscount) {
+          const existingIndex = prev.findIndex(
+            (item) =>
+              item.productId === product.id &&
+              item.discount === null &&
+              (item.packLabel ?? '') === (packLabel ?? '')
+          );
+          if (existingIndex >= 0) {
+            const updated = prev.map((item, idx) =>
+              idx === existingIndex
+                ? { ...item, quantity: item.quantity + safeQty }
+                : item
+            );
+            setSelectedLineId(updated[existingIndex].lineId);
+            return updated;
+          }
+        }
+
+        const newLine: CartItem = {
+          lineId: makeId('line'),
+          productId: product.id,
+          sku: product.sku,
+          name: product.name,
+          categoryId: product.categoryId,
+          unit: product.unit,
+          isWeighed: product.isWeighed,
+          quantity: safeQty,
+          packMultiplier,
+          mrp: product.mrp,
+          retailPrice: product.retailPrice,
+          wholesalePrice: product.wholesalePrice,
+          vipPrice: product.vipPrice,
+          costPrice: product.costPrice,
+          taxRate: product.taxRate,
+          discount: clearanceDiscount,
+          scannedBarcode,
+          packLabel,
+        };
+        setSelectedLineId(newLine.lineId);
+        return [newLine, ...prev];
+      });
+    },
+    []
+  );
+
+  const scanBarcode = useCallback(
+    (rawInput: string) => {
+      const resolution = resolveScannedInput(
+        rawInput,
+        products,
+        priceTier,
+        settings.weightBarcodePrefixWeight || '20',
+        settings.weightBarcodePrefixPrice || '21'
+      );
+      if (!resolution) {
+        return {
+          ok: false,
+          message: `No matching barcode, SKU, or scale PLU found for "${rawInput.trim()}"`,
+        };
+      }
+      addProductToCart(
+        resolution.product,
+        resolution.quantity,
+        resolution.scannedBarcode,
+        resolution.packLabel,
+        resolution.packMultiplier
+      );
+
+      const qtyDisplay = formatQuantity(
+        resolution.quantity,
+        resolution.product.isWeighed,
+        resolution.product.unit
+      );
+      const suffix = resolution.packLabel ? ` · ${resolution.packLabel}` : '';
+      const msg = `Added ${resolution.product.name} (${qtyDisplay}${suffix})`;
+      showToast('success', msg);
+      return { ok: true, message: msg, product: resolution.product };
+    },
+    [
+      products,
+      priceTier,
+      settings.weightBarcodePrefixWeight,
+      settings.weightBarcodePrefixPrice,
+      addProductToCart,
+      showToast,
+    ]
+  );
+
+  const updateLineQuantity = useCallback((lineId: string, quantity: number) => {
+    if (quantity <= 0) {
+      setCartItems((prev) => prev.filter((item) => item.lineId !== lineId));
+      setSelectedLineId((curr) => (curr === lineId ? null : curr));
+      return;
+    }
+    setCartItems((prev) =>
+      prev.map((item) =>
+        item.lineId === lineId ? { ...item, quantity: roundWeight(quantity) } : item
+      )
+    );
+  }, []);
+
+  const incrementLine = useCallback((lineId: string, delta: number) => {
+    setCartItems((prev) => {
+      const target = prev.find((i) => i.lineId === lineId);
+      if (!target) return prev;
+      const step = target.isWeighed ? delta * 0.25 : delta;
+      const nextQty = target.isWeighed
+        ? roundWeight(target.quantity + step)
+        : Math.round((target.quantity + step) * 100) / 100;
+      if (nextQty <= 0) {
+        return prev.filter((i) => i.lineId !== lineId);
+      }
+      return prev.map((i) => (i.lineId === lineId ? { ...i, quantity: nextQty } : i));
+    });
+  }, []);
+
+  const removeLine = useCallback((lineId: string) => {
+    setCartItems((prev) => prev.filter((item) => item.lineId !== lineId));
+    setSelectedLineId((curr) => (curr === lineId ? null : curr));
+  }, []);
+
+  const applyItemDiscount = useCallback(
+    (lineId: string, discount: Discount | null) => {
+      if (
+        discount &&
+        discount.type === 'percent' &&
+        activeCashier &&
+        discount.value > (activeCashier.permissions?.maxDiscountPercent ?? 100)
+      ) {
+        showToast(
+          'warning',
+          `Max allowed discount for ${activeCashier.name} is ${activeCashier.permissions.maxDiscountPercent}%`
+        );
+        return;
+      }
+      setCartItems((prev) =>
+        prev.map((item) => (item.lineId === lineId ? { ...item, discount } : item))
+      );
+    },
+    [activeCashier, showToast]
+  );
+
+  const applyCartDiscount = useCallback(
+    (discount: Discount | null) => {
+      if (
+        discount &&
+        discount.type === 'percent' &&
+        activeCashier &&
+        discount.value > (activeCashier.permissions?.maxDiscountPercent ?? 100)
+      ) {
+        showToast(
+          'warning',
+          `Max allowed discount for ${activeCashier.name} is ${activeCashier.permissions.maxDiscountPercent}%`
+        );
+        return;
+      }
+      setCartDiscount(discount);
+    },
+    [activeCashier, showToast]
+  );
+
+  const attachCustomer = useCallback(
+    (customerId: string | null) => {
+      setAttachedCustomerId(customerId);
+      if (customerId) {
+        const cust = customers.find((c) => c.id === customerId);
+        if (cust) {
+          setPriceTier(cust.defaultTier);
+          const tierLabel =
+            cust.defaultTier === 'wholesale'
+              ? 'Wholesale'
+              : cust.defaultTier === 'vip'
+                ? 'VIP'
+                : 'Retail';
+          showToast('info', `Attached ${cust.name} · ${tierLabel} pricing active`);
+        }
+      }
+    },
+    [customers, showToast]
+  );
+
+  const clearCart = useCallback(() => {
+    setCartItems([]);
+    setSelectedLineId(null);
+    setCartDiscount(null);
+    setAttachedCustomerId(null);
+    setPriceTier('retail');
+    setTaxExempt(false);
+  }, []);
+
+  const holdCurrentOrder = useCallback(
+    async (referenceName: string, note?: string) => {
+      if (cartItems.length === 0) return;
+      const order: HeldOrder = {
+        id: makeId('held'),
+        referenceName:
+          referenceName.trim() ||
+          `Order ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+        note: note?.trim() || undefined,
+        branchId: activeBranch.id,
+        registerId: activeRegister.id,
+        cashierId: activeCashier?.id ?? 'unknown',
+        cashierName: activeCashier?.name ?? 'Cashier',
+        createdAt: new Date().toISOString(),
+        priceTier,
+        customerId: attachedCustomerId,
+        cartDiscount,
+        items: cartItems,
+        totalAmount: cartTotals.grandTotal,
+      };
+      await provider.upsert('held_orders', order);
+      clearCart();
+      showToast('warning', `Order parked as "${order.referenceName}"`);
+    },
+    [
+      cartItems,
+      activeBranch.id,
+      activeRegister.id,
+      activeCashier,
+      priceTier,
+      attachedCustomerId,
+      cartDiscount,
+      cartTotals.grandTotal,
+      provider,
+      clearCart,
+      showToast,
+    ]
+  );
+
+  const resumeHeldOrder = useCallback(
+    async (heldOrderId: string) => {
+      const target = heldOrders.find((h) => h.id === heldOrderId);
+      if (!target) return;
+      setCartItems(target.items);
+      setSelectedLineId(target.items[0]?.lineId ?? null);
+      setPriceTier(target.priceTier);
+      setAttachedCustomerId(target.customerId);
+      setCartDiscount(target.cartDiscount);
+      await provider.remove('held_orders', heldOrderId);
+      showToast('info', `Resumed parked order "${target.referenceName}"`);
+    },
+    [heldOrders, provider, showToast]
+  );
+
+  const deleteHeldOrder = useCallback(
+    async (heldOrderId: string) => {
+      await provider.remove('held_orders', heldOrderId);
+      showToast('info', 'Removed parked order');
+    },
+    [provider, showToast]
+  );
+
+  const voidCurrentOrder = useCallback(
+    async (supervisor: StaffMember, reason?: string) => {
+      if (cartItems.length > 0) {
+        const voidNum = `VOID-${String(documents.length + 1).padStart(5, '0')}`;
+        const voidedRecord: AroniumDocument = {
+          id: makeId('void'),
+          documentNumber: voidNum,
+          receiptNumber: voidNum,
+          type: '200',
+          status: 'voided',
+          createdAt: new Date().toISOString(),
+          branchId: activeBranch.id,
+          branchName: activeBranch.name,
+          registerId: activeRegister.id,
+          registerName: activeRegister.name,
+          cashierId: activeCashier?.id ?? supervisor.id,
+          cashierName: activeCashier?.name ?? supervisor.name,
+          customerId: attachedCustomerId,
+          customerName: attachedCustomer?.name ?? null,
+          entityId: attachedCustomerId,
+          entityName: attachedCustomer?.name ?? null,
+          priceTier,
+          taxExempt,
+          items: cartTotals.lines,
+          mrpTotal: cartTotals.mrpTotal,
+          subtotal: cartTotals.grossSubtotal,
+          itemDiscountsTotal: cartTotals.itemDiscountsTotal,
+          promoDiscountsTotal: cartTotals.promoDiscountsTotal,
+          cartDiscount,
+          cartDiscountAmount: cartTotals.cartDiscountAmount,
+          totalSavings: cartTotals.totalSavings,
+          taxTotal: cartTotals.taxTotal,
+          grandTotal: cartTotals.grandTotal,
+          totalCost: cartTotals.totalCost,
+          grossProfit: 0,
+          payments: [],
+          totalPaid: 0,
+          changeDue: 0,
+          voidedBy: `${supervisor.name}${reason ? ` (${reason})` : ''}`,
+        };
+        await provider.upsert('documents', voidedRecord);
+      }
+      clearCart();
+      showToast('error', `Order voided — Authorized by ${supervisor.name}`);
+    },
+    [
+      cartItems.length,
+      documents.length,
+      activeBranch,
+      activeRegister,
+      activeCashier,
+      attachedCustomerId,
+      attachedCustomer,
+      priceTier,
+      taxExempt,
+      cartTotals,
+      cartDiscount,
+      provider,
+      clearCart,
+      showToast,
+    ]
+  );
+
+  // --- Atomic Firestore runTransaction Sale (`200-XXXXX`) ---
+  const completeSale = useCallback(
+    async (
+      payments: PaymentSplit[],
+      overrideTaxExempt?: boolean,
+      options?: {
+        dueDate?: string;
+        promiseNote?: string;
+        customerOverride?: Entity | null;
+      }
+    ): Promise<AroniumDocument> => {
+      const effectiveExempt = overrideTaxExempt ?? taxExempt;
+      const finalTotals =
+        effectiveExempt === taxExempt
+          ? cartTotals
+          : calculateCartTotals(cartItems, cartDiscount, priceTier, effectiveExempt, promotions);
+
+      const effectiveCustomer = options?.customerOverride ?? attachedCustomer;
+      const effectiveCustomerId = effectiveCustomer?.id ?? attachedCustomerId;
+
+      const paymentSummary = calculatePaymentSummary(finalTotals.grandTotal, payments);
+      const todayIso = getTodayIsoDate();
+
+      const stampedPayments: PaymentSplit[] = payments.map((p) => ({
+        ...p,
+        date: p.date || todayIso,
+      }));
+
+      const creditCharged = roundMoney(
+        stampedPayments.filter((p) => p.method === 'credit').reduce((sum, p) => sum + p.amount, 0)
+      );
+      const nonCreditCollected = roundMoney(
+        stampedPayments.filter((p) => p.method !== 'credit').reduce((sum, p) => sum + p.amount, 0)
+      );
+      const paidStatus =
+        creditCharged <= 0.005
+          ? 'paid'
+          : nonCreditCollected > 0.005
+            ? 'partial'
+            : 'unpaid';
+
+      const loyaltyRedeemed = stampedPayments
+        .filter((p) => p.method === 'loyalty')
+        .reduce(
+          (sum, p) =>
+            sum +
+            (p.pointsRedeemed ??
+              Math.ceil(p.amount / Math.max(0.01, settings.loyaltyPointValue || 0.05))),
+          0
+        );
+      const loyaltyEarned = effectiveCustomer
+        ? Math.floor(finalTotals.grandTotal * (settings.loyaltyEarnRate || 1))
+        : 0;
+
+      const draftDocument: Omit<AroniumDocument, 'documentNumber' | 'receiptNumber'> = {
+        id: makeId('doc-sale'),
+        type: '200',
+        status: 'completed',
+        paidStatus,
+        createdAt: new Date().toISOString(),
+        dueDate: creditCharged > 0.005 && options?.dueDate ? options.dueDate : undefined,
+        branchId: activeBranch.id,
+        branchName: activeBranch.name,
+        registerId: activeRegister.id,
+        registerName: activeRegister.name,
+        cashierId: activeCashier?.id ?? 'staff-cashier',
+        cashierName: activeCashier?.name ?? 'Cashier',
+        customerId: effectiveCustomerId,
+        customerName: effectiveCustomer?.name ?? null,
+        entityId: effectiveCustomerId,
+        entityName: effectiveCustomer?.name ?? null,
+        priceTier,
+        taxExempt: effectiveExempt,
+        items: finalTotals.lines,
+        mrpTotal: finalTotals.mrpTotal,
+        subtotal: finalTotals.grossSubtotal,
+        itemDiscountsTotal: finalTotals.itemDiscountsTotal,
+        promoDiscountsTotal: finalTotals.promoDiscountsTotal,
+        cartDiscount,
+        cartDiscountAmount: finalTotals.cartDiscountAmount,
+        totalSavings: finalTotals.totalSavings,
+        taxTotal: finalTotals.taxTotal,
+        grandTotal: finalTotals.grandTotal,
+        totalCost: finalTotals.totalCost,
+        grossProfit: finalTotals.grossProfit,
+        payments: stampedPayments,
+        totalPaid:
+          creditCharged > 0.005
+            ? roundMoney(Math.min(finalTotals.grandTotal, nonCreditCollected))
+            : paymentSummary.totalPaid,
+        changeDue: creditCharged > 0.005 ? 0 : paymentSummary.changeDue,
+        note: options?.promiseNote?.trim() || undefined,
+      };
+
+      const finalizedDoc = await provider.executeSaleTransaction({
+        draftDocument,
+        loyaltyEarned,
+        loyaltyRedeemed,
+        creditCharged,
+      });
+
+      clearCart();
+      showToast(
+        'success',
+        creditCharged > 0.005
+          ? `Udhar Sale ${finalizedDoc.documentNumber} saved · ${formatMoney(creditCharged)} on ${
+              effectiveCustomer?.name ?? 'Customer'
+            }'s Khata`
+          : `Document ${finalizedDoc.documentNumber} settled (${formatMoney(finalizedDoc.grandTotal)})`
+      );
+      return finalizedDoc;
+    },
+    [
+      taxExempt,
+      cartTotals,
+      cartItems,
+      cartDiscount,
+      priceTier,
+      promotions,
+      settings.loyaltyPointValue,
+      settings.loyaltyEarnRate,
+      attachedCustomer,
+      attachedCustomerId,
+      activeBranch,
+      activeRegister,
+      activeCashier,
+      provider,
+      clearCart,
+      showToast,
+    ]
+  );
+
+  // --- Atomic Refund (`220-XXXXX`) ---
+  const createRefundDocument: POSContextValue['createRefundDocument'] = useCallback(
+    async ({ originalSale, returnedLines, refundMethod, supervisor, reason }) => {
+      const validLines = returnedLines.filter((r) => r.returnQty > 0);
+      const refundDocLines: DocumentLineItem[] = validLines.map(({ line, returnQty, restockUndamaged }) => {
+        const ratio = line.quantity > 0 ? returnQty / line.quantity : 0;
+        const gross = roundMoney(line.unitPrice * returnQty);
+        const tax = roundMoney(line.taxAmount * ratio);
+        const total = roundMoney(line.lineTotal * ratio);
+        const cost = roundMoney(line.costPrice * returnQty);
+        return {
+          ...line,
+          lineId: makeId('ref-line'),
+          quantity: line.isWeighed ? roundWeight(returnQty) : returnQty,
+          grossSubtotal: gross,
+          mrpSubtotal: roundMoney(line.mrp * returnQty),
+          promoDiscountAmount: roundMoney((line.promoDiscountAmount || 0) * ratio),
+          discountAmount: roundMoney(line.discountAmount * ratio),
+          netBeforeTax: roundMoney(total - tax),
+          taxAmount: tax,
+          lineTotal: total,
+          lineCost: cost,
+          restockUndamaged,
+        };
+      });
+
+      const subtotal = roundMoney(refundDocLines.reduce((s, l) => s + l.grossSubtotal, 0));
+      const taxTotal = roundMoney(refundDocLines.reduce((s, l) => s + l.taxAmount, 0));
+      const grandTotal = roundMoney(refundDocLines.reduce((s, l) => s + l.lineTotal, 0));
+      const totalCost = roundMoney(refundDocLines.reduce((s, l) => s + l.lineCost, 0));
+
+      const restockItems = validLines
+        .filter((r) => r.restockUndamaged)
+        .map((r) => ({
+          productId: r.line.productId,
+          quantity: r.returnQty,
+          isWeighed: r.line.isWeighed,
+        }));
+
+      const docItem = await provider.executeRefundTransaction({
+        draftDocument: {
+          id: makeId('doc-refund'),
+          type: '220',
+          status: 'completed',
+          createdAt: new Date().toISOString(),
+          branchId: activeBranch.id,
+          branchName: activeBranch.name,
+          registerId: activeRegister.id,
+          registerName: activeRegister.name,
+          cashierId: activeCashier?.id ?? supervisor.id,
+          cashierName: activeCashier?.name ?? supervisor.name,
+          customerId: originalSale.customerId,
+          customerName: originalSale.customerName,
+          entityId: originalSale.entityId ?? originalSale.customerId,
+          entityName: originalSale.entityName ?? originalSale.customerName,
+          relatedDocumentNumber: originalSale.documentNumber,
+          priceTier: originalSale.priceTier,
+          taxExempt: originalSale.taxExempt,
+          items: refundDocLines,
+          mrpTotal: roundMoney(refundDocLines.reduce((s, l) => s + l.mrpSubtotal, 0)),
+          subtotal,
+          itemDiscountsTotal: roundMoney(refundDocLines.reduce((s, l) => s + l.discountAmount, 0)),
+          promoDiscountsTotal: 0,
+          cartDiscount: null,
+          cartDiscountAmount: 0,
+          totalSavings: 0,
+          taxTotal,
+          grandTotal,
+          totalCost,
+          grossProfit: roundMoney(grandTotal - taxTotal - totalCost),
+          payments: [
+            {
+              id: makeId('ref-pay'),
+              method: refundMethod,
+              amount: grandTotal,
+              reference: `Refund of ${originalSale.documentNumber}`,
+            },
+          ],
+          totalPaid: grandTotal,
+          changeDue: 0,
+          approvedBy: supervisor.name,
+          note: reason?.trim() || `Return from ${originalSale.documentNumber}`,
+        },
+        restockItems,
+        creditReversed: refundMethod === 'credit' ? grandTotal : 0,
+      });
+
+      showToast(
+        'warning',
+        `Refund ${docItem.documentNumber} issued (${formatMoney(docItem.grandTotal)}) · ${restockItems.length} item(s) restocked`
+      );
+      return docItem;
+    },
+    [activeBranch, activeRegister, activeCashier, provider, showToast]
+  );
+
+  // --- Atomic Supplier Purchase / GRN (`100-XXXXX`) ---
+  const createPurchaseGRN: POSContextValue['createPurchaseGRN'] = useCallback(
+    async ({ supplierId, supplierName, note, lines }) => {
+      const docLines: DocumentLineItem[] = lines.map((l) => {
+        const lineTotal = roundMoney(l.costPrice * l.quantity);
+        return {
+          lineId: makeId('grn-line'),
+          productId: l.product.id,
+          sku: l.product.sku,
+          name: l.product.name,
+          categoryId: l.product.categoryId,
+          unit: l.product.unit,
+          isWeighed: l.product.isWeighed,
+          quantity: l.quantity,
+          packMultiplier: 1,
+          mrp: l.product.mrp,
+          retailPrice: l.product.retailPrice,
+          wholesalePrice: l.product.wholesalePrice,
+          vipPrice: l.product.vipPrice,
+          costPrice: roundMoney(l.costPrice),
+          unitPrice: roundMoney(l.costPrice),
+          taxRate: 0,
+          discount: null,
+          grossSubtotal: lineTotal,
+          mrpSubtotal: roundMoney(l.product.mrp * l.quantity),
+          promoDiscountAmount: 0,
+          discountAmount: 0,
+          netBeforeTax: lineTotal,
+          taxAmount: 0,
+          lineTotal,
+          lineCost: lineTotal,
+          batchNumber: l.batchNumber,
+          expiryDate: l.expiryDate,
+        };
+      });
+
+      const grandTotal = roundMoney(docLines.reduce((s, l) => s + l.lineTotal, 0));
+
+      const docItem = await provider.executePurchaseGRNTransaction({
+        draftDocument: {
+          id: makeId('doc-grn'),
+          type: '100',
+          status: 'completed',
+          createdAt: new Date().toISOString(),
+          branchId: activeBranch.id,
+          branchName: activeBranch.name,
+          registerId: activeRegister.id,
+          registerName: activeRegister.name,
+          cashierId: activeCashier?.id ?? 'staff-admin',
+          cashierName: activeCashier?.name ?? 'Admin',
+          customerId: null,
+          customerName: null,
+          entityId: supplierId,
+          entityName: supplierName,
+          priceTier: 'wholesale',
+          items: docLines,
+          mrpTotal: roundMoney(docLines.reduce((s, l) => s + l.mrpSubtotal, 0)),
+          subtotal: grandTotal,
+          itemDiscountsTotal: 0,
+          promoDiscountsTotal: 0,
+          cartDiscount: null,
+          cartDiscountAmount: 0,
+          totalSavings: 0,
+          taxTotal: 0,
+          grandTotal,
+          totalCost: grandTotal,
+          grossProfit: 0,
+          payments: [],
+          totalPaid: grandTotal,
+          changeDue: 0,
+          note: note?.trim() || undefined,
+        },
+        receivedLines: lines.map((l) => ({
+          productId: l.product.id,
+          quantity: l.quantity,
+          costPrice: l.costPrice,
+          batchNumber: l.batchNumber,
+          expiryDate: l.expiryDate,
+          supplierId: supplierId ?? undefined,
+        })),
+      });
+
+      showToast('success', `GRN ${docItem.documentNumber} posted · Stock & batches updated`);
+      return docItem;
+    },
+    [activeBranch, activeRegister, activeCashier, provider, showToast]
+  );
+
+  // --- Atomic Inventory Count (`300-XXXXX`) ---
+  const createInventoryCount: POSContextValue['createInventoryCount'] = useCallback(
+    async ({ note, counts }) => {
+      const docLines: DocumentLineItem[] = counts.map(({ product, countedQty }) => {
+        const variance = roundWeight(countedQty - product.stockQty);
+        const varianceCost = roundMoney(variance * product.costPrice);
+        return {
+          lineId: makeId('cnt-line'),
+          productId: product.id,
+          sku: product.sku,
+          name: product.name,
+          categoryId: product.categoryId,
+          unit: product.unit,
+          isWeighed: product.isWeighed,
+          quantity: variance,
+          expectedQty: product.stockQty,
+          countedQty,
+          mrp: product.mrp,
+          retailPrice: product.retailPrice,
+          wholesalePrice: product.wholesalePrice,
+          vipPrice: product.vipPrice,
+          costPrice: product.costPrice,
+          unitPrice: product.costPrice,
+          taxRate: 0,
+          discount: null,
+          grossSubtotal: varianceCost,
+          mrpSubtotal: roundMoney(variance * product.mrp),
+          promoDiscountAmount: 0,
+          discountAmount: 0,
+          netBeforeTax: varianceCost,
+          taxAmount: 0,
+          lineTotal: varianceCost,
+          lineCost: varianceCost,
+        };
+      });
+
+      const grandTotal = roundMoney(docLines.reduce((s, l) => s + l.lineTotal, 0));
+
+      const docItem = await provider.executeInventoryCountTransaction({
+        draftDocument: {
+          id: makeId('doc-count'),
+          type: '300',
+          status: 'completed',
+          createdAt: new Date().toISOString(),
+          branchId: activeBranch.id,
+          branchName: activeBranch.name,
+          registerId: activeRegister.id,
+          registerName: activeRegister.name,
+          cashierId: activeCashier?.id ?? 'staff-admin',
+          cashierName: activeCashier?.name ?? 'Admin',
+          customerId: null,
+          customerName: null,
+          entityId: null,
+          entityName: null,
+          priceTier: 'retail',
+          items: docLines,
+          mrpTotal: 0,
+          subtotal: grandTotal,
+          itemDiscountsTotal: 0,
+          promoDiscountsTotal: 0,
+          cartDiscount: null,
+          cartDiscountAmount: 0,
+          totalSavings: 0,
+          taxTotal: 0,
+          grandTotal,
+          totalCost: grandTotal,
+          grossProfit: 0,
+          payments: [],
+          totalPaid: 0,
+          changeDue: 0,
+          note: note?.trim() || 'Physical inventory count reconciliation',
+        },
+        adjustments: counts.map((c) => ({
+          productId: c.product.id,
+          countedQty: c.countedQty,
+          isWeighed: c.product.isWeighed,
+        })),
+      });
+
+      showToast('success', `Inventory Count ${docItem.documentNumber} reconciled`);
+      return docItem;
+    },
+    [activeBranch, activeRegister, activeCashier, provider, showToast]
+  );
+
+  // --- Atomic Loss & Damage (`400-XXXXX`) ---
+  const createLossDamage: POSContextValue['createLossDamage'] = useCallback(
+    async ({ note, entries }) => {
+      const docLines: DocumentLineItem[] = entries.map(({ product, quantity }) => {
+        const lineCost = roundMoney(quantity * product.costPrice);
+        return {
+          lineId: makeId('loss-line'),
+          productId: product.id,
+          sku: product.sku,
+          name: product.name,
+          categoryId: product.categoryId,
+          unit: product.unit,
+          isWeighed: product.isWeighed,
+          quantity,
+          mrp: product.mrp,
+          retailPrice: product.retailPrice,
+          wholesalePrice: product.wholesalePrice,
+          vipPrice: product.vipPrice,
+          costPrice: product.costPrice,
+          unitPrice: product.costPrice,
+          taxRate: 0,
+          discount: null,
+          grossSubtotal: lineCost,
+          mrpSubtotal: roundMoney(quantity * product.mrp),
+          promoDiscountAmount: 0,
+          discountAmount: 0,
+          netBeforeTax: lineCost,
+          taxAmount: 0,
+          lineTotal: lineCost,
+          lineCost,
+        };
+      });
+
+      const grandTotal = roundMoney(docLines.reduce((s, l) => s + l.lineTotal, 0));
+
+      const docItem = await provider.executeLossDamageTransaction({
+        draftDocument: {
+          id: makeId('doc-loss'),
+          type: '400',
+          status: 'completed',
+          createdAt: new Date().toISOString(),
+          branchId: activeBranch.id,
+          branchName: activeBranch.name,
+          registerId: activeRegister.id,
+          registerName: activeRegister.name,
+          cashierId: activeCashier?.id ?? 'staff-admin',
+          cashierName: activeCashier?.name ?? 'Admin',
+          customerId: null,
+          customerName: null,
+          entityId: null,
+          entityName: null,
+          priceTier: 'retail',
+          items: docLines,
+          mrpTotal: roundMoney(docLines.reduce((s, l) => s + l.mrpSubtotal, 0)),
+          subtotal: grandTotal,
+          itemDiscountsTotal: 0,
+          promoDiscountsTotal: 0,
+          cartDiscount: null,
+          cartDiscountAmount: 0,
+          totalSavings: 0,
+          taxTotal: 0,
+          grandTotal,
+          totalCost: grandTotal,
+          grossProfit: -grandTotal,
+          payments: [],
+          totalPaid: 0,
+          changeDue: 0,
+          note: note?.trim() || 'Shrinkage / damaged stock write-off',
+        },
+        deductions: entries.map((e) => ({
+          productId: e.product.id,
+          quantity: e.quantity,
+          isWeighed: e.product.isWeighed,
+        })),
+      });
+
+      showToast('warning', `Loss & Damage ${docItem.documentNumber} recorded`);
+      return docItem;
+    },
+    [activeBranch, activeRegister, activeCashier, provider, showToast]
+  );
+
+  // --- Cash Drawer & Shift ---
+  const recordCashMovement = useCallback(
+    async (type: 'cash_in' | 'cash_out', amount: number, reason: string, note?: string) => {
+      const movement: CashMovement = {
+        id: makeId('cm'),
+        type,
+        amount: roundMoney(amount),
+        reason: reason.trim(),
+        note: note?.trim() || undefined,
+        createdAt: new Date().toISOString(),
+        branchId: activeBranch.id,
+        registerId: activeRegister.id,
+        cashierId: activeCashier?.id ?? 'staff-admin',
+        cashierName: activeCashier?.name ?? 'Cashier',
+      };
+      await provider.upsert('cash_movements', movement);
+      showToast(
+        type === 'cash_in' ? 'success' : 'warning',
+        `${type === 'cash_in' ? 'Cash In' : 'Cash Out'} ${formatMoney(amount)} recorded (${reason})`
+      );
+    },
+    [activeBranch.id, activeRegister.id, activeCashier, provider, showToast]
+  );
+
+  const triggerOpenCashDrawer = useCallback(() => {
+    showToast(
+      'info',
+      `Cash Drawer kick pulse sent to ${activeRegister.name} (${activeRegister.code})`
+    );
+  }, [activeRegister, showToast]);
+
+  const zReport = useMemo(
+    () => computeZReport(documents, cashMovements, openingFloat, categories, products),
+    [documents, cashMovements, openingFloat, categories, products]
+  );
+
+  const closeShiftAndStartNew = useCallback(
+    async (nextFloat: number, countedCash?: number): Promise<ZReportArchive> => {
+      const actualCount =
+        typeof countedCash === 'number' ? roundMoney(countedCash) : zReport.expectedCashInDrawer;
+      const variance = roundMoney(actualCount - zReport.expectedCashInDrawer);
+      const archive: ZReportArchive = {
+        id: makeId('zrep'),
+        shiftNumber: `Z-${new Date().getFullYear()}-${String(zReportHistory.length + 143).padStart(4, '0')}`,
+        branchId: activeBranch.id,
+        branchName: activeBranch.name,
+        registerId: activeRegister.id,
+        registerName: activeRegister.name,
+        openedAt: shiftStartedAt,
+        closedAt: new Date().toISOString(),
+        closedBy: activeCashier?.name ?? 'Supervisor',
+        summary: zReport,
+        countedCash: actualCount,
+        variance,
+        nextOpeningFloat: roundMoney(Math.max(0, nextFloat)),
+      };
+      await provider.upsert('z_reports', archive);
+      setOpeningFloat(roundMoney(Math.max(0, nextFloat)));
+      setShiftStartedAt(new Date().toISOString());
+      showToast(
+        'success',
+        `Shift ${archive.shiftNumber} archived. New shift opened with ${formatMoney(nextFloat)} float.`
+      );
+      return archive;
+    },
+    [
+      zReport,
+      zReportHistory.length,
+      activeBranch,
+      activeRegister,
+      shiftStartedAt,
+      activeCashier,
+      provider,
+      showToast,
+    ]
+  );
+
+  // --- Managed Documents CRUD with Automatic Stock Delta & Payment Sync ---
+  const saveManagedDocument: POSContextValue['saveManagedDocument'] = useCallback(
+    async (draftDoc, previousDoc = null) => {
+      const docDate = new Date(draftDoc.createdAt || new Date().toISOString());
+      let finalNumber = draftDoc.documentNumber?.trim() || '';
+      if (!finalNumber || finalNumber.includes('?')) {
+        const nextSeq = getNextYearlyDocumentSequence(documents, draftDoc.type, docDate);
+        finalNumber = formatAroniumDocumentNumber(draftDoc.type, nextSeq, docDate);
+      }
+
+      const paySummary = computeDocumentPaymentStatus(draftDoc.grandTotal, draftDoc.payments);
+      const savedDoc: AroniumDocument = {
+        ...draftDoc,
+        documentNumber: finalNumber,
+        receiptNumber: finalNumber,
+        status: draftDoc.status === 'draft' ? 'completed' : draftDoc.status,
+        totalPaid: paySummary.totalPaid,
+        paidStatus: paySummary.paidStatus,
+        changeDue: roundMoney(Math.max(0, paySummary.totalPaid - draftDoc.grandTotal)),
+      };
+
+      await provider.upsert('documents', savedDoc);
+
+      // Apply exact stock difference (Create -> full delta, Edit -> next - prev)
+      const deltas = computeStockDeltasForDocumentChange(previousDoc ?? null, savedDoc);
+      for (const [productId, delta] of deltas.entries()) {
+        const prod = products.find((p) => p.id === productId);
+        if (!prod) continue;
+        const nextQty = roundWeight(Math.max(0, prod.stockQty + delta));
+        const matchedLine = savedDoc.items.find((l) => l.productId === productId);
+        const nextCost =
+          savedDoc.type === '100' && matchedLine && (matchedLine.priceBeforeTax ?? matchedLine.costPrice) > 0
+            ? roundMoney(matchedLine.priceBeforeTax ?? matchedLine.costPrice)
+            : prod.costPrice;
+        await provider.upsert('products', {
+          ...prod,
+          stockQty: nextQty,
+          stock: nextQty,
+          costPrice: nextCost,
+          ...(savedDoc.type === '100' && matchedLine?.manufactureDate
+            ? { manufactureDate: matchedLine.manufactureDate }
+            : {}),
+          ...(savedDoc.type === '100' && matchedLine?.expiryDate
+            ? { expiryDate: matchedLine.expiryDate }
+            : {}),
+        });
+      }
+
+      // Log FEFO batches on Purchase 100 items with batchNumber or expiryDate
+      if (savedDoc.type === '100') {
+        const existingLineIds = new Set((previousDoc?.items ?? []).map((l) => l.lineId));
+        for (const line of savedDoc.items) {
+          if (previousDoc && existingLineIds.has(line.lineId)) continue;
+          if (!line.expiryDate && !line.batchNumber) continue;
+          const fallbackExpiry = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+          const batch: ProductBatch = {
+            id: makeId('batch'),
+            productId: line.productId,
+            batchNumber:
+              line.batchNumber || `${line.sku}-${finalNumber.slice(-4)}`,
+            manufactureDate: line.manufactureDate,
+            expiryDate: line.expiryDate || fallbackExpiry,
+            quantity: line.quantity,
+            costPrice: roundMoney(line.priceBeforeTax ?? line.costPrice),
+            receivedAt: savedDoc.stockDate || savedDoc.createdAt,
+            supplierId: savedDoc.entityId ?? undefined,
+            grnDocumentNumber: finalNumber,
+            status: 'active',
+          };
+          await provider.upsert('productBatches', batch);
+        }
+      }
+
+      showToast(
+        'success',
+        `Saved document ${savedDoc.documentNumber} (${paySummary.paidStatus === 'paid' ? 'Paid' : paySummary.paidStatus === 'partial' ? 'Partially Paid' : 'Unpaid'})`
+      );
+      return savedDoc;
+    },
+    [documents, products, provider, showToast]
+  );
+
+  const deleteManagedDocument: POSContextValue['deleteManagedDocument'] = useCallback(
+    async (doc) => {
+      const deltas = computeStockDeltasForDocumentChange(doc, null);
+      await provider.remove('documents', doc.id);
+      for (const [productId, delta] of deltas.entries()) {
+        const prod = products.find((p) => p.id === productId);
+        if (!prod) continue;
+        const nextQty = roundWeight(Math.max(0, prod.stockQty + delta));
+        await provider.upsert('products', {
+          ...prod,
+          stockQty: nextQty,
+          stock: nextQty,
+        });
+      }
+      showToast('info', `Deleted document ${doc.documentNumber} and reversed stock impact`);
+    },
+    [products, provider, showToast]
+  );
+
+  // --- Back-Office CRUD ---
+  const saveProduct = useCallback(
+    async (product: Product) => {
+      const normalized: Product = {
+        ...product,
+        stock: product.stockQty,
+        stockQty: product.stockQty,
+      };
+      await provider.upsert('products', normalized);
+      showToast('success', `Saved product "${normalized.name}"`);
+    },
+    [provider, showToast]
+  );
+
+  const deleteProduct = useCallback(
+    async (id: string) => {
+      await provider.remove('products', id);
+      showToast('info', 'Product removed from catalog');
+    },
+    [provider, showToast]
+  );
+
+  const saveBatch = useCallback(
+    async (batch: ProductBatch) => {
+      await provider.upsert('productBatches', batch);
+      showToast('success', `Updated batch ${batch.batchNumber}`);
+    },
+    [provider, showToast]
+  );
+
+  const applyBatchClearance = useCallback(
+    async (batch: ProductBatch, discountPercent: number) => {
+      await provider.upsert('productBatches', {
+        ...batch,
+        clearanceDiscountPercent: discountPercent,
+      });
+      const prod = products.find((p) => p.id === batch.productId);
+      if (prod) {
+        await provider.upsert('products', {
+          ...prod,
+          clearanceDiscountPercent: discountPercent,
+        });
+      }
+      showToast(
+        'warning',
+        `Applied ${discountPercent}% clearance discount on batch ${batch.batchNumber}`
+      );
+    },
+    [products, provider, showToast]
+  );
+
+  const saveCategory = useCallback(
+    async (category: Category) => {
+      await provider.upsert('categories', category);
+      showToast('success', `Saved category "${category.name}"`);
+    },
+    [provider, showToast]
+  );
+
+  const deleteCategory = useCallback(
+    async (id: string) => {
+      await provider.remove('categories', id);
+      showToast('info', 'Category deleted');
+    },
+    [provider, showToast]
+  );
+
+  const saveEntity = useCallback(
+    async (entity: Entity) => {
+      await provider.upsert('entities', entity);
+      showToast('success', `Saved "${entity.name}"`);
+    },
+    [provider, showToast]
+  );
+
+  const deleteEntity = useCallback(
+    async (id: string) => {
+      await provider.remove('entities', id);
+      showToast('info', 'Entity removed');
+    },
+    [provider, showToast]
+  );
+
+  const receiveCreditPayment = useCallback(
+    async (
+      entityId: string,
+      amount: number,
+      method: PaymentMethod,
+      note?: string,
+      options?: {
+        targetDocumentId?: string | null;
+        nextPromiseDate?: string | null;
+        reference?: string;
+      }
+    ) => {
+      const entity = entities.find((e) => e.id === entityId);
+      if (!entity || amount <= 0) return;
+
+      const todayIso = getTodayIsoDate();
+      // Compute open invoice due so customer can always pay full open Udhar even if creditBalance lags
+      const openInvoiceDue = roundMoney(
+        documents
+          .filter(
+            (d) =>
+              d.type === '200' &&
+              d.status === 'completed' &&
+              (d.customerId === entityId || d.entityId === entityId)
+          )
+          .reduce((sum, d) => sum + computeCustomerSaleUdharStatus(d, todayIso).remainingDue, 0)
+      );
+      const maxPayable = Math.max(entity.creditBalance, openInvoiceDue);
+      const cleanAmt = roundMoney(Math.min(maxPayable > 0 ? maxPayable : amount, amount));
+      if (cleanAmt <= 0) return;
+
+      // Sync linked unpaid / partial 200 Sale documents (target first, then FIFO)
+      const allocResult = applyCustomerUdharPaymentToDocuments({
+        customerId: entityId,
+        amount: cleanAmt,
+        method,
+        date: todayIso,
+        reference: options?.reference,
+        note,
+        targetDocumentId: options?.targetDocumentId ?? null,
+        nextPromiseDate: options?.nextPromiseDate ?? null,
+        documents,
+      });
+
+      for (const touchedDoc of allocResult.touchedDocuments) {
+        await provider.upsert('documents', touchedDoc);
+      }
+
+      const invoiceRefList = allocResult.appliedAllocations
+        .map((a) => a.documentNumber)
+        .join(', ');
+      const refCode =
+        options?.reference?.trim() ||
+        (invoiceRefList ? `UDHAR · ${invoiceRefList}` : `KHATA-${Date.now().toString().slice(-5)}`);
+      const nextPromiseSuffix = options?.nextPromiseDate?.trim()
+        ? ` · Next promise ${options.nextPromiseDate.trim()}`
+        : '';
+
+      const entry: CreditLedgerEntry = {
+        id: makeId('cl'),
+        date: new Date().toISOString(),
+        type: 'payment',
+        amount: cleanAmt,
+        reference: refCode,
+        method,
+        note:
+          (note?.trim() ||
+            `Udhar installment received by ${activeCashier?.name ?? 'Staff'}${
+              invoiceRefList ? ` (${invoiceRefList})` : ''
+            }`) + nextPromiseSuffix,
+      };
+
+      const nextBalance = roundMoney(Math.max(0, maxPayable - cleanAmt));
+
+      await provider.upsert('entities', {
+        ...entity,
+        creditBalance: Math.max(0, nextBalance),
+        creditHistory: [entry, ...(entity.creditHistory ?? [])],
+      });
+
+      if (method === 'cash') {
+        await recordCashMovement(
+          'cash_in',
+          cleanAmt,
+          `Udhar Payment — ${entity.name}`,
+          entry.note
+        );
+      } else {
+        showToast('success', `Received ${formatMoney(cleanAmt)} Udhar payment from ${entity.name}`);
+      }
+    },
+    [entities, documents, activeCashier, provider, recordCashMovement, showToast]
+  );
+
+  const saveCustomer = useCallback(
+    async (customer: Customer) => {
+      await saveEntity({
+        ...customer,
+        isCustomer: true,
+        isSupplier: customer.isSupplier ?? false,
+        creditLimit: customer.creditLimit ?? 500,
+        creditBalance: customer.creditBalance ?? 0,
+      });
+    },
+    [saveEntity]
+  );
+
+  const deleteCustomer = useCallback(
+    async (id: string) => {
+      await deleteEntity(id);
+    },
+    [deleteEntity]
+  );
+
+  const savePromotion = useCallback(
+    async (promo: Promotion) => {
+      await provider.upsert('promotions', promo);
+      showToast('success', `Saved promotion "${promo.name}"`);
+    },
+    [provider, showToast]
+  );
+
+  const deletePromotion = useCallback(
+    async (id: string) => {
+      await provider.remove('promotions', id);
+      showToast('info', 'Promotion removed');
+    },
+    [provider, showToast]
+  );
+
+  const saveStaffMember: POSContextValue['saveStaffMember'] = useCallback(
+    async (member: StaffMember) => {
+      const targetStoreId = member.storeId ?? activeStore.id;
+      const targetStore = stores.find((s) => s.id === targetStoreId) ?? activeStore;
+      const existing = allStaff.find((s) => s.id === member.id);
+      const isAddingNewCashier =
+        member.role === 'cashier' && (!existing || existing.role !== 'cashier');
+
+      if (isAddingNewCashier) {
+        const check = validateCashierCreationQuota(targetStore, allStaff, 'cashier');
+        if (!check.ok) {
+          showToast('warning', check.error);
+          return { ok: false, error: check.error };
+        }
+      }
+
+      let resolvedRegisterId = member.registerId;
+      let resolvedBranchId = member.branchId;
+
+      if (member.role === 'cashier') {
+        // Auto-assign first free counter if registerId wasn't explicitly supplied
+        if (!resolvedRegisterId) {
+          const storeBranches = allBranches.filter((b) => b.storeId === targetStore.id);
+          const preferredBranches = resolvedBranchId
+            ? [
+                ...storeBranches.filter((b) => b.id === resolvedBranchId),
+                ...storeBranches.filter((b) => b.id !== resolvedBranchId),
+              ]
+            : storeBranches;
+          for (const br of preferredBranches) {
+            const freeReg = br.registers.find(
+              (r) =>
+                !allStaff.some(
+                  (s) =>
+                    s.storeId === targetStore.id &&
+                    s.role === 'cashier' &&
+                    s.registerId === r.id &&
+                    s.id !== member.id
+                )
+            );
+            if (freeReg) {
+              resolvedRegisterId = freeReg.id;
+              resolvedBranchId = br.id;
+              break;
+            }
+          }
+        }
+
+        const bindingCheck = validateCashierCounterBinding(
+          targetStore.id,
+          resolvedRegisterId,
+          allStaff,
+          member.id
+        );
+        if (!bindingCheck.ok) {
+          showToast('warning', bindingCheck.error);
+          return { ok: false, error: bindingCheck.error };
+        }
+      }
+
+      await provider.upsert('staff', {
+        ...member,
+        storeId: targetStore.id,
+        branchId: resolvedBranchId,
+        registerId: member.role === 'cashier' ? resolvedRegisterId : undefined,
+      });
+      showToast('success', `Saved staff account "${member.name}"`);
+      return { ok: true };
+    },
+    [allStaff, allBranches, stores, activeStore, provider, showToast]
+  );
+
+  const deleteStaffMember = useCallback(
+    async (id: string) => {
+      await provider.remove('staff', id);
+      showToast('info', 'Staff account removed');
+    },
+    [provider, showToast]
+  );
+
+  const saveBranch = useCallback(
+    async (branch: Branch) => {
+      await provider.upsert('branches', branch);
+      showToast('success', `Saved branch "${branch.name}"`);
+    },
+    [provider, showToast]
+  );
+
+  const saveSettings = useCallback(
+    async (nextSettings: StoreSettings) => {
+      setActiveCurrencySymbol(nextSettings.currencySymbol || '$');
+      await provider.upsert('settings', nextSettings);
+      setSettings(nextSettings);
+      showToast('success', 'Store settings saved');
+    },
+    [provider, showToast]
+  );
+
+  const seedDemoToFirestore = useCallback(async () => {
+    const res = await provider.seedDemoDataToDatabase();
+    clearCart();
+    showToast(
+      'success',
+      `Seeded ${res.totalRecords} supermarket records across ${res.seededCollections} ${
+        provider.mode === 'firebase' ? 'Firestore' : 'local demo'
+      } collections`
+    );
+  }, [provider, clearCart, showToast]);
+
+  const resetDemoCatalog = useCallback(() => {
+    provider.resetDemoData();
+    clearCart();
+    showToast('info', 'Demo catalog and shift data restored to factory defaults');
+  }, [provider, clearCart, showToast]);
+
+  const value: POSContextValue = {
+    authStage,
+    isDemoMode,
+    isSuperAdmin,
+    adminEmail,
+    stores,
+    activeStore,
+    allBranches,
+    branches,
+    activeStoreQuota,
+    currentDeviceId,
+    currentDeviceLabel,
+    activeBranch,
+    activeRegister,
+    activeCashier,
+    activeView,
+    setActiveView,
+    activeManagementModule,
+    setActiveManagementModule,
+    drawerOpen,
+    setDrawerOpen,
+    catalogViewMode,
+    setCatalogViewMode,
+    syncStatus,
+    isOnline,
+    shiftStartedAt,
+    openingFloat,
+    quickReturnModalOpen,
+    setQuickReturnModalOpen,
+    cashInOutModalOpen,
+    setCashInOutModalOpen,
+    zReportModalOpen,
+    setZReportModalOpen,
+    loginWithFirebase,
+    loginWithCredentials,
+    enterDemoMode,
+    enterSuperAdminDemo,
+    createStoreWithOwner,
+    toggleStoreStatus,
+    updateStoreOwnerCredentials,
+    updateStoreQuotas,
+    createStoreBranch,
+    deleteStoreBranch,
+    addCounterToBranch,
+    removeCounterFromBranch,
+    resetCashierDeviceLock,
+    enterStoreAsSuperAdmin,
+    selectTerminal,
+    unlockWithPin,
+    lockTerminal,
+    logoutCompletely,
+    products,
+    productBatches,
+    categories,
+    entities,
+    customers,
+    suppliers,
+    staff,
+    allStaff,
+    heldOrders,
+    documents,
+    sales,
+    cashMovements,
+    promotions,
+    zReportHistory,
+    settings,
+    cartItems,
+    selectedLineId,
+    setSelectedLineId,
+    cartDiscount,
+    priceTier,
+    setPriceTier,
+    taxExempt,
+    setTaxExempt,
+    attachedCustomerId,
+    attachedCustomer,
+    cartTotals,
+    addProductToCart,
+    scanBarcode,
+    updateLineQuantity,
+    incrementLine,
+    removeLine,
+    applyItemDiscount,
+    applyCartDiscount,
+    attachCustomer,
+    holdCurrentOrder,
+    resumeHeldOrder,
+    deleteHeldOrder,
+    voidCurrentOrder,
+    completeSale,
+    createRefundDocument,
+    createPurchaseGRN,
+    createInventoryCount,
+    createLossDamage,
+    saveManagedDocument,
+    deleteManagedDocument,
+    clearCart,
+    recordCashMovement,
+    triggerOpenCashDrawer,
+    zReport,
+    closeShiftAndStartNew,
+    saveProduct,
+    deleteProduct,
+    saveBatch,
+    applyBatchClearance,
+    saveCategory,
+    deleteCategory,
+    saveEntity,
+    deleteEntity,
+    receiveCreditPayment,
+    saveCustomer,
+    deleteCustomer,
+    savePromotion,
+    deletePromotion,
+    saveStaffMember,
+    deleteStaffMember,
+    saveBranch,
+    saveSettings,
+    seedDemoToFirestore,
+    resetDemoCatalog,
+    toast,
+    showToast,
+    dismissToast,
+  };
+
+  return <POSContext.Provider value={value}>{children}</POSContext.Provider>;
+};
+
+export function usePOS(): POSContextValue {
+  const ctx = useContext(POSContext);
+  if (!ctx) {
+    throw new Error('usePOS must be used inside POSProvider');
+  }
+  return ctx;
+}

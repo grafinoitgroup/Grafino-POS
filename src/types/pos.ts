@@ -1,0 +1,476 @@
+export type StaffRole = 'super_admin' | 'owner' | 'admin' | 'manager' | 'cashier';
+
+export type PriceTier = 'retail' | 'wholesale' | 'vip';
+
+export type DiscountType = 'percent' | 'fixed';
+
+export type BuiltInPaymentMethod = 'cash' | 'card' | 'mobile' | 'credit' | 'loyalty';
+export type PaymentMethod = BuiltInPaymentMethod | (string & {});
+
+export type SyncStatus = 'synced' | 'syncing' | 'offline' | 'demo';
+
+export type ActiveView =
+  | 'register'
+  | 'management'
+  | 'cash-drawer'
+  | 'z-report'
+  | 'udhar-khata'
+  | 'super-admin';
+
+export type CatalogViewMode = 'grid' | 'list';
+
+export type DocumentType = '100' | '120' | '200' | '220' | '230' | '300' | '400';
+
+export type PaidStatus = 'paid' | 'partial' | 'unpaid';
+
+export type ManagementModuleId =
+  | 'dashboard'
+  | 'documents'
+  | 'products'
+  | 'barcode-labels'
+  | 'stock-expiry'
+  | 'entities'
+  | 'promotions'
+  | 'reports'
+  | 'branches-cashiers'
+  | 'company-users'
+  | 'settings';
+
+export interface StoreTenant {
+  id: string;
+  name: string;
+  code: string;
+  address: string;
+  phone: string;
+  taxNumber: string;
+  ownerName: string;
+  ownerEmail: string;
+  maxBranches: number;
+  maxCashiers: number;
+  status: 'active' | 'suspended';
+  createdAt: string;
+  registers: RegisterTerminal[];
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  parentId?: string | null;
+  color: string; // hex color for category accent
+  icon: string; // lucide icon key
+  sortOrder: number;
+}
+
+export interface ProductBarcode {
+  code: string;
+  packMultiplier: number; // e.g., 1 for single piece, 6 for 6-pack, 12 for carton
+  label: string; // e.g., "Single", "6-Pack", "Carton (12)"
+}
+
+export interface Product {
+  id: string;
+  sku: string;
+  plu?: string; // 5-digit PLU for EAN-13 weight-embedded barcodes (20/21)
+  name: string;
+  categoryId: string;
+  mrp: number; // Maximum Retail Price for savings display
+  retailPrice: number;
+  wholesalePrice: number;
+  vipPrice: number;
+  costPrice: number;
+  taxRate: number; // percentage, e.g., 0, 5, 8.25, 10
+  stock: number; // kept in sync with stockQty for backwards compatibility
+  stockQty: number;
+  minStock: number;
+  unit: 'pcs' | 'kg' | 'L' | 'pack';
+  isWeighed: boolean;
+  trackExpiry: boolean;
+  manufactureDate?: string; // YYYY-MM-DD custom manufacture date
+  expiryDate?: string; // YYYY-MM-DD custom expiry date
+  clearanceDiscountPercent?: number;
+  color: string;
+  imageUrl?: string;
+  barcodes: ProductBarcode[];
+  active: boolean;
+}
+
+export interface ProductBatch {
+  id: string;
+  productId: string;
+  batchNumber: string;
+  manufactureDate?: string; // YYYY-MM-DD
+  expiryDate: string; // YYYY-MM-DD
+  quantity: number;
+  costPrice: number;
+  receivedAt: string;
+  supplierId?: string;
+  grnDocumentNumber?: string;
+  clearanceDiscountPercent?: number;
+  status: 'active' | 'depleted' | 'expired';
+}
+
+export interface CreditLedgerEntry {
+  id: string;
+  date: string;
+  type: 'charge' | 'payment' | 'refund';
+  amount: number;
+  reference: string;
+  method?: PaymentMethod;
+  note?: string;
+}
+
+export interface Entity {
+  id: string;
+  name: string;
+  code: string;
+  phone: string;
+  email: string;
+  address?: string;
+  taxId?: string;
+  isCustomer: boolean;
+  isSupplier: boolean;
+  defaultTier: PriceTier;
+  creditLimit: number;
+  creditBalance: number; // Khata balance owed by customer
+  loyaltyPoints: number;
+  creditHistory?: CreditLedgerEntry[];
+}
+
+// Alias for existing component compatibility
+export type Customer = Entity;
+
+export interface StaffPermissions {
+  canVoid: boolean;
+  canRefund: boolean;
+  maxDiscountPercent: number;
+  canViewCostPrice: boolean;
+  canAccessBackOffice: boolean;
+  canManageStaff?: boolean;
+  canManageSettings?: boolean;
+}
+
+export interface StaffMember {
+  id: string;
+  storeId: string;
+  branchId?: string;
+  registerId?: string; // 1 Counter = 1 Cashier binding
+  activeDeviceId?: string | null; // 1 Device allowed to login at a time
+  activeDeviceLabel?: string | null;
+  lastLoginAt?: string | null;
+  name: string;
+  email?: string;
+  password?: string;
+  role: StaffRole;
+  pin: string; // 4-digit PIN
+  active: boolean;
+  permissions: StaffPermissions;
+}
+
+export interface Branch {
+  id: string;
+  storeId?: string;
+  code?: string;
+  name: string;
+  address: string;
+  phone: string;
+  taxNumber: string;
+  registers: RegisterTerminal[];
+}
+
+export interface RegisterTerminal {
+  id: string;
+  name: string;
+  code: string;
+}
+
+export interface Discount {
+  type: DiscountType;
+  value: number;
+  reason?: string;
+}
+
+export interface Promotion {
+  id: string;
+  name: string;
+  type: 'happy_hour' | 'buy_x_get_y';
+  active: boolean;
+  startTime?: string; // HH:mm e.g. "14:00"
+  endTime?: string; // HH:mm e.g. "18:00"
+  discountPercent?: number;
+  buyQty?: number;
+  getQty?: number;
+  targetCategoryId?: string | null;
+  targetProductId?: string | null;
+  minTier?: PriceTier | 'all';
+}
+
+export interface CartItem {
+  lineId: string;
+  productId: string;
+  sku: string;
+  name: string;
+  categoryId?: string;
+  unit: Product['unit'];
+  isWeighed: boolean;
+  quantity: number;
+  packMultiplier?: number;
+  mrp: number;
+  retailPrice: number;
+  wholesalePrice: number;
+  vipPrice: number;
+  costPrice: number;
+  taxRate: number;
+  discount: Discount | null;
+  scannedBarcode?: string;
+  packLabel?: string;
+}
+
+export interface ComputedLineItem extends CartItem {
+  unitPrice: number;
+  grossSubtotal: number;
+  mrpSubtotal: number;
+  promoDiscountAmount: number;
+  promoLabel?: string;
+  discountAmount: number;
+  netBeforeTax: number;
+  taxAmount: number;
+  lineTotal: number;
+  lineCost: number;
+}
+
+export interface CartTotals {
+  lines: ComputedLineItem[];
+  mrpTotal: number;
+  grossSubtotal: number;
+  itemDiscountsTotal: number;
+  promoDiscountsTotal: number;
+  subtotalAfterItemDiscounts: number;
+  cartDiscountAmount: number;
+  totalSavings: number;
+  taxTotal: number;
+  taxExempt: boolean;
+  grandTotal: number;
+  totalCost: number;
+  grossProfit: number;
+  itemCount: number;
+  lineCount: number;
+}
+
+export interface PaymentSplit {
+  id: string;
+  method: PaymentMethod;
+  label?: string;
+  amount: number;
+  date?: string; // YYYY-MM-DD payment date
+  roundingAdjustment?: number;
+  reference?: string;
+  note?: string;
+  pointsRedeemed?: number;
+}
+
+export interface HeldOrder {
+  id: string;
+  referenceName: string;
+  note?: string;
+  branchId: string;
+  registerId: string;
+  cashierId: string;
+  cashierName: string;
+  createdAt: string;
+  priceTier: PriceTier;
+  customerId: string | null;
+  cartDiscount: Discount | null;
+  items: CartItem[];
+  totalAmount: number;
+}
+
+export interface DocumentLineItem {
+  lineId: string;
+  productId: string;
+  sku: string;
+  name: string;
+  categoryId?: string;
+  unit: Product['unit'];
+  isWeighed: boolean;
+  quantity: number; // total base units (already multiplied by packMultiplier for sales/GRN)
+  packMultiplier?: number;
+  packLabel?: string;
+  scannedBarcode?: string;
+  mrp: number;
+  retailPrice: number;
+  wholesalePrice: number;
+  vipPrice: number;
+  costPrice: number;
+  unitPrice: number;
+  priceBeforeTax?: number;
+  taxRate: number;
+  discount: Discount | null;
+  grossSubtotal: number;
+  mrpSubtotal: number;
+  promoDiscountAmount: number;
+  promoLabel?: string;
+  discountAmount: number;
+  netBeforeTax: number;
+  taxAmount: number;
+  lineTotal: number;
+  lineCost: number;
+  batchNumber?: string;
+  manufactureDate?: string;
+  expiryDate?: string;
+  restockUndamaged?: boolean;
+  expectedQty?: number; // for 300 Inventory Count
+  countedQty?: number; // for 300 Inventory Count
+}
+
+export interface AroniumDocument {
+  id: string;
+  documentNumber: string; // e.g. 26-100-000001, 200-00001, 220-00001
+  receiptNumber: string; // alias equal to documentNumber
+  externalDocument?: string; // Supplier invoice / external ref #
+  type: DocumentType;
+  status: 'completed' | 'voided' | 'draft';
+  paidStatus?: PaidStatus;
+  createdAt: string;
+  dueDate?: string; // YYYY-MM-DD due date for supplier khata
+  stockDate?: string; // ISO timestamp for stock movement posting
+  branchId: string;
+  branchName: string;
+  registerId: string;
+  registerName: string;
+  cashierId: string;
+  cashierName: string;
+  customerId: string | null;
+  customerName: string | null;
+  entityId?: string | null;
+  entityName?: string | null;
+  relatedDocumentNumber?: string;
+  priceTier: PriceTier;
+  taxExempt?: boolean;
+  items: DocumentLineItem[];
+  mrpTotal: number;
+  subtotal: number;
+  itemDiscountsTotal: number;
+  promoDiscountsTotal: number;
+  cartDiscount: Discount | null;
+  discountTiming?: 'before_tax' | 'after_tax';
+  cartDiscountAmount: number;
+  totalSavings: number;
+  taxTotal: number;
+  grandTotal: number;
+  totalCost: number;
+  grossProfit: number;
+  payments: PaymentSplit[];
+  totalPaid: number;
+  changeDue: number;
+  voidedBy?: string;
+  approvedBy?: string;
+  internalNote?: string;
+  note?: string;
+}
+
+// Backwards-compatible alias
+export type SaleTransaction = AroniumDocument;
+
+export interface CashMovement {
+  id: string;
+  type: 'cash_in' | 'cash_out';
+  amount: number;
+  reason: string;
+  note?: string;
+  createdAt: string;
+  branchId: string;
+  registerId: string;
+  cashierId: string;
+  cashierName: string;
+}
+
+export interface ZReportSummary {
+  openingFloat: number;
+  completedSalesCount: number;
+  refundsCount: number;
+  refundsTotal: number;
+  voidedOrdersCount: number;
+  grossSales: number;
+  totalDiscounts: number;
+  taxCollected: number;
+  netSales: number;
+  totalCost: number;
+  grossProfit: number;
+  profitMarginPercent: number;
+  cashSales: number;
+  cardSales: number;
+  mobileSales: number;
+  creditSales: number;
+  loyaltySales: number;
+  otherSales: number;
+  cashRefunds: number;
+  cashInTotal: number;
+  cashOutTotal: number;
+  expectedCashInDrawer: number;
+  averageBasket: number;
+  categoryBreakdown: Array<{
+    categoryId: string;
+    categoryName: string;
+    quantity: number;
+    revenue: number;
+  }>;
+}
+
+export interface ZReportArchive {
+  id: string;
+  shiftNumber: string;
+  branchId: string;
+  branchName: string;
+  registerId: string;
+  registerName: string;
+  openedAt: string;
+  closedAt: string;
+  closedBy: string;
+  summary: ZReportSummary;
+  countedCash: number;
+  variance: number;
+  nextOpeningFloat: number;
+}
+
+export interface CustomPaymentMethod {
+  id: string;
+  code: string;
+  name: string;
+  enabled: boolean;
+  isBuiltIn?: boolean;
+  requiresCustomer?: boolean;
+}
+
+export type ReceiptPaperSize = '58mm' | '80mm' | 'a4';
+
+export interface StoreSettings {
+  id: string;
+  companyName: string;
+  tagline: string;
+  address: string;
+  phone: string;
+  email: string;
+  taxNumber: string;
+  currencyCode?: string;
+  currencySymbol: string;
+  logoDataUrl?: string;
+  showLogoOnReceipt?: boolean;
+  loyaltyEarnRate: number; // points earned per 1 currency unit spent
+  loyaltyPointValue: number; // discount per 1 point redeemed (e.g. 0.05 = 20 pts = 1.00)
+  receiptHeader: string;
+  receiptFooter: string;
+  showMrpSavings: boolean;
+  showReceiptBarcode: boolean;
+  weightBarcodePrefixWeight: string; // default '20'
+  weightBarcodePrefixPrice: string; // default '21'
+  customPaymentMethods: CustomPaymentMethod[];
+  receiptPrinterId?: string;
+  receiptPrinterName?: string;
+  receiptPaperSize?: ReceiptPaperSize;
+  barcodePrinterId?: string;
+  barcodePrinterName?: string;
+  invoicePrinterId?: string;
+  invoicePrinterName?: string;
+  autoPrintReceipt?: boolean;
+  printerBridgeUrl?: string;
+}
