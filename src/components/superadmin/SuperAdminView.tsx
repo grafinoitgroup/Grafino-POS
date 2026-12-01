@@ -1,24 +1,60 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  Ban,
   Building2,
+  Check,
   CheckCircle2,
+  Cloud,
+  Copy,
+  Database,
   Edit3,
   Eye,
   EyeOff,
-  GitBranch,
+  Flame,
   KeyRound,
+  Laptop,
+  Loader2,
   LogOut,
   Plus,
   Power,
+  RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
   Store,
-  Users,
+  Trash2,
+  Wifi,
   X,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
-import type { StoreTenant } from '../../types/pos';
+import {
+  generateUniqueShopCode,
+  parseClientFirebaseConfigJson,
+  testClientFirebaseConnection,
+} from '../../lib/firebase';
+import type { ClientFirebaseConfig, LicenseStatus, StoreTenant } from '../../types/pos';
 import { getStoreQuotaUsage } from '../../utils/posEngine';
+
+const LICENSE_STATUS_OPTIONS: Array<{ value: LicenseStatus; label: string }> = [
+  { value: 'active', label: 'Active' },
+  { value: 'trial', label: 'Trial' },
+  { value: 'suspended', label: 'Suspended' },
+  { value: 'expired', label: 'Expired' },
+];
+
+function getLicenseBadgeStyle(status: LicenseStatus): { dot: string; text: string; label: string } {
+  switch (status) {
+    case 'trial':
+      return { dot: 'bg-blue-500', text: 'text-blue-700', label: 'Trial' };
+    case 'suspended':
+      return { dot: 'bg-red-500', text: 'text-red-600', label: 'Suspended' };
+    case 'expired':
+      return { dot: 'bg-amber-500', text: 'text-amber-700', label: 'Expired' };
+    case 'active':
+    default:
+      return { dot: 'bg-emerald-500', text: 'text-emerald-700', label: 'Active' };
+  }
+}
 
 export const SuperAdminView: React.FC = () => {
   const {
@@ -26,17 +62,20 @@ export const SuperAdminView: React.FC = () => {
     allBranches,
     allStaff,
     adminEmail,
+    masterProjectId,
+    licenseLogs,
     createStoreWithOwner,
     toggleStoreStatus,
-    updateStoreOwnerCredentials,
-    updateStoreQuotas,
+    updateStoreLicenseAndFirebase,
+    manageShopDevice,
     enterStoreAsSuperAdmin,
     logoutCompletely,
+    showToast,
   } = usePOS();
 
   // Create Store Form State
   const [storeName, setStoreName] = useState('');
-  const [storeCode, setStoreCode] = useState('');
+  const [storeCode, setStoreCode] = useState(() => generateUniqueShopCode(stores));
   const [address, setAddress] = useState('');
   const [phone, setPhone] = useState('');
   const [taxNumber, setTaxNumber] = useState('');
@@ -44,49 +83,155 @@ export const SuperAdminView: React.FC = () => {
   const [ownerEmail, setOwnerEmail] = useState('');
   const [ownerPassword, setOwnerPassword] = useState('');
   const [ownerPin, setOwnerPin] = useState('1234');
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>('active');
   const [maxBranches, setMaxBranches] = useState<number>(3);
   const [maxCashiers, setMaxCashiers] = useState<number>(5);
+  const [maxDevices, setMaxDevices] = useState<number>(5);
+  const [clientConfigText, setClientConfigText] = useState('');
+  const [testingCreateConn, setTestingCreateConn] = useState(false);
+  const [createConnStatus, setCreateConnStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [createdBanner, setCreatedBanner] = useState<{
     storeName: string;
+    shopCode: string;
     ownerEmail: string;
     ownerPassword: string;
     maxBranches: number;
     maxCashiers: number;
+    maxDevices: number;
+    clientProjectId?: string;
   } | null>(null);
 
   // Reveal Password State per Store
   const [revealedStoreIds, setRevealedStoreIds] = useState<Record<string, boolean>>({});
 
-  // Edit Owner & Quotas Modal State
-  const [editingStore, setEditingStore] = useState<StoreTenant | null>(null);
+  // Edit Shop, Licensing, Client Firebase & Devices Modal State
+  const [editingStoreId, setEditingStoreId] = useState<string | null>(null);
+  const editingStore = useMemo(
+    () => (editingStoreId ? stores.find((s) => s.id === editingStoreId) ?? null : null),
+    [editingStoreId, stores]
+  );
   const [editOwnerName, setEditOwnerName] = useState('');
   const [editOwnerEmail, setEditOwnerEmail] = useState('');
   const [editOwnerPassword, setEditOwnerPassword] = useState('');
+  const [editLicenseStatus, setEditLicenseStatus] = useState<LicenseStatus>('active');
   const [editMaxBranches, setEditMaxBranches] = useState<number>(3);
   const [editMaxCashiers, setEditMaxCashiers] = useState<number>(5);
+  const [editMaxDevices, setEditMaxDevices] = useState<number>(5);
+  const [editClientConfigText, setEditClientConfigText] = useState('');
+  const [testingEditConn, setTestingEditConn] = useState(false);
+  const [editConnStatus, setEditConnStatus] = useState<{ ok: boolean; message: string } | null>(
+    null
+  );
+  const [editFormError, setEditFormError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
+  // Keep auto-generated code unique when stores list loads from Master DB
+  useEffect(() => {
+    setStoreCode((prev) => {
+      const taken = stores.some(
+        (s) => (s.shopCode || s.code).toUpperCase() === prev.trim().toUpperCase()
+      );
+      return !prev.trim() || taken ? generateUniqueShopCode(stores) : prev;
+    });
+  }, [stores]);
+
+  const parsedCreateConfig = useMemo(() => {
+    if (!clientConfigText.trim()) return null;
+    return parseClientFirebaseConfigJson(clientConfigText);
+  }, [clientConfigText]);
+
+  const parsedEditConfig = useMemo(() => {
+    if (!editClientConfigText.trim()) return null;
+    return parseClientFirebaseConfigJson(editClientConfigText);
+  }, [editClientConfigText]);
+
   const stats = useMemo(() => {
-    const activeStores = stores.filter((s) => s.status === 'active').length;
-    const totalBranchQuota = stores.reduce((sum, s) => sum + (s.maxBranches || 1), 0);
-    const totalCashiers = allStaff.filter((u) => u.role === 'cashier').length;
-    const totalCashierQuota = stores.reduce((sum, s) => sum + (s.maxCashiers ?? 0), 0);
+    const activeStores = stores.filter((s) => {
+      const lic = s.licenseStatus || (s.status === 'active' ? 'active' : 'suspended');
+      return lic === 'active' || lic === 'trial';
+    }).length;
+    const connectedClientDbs = stores.filter((s) => Boolean(s.clientFirebaseConfig?.projectId)).length;
+    const totalRegisteredDevices = stores.reduce(
+      (sum, s) => sum + (s.registeredDevices?.filter((d) => !d.blocked).length ?? 0),
+      0
+    );
+    const totalDeviceQuota = stores.reduce(
+      (sum, s) => sum + (s.maxDevices || Math.max(1, s.maxCashiers || 1)),
+      0
+    );
     return {
       totalStores: stores.length,
       activeStores,
-      totalBranches: allBranches.length,
-      totalBranchQuota,
-      totalCashiers,
-      totalCashierQuota,
+      connectedClientDbs,
+      totalRegisteredDevices,
+      totalDeviceQuota,
     };
-  }, [stores, allBranches, allStaff]);
+  }, [stores]);
+
+  const handleCopyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(code);
+      showToast('info', `Copied Shop Code "${code}" to clipboard`);
+      window.setTimeout(() => setCopiedCode((prev) => (prev === code ? null : prev)), 2000);
+    } catch {
+      showToast('info', `Shop Code: ${code}`);
+    }
+  };
+
+  const handleTestCreateConnection = async () => {
+    setCreateConnStatus(null);
+    const parsed = parseClientFirebaseConfigJson(clientConfigText);
+    if (!parsed.ok || !parsed.config) {
+      setCreateConnStatus({ ok: false, message: parsed.error || 'Invalid Firebase config JSON.' });
+      return;
+    }
+    setTestingCreateConn(true);
+    try {
+      const res = await testClientFirebaseConnection(parsed.config);
+      setCreateConnStatus(res);
+    } finally {
+      setTestingCreateConn(false);
+    }
+  };
+
+  const handleTestEditConnection = async () => {
+    setEditConnStatus(null);
+    const parsed = parseClientFirebaseConfigJson(editClientConfigText);
+    if (!parsed.ok || !parsed.config) {
+      setEditConnStatus({ ok: false, message: parsed.error || 'Invalid Firebase config JSON.' });
+      return;
+    }
+    setTestingEditConn(true);
+    try {
+      const res = await testClientFirebaseConnection(parsed.config);
+      setEditConnStatus(res);
+    } finally {
+      setTestingEditConn(false);
+    }
+  };
 
   const handleCreateStore = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setCreatedBanner(null);
+
+    let clientFirebaseConfig: ClientFirebaseConfig | null = null;
+    if (clientConfigText.trim()) {
+      const parsed = parseClientFirebaseConfigJson(clientConfigText);
+      if (!parsed.ok || !parsed.config) {
+        setFormError(parsed.error || 'Client Firebase Config JSON is invalid.');
+        return;
+      }
+      clientFirebaseConfig = parsed.config;
+    }
+
     setCreating(true);
     try {
       const result = await createStoreWithOwner({
@@ -101,19 +246,26 @@ export const SuperAdminView: React.FC = () => {
         ownerPin,
         maxBranches,
         maxCashiers,
+        maxDevices,
+        licenseStatus,
+        clientFirebaseConfig,
       });
       if (!result.ok) {
         setFormError(result.error ?? 'Could not create store.');
       } else {
+        const finalCode = result.store?.shopCode || result.store?.code || storeCode;
         setCreatedBanner({
           storeName: result.store?.name ?? storeName,
+          shopCode: finalCode,
           ownerEmail: result.owner?.email ?? ownerEmail,
           ownerPassword: ownerPassword.trim(),
           maxBranches: result.store?.maxBranches ?? maxBranches,
           maxCashiers: result.store?.maxCashiers ?? maxCashiers,
+          maxDevices: result.store?.maxDevices ?? maxDevices,
+          clientProjectId: clientFirebaseConfig?.projectId,
         });
         setStoreName('');
-        setStoreCode('');
+        setStoreCode(generateUniqueShopCode([...stores, ...(result.store ? [result.store] : [])]));
         setAddress('');
         setPhone('');
         setTaxNumber('');
@@ -121,37 +273,65 @@ export const SuperAdminView: React.FC = () => {
         setOwnerEmail('');
         setOwnerPassword('');
         setOwnerPin('1234');
+        setLicenseStatus('active');
         setMaxBranches(3);
         setMaxCashiers(5);
+        setMaxDevices(5);
+        setClientConfigText('');
+        setCreateConnStatus(null);
       }
     } finally {
       setCreating(false);
     }
   };
 
-  const openEditOwner = (store: StoreTenant) => {
+  const openEditStore = (store: StoreTenant) => {
     const ownerAccount = allStaff.find((u) => u.storeId === store.id && u.role === 'owner');
-    setEditingStore(store);
+    setEditingStoreId(store.id);
     setEditOwnerName(ownerAccount?.name ?? store.ownerName);
     setEditOwnerEmail(ownerAccount?.email ?? store.ownerEmail);
     setEditOwnerPassword(ownerAccount?.password ?? '');
+    setEditLicenseStatus(
+      store.licenseStatus || (store.status === 'active' ? 'active' : 'suspended')
+    );
     setEditMaxBranches(store.maxBranches || 1);
     setEditMaxCashiers(store.maxCashiers ?? 0);
+    setEditMaxDevices(store.maxDevices || Math.max(1, store.maxCashiers || 1));
+    setEditClientConfigText(
+      store.clientFirebaseConfig ? JSON.stringify(store.clientFirebaseConfig, null, 2) : ''
+    );
+    setEditConnStatus(null);
+    setEditFormError(null);
   };
 
-  const handleSaveEditOwner = async (e: React.FormEvent) => {
+  const handleSaveEditStore = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStore || !editOwnerName.trim() || !editOwnerEmail.trim()) return;
+    setEditFormError(null);
+
+    let nextClientConfig: ClientFirebaseConfig | null = null;
+    if (editClientConfigText.trim()) {
+      const parsed = parseClientFirebaseConfigJson(editClientConfigText);
+      if (!parsed.ok || !parsed.config) {
+        setEditFormError(parsed.error || 'Client Firebase Config JSON is invalid.');
+        return;
+      }
+      nextClientConfig = parsed.config;
+    }
+
     setSavingEdit(true);
     try {
-      await updateStoreOwnerCredentials(
-        editingStore.id,
-        editOwnerName,
-        editOwnerEmail,
-        editOwnerPassword
-      );
-      await updateStoreQuotas(editingStore.id, editMaxBranches, editMaxCashiers);
-      setEditingStore(null);
+      await updateStoreLicenseAndFirebase(editingStore.id, {
+        ownerName: editOwnerName,
+        ownerEmail: editOwnerEmail,
+        ownerPassword: editOwnerPassword || undefined,
+        licenseStatus: editLicenseStatus,
+        maxBranches: editMaxBranches,
+        maxCashiers: editMaxCashiers,
+        maxDevices: editMaxDevices,
+        clientFirebaseConfig: nextClientConfig,
+      });
+      setEditingStoreId(null);
     } finally {
       setSavingEdit(false);
     }
@@ -166,23 +346,33 @@ export const SuperAdminView: React.FC = () => {
             <ShieldCheck className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="font-display font-bold text-lg text-slate-900 tracking-tight">
                 Grafino POS
               </span>
               <span className="text-slate-300">·</span>
-              <span className="text-sm font-semibold text-[#2563EB]">Super Admin Console</span>
+              <span className="text-sm font-semibold text-[#2563EB]">
+                Super Admin Licensing Console
+              </span>
             </div>
             <p className="text-xs text-slate-500">
-              Multi-store provisioning, owner assignment & platform access control
+              Hybrid Dual-Firebase Control Plane · Master DB stores licensing only, each shop owns
+              its operational Firebase
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
+          <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 border border-blue-200 text-xs font-medium text-blue-800">
+            <Database className="w-3.5 h-3.5 text-[#2563EB]" />
+            <span>Master DB:</span>
+            <span className="font-mono font-bold">{masterProjectId}</span>
+          </div>
           <div className="hidden sm:block text-right">
             <div className="text-xs font-semibold text-slate-800">Platform Super Admin</div>
-            <div className="text-[11px] text-slate-500">{adminEmail ?? 'superadmin@grafinopos.com'}</div>
+            <div className="text-[11px] text-slate-500">
+              {adminEmail ?? 'superadmin@grafinopos.com'}
+            </div>
           </div>
           <button
             type="button"
@@ -195,68 +385,74 @@ export const SuperAdminView: React.FC = () => {
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1380px] w-full mx-auto px-5 py-6 space-y-6">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-5 py-6 space-y-6">
         {/* KPI Strip */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
             <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>Total Stores</span>
+              <span>Registered Shops</span>
               <Building2 className="w-4 h-4 text-[#2563EB]" />
             </div>
             <div className="mt-2 text-2xl font-display font-bold text-slate-900 tabular-nums">
               {stats.totalStores}
             </div>
-            <div className="mt-0.5 text-[11px] text-slate-500">Provisioned retail tenants</div>
+            <div className="mt-0.5 text-[11px] text-slate-500">Stored in Master DB shops/</div>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
             <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>Active Stores</span>
+              <span>Active / Trial Licenses</span>
               <Store className="w-4 h-4 text-emerald-600" />
             </div>
             <div className="mt-2 text-2xl font-display font-bold text-emerald-700 tabular-nums">
-              {stats.activeStores}
+              {stats.activeStores}{' '}
+              <span className="text-sm font-medium text-slate-400">/ {stats.totalStores}</span>
             </div>
-            <div className="mt-0.5 text-[11px] text-slate-500">Live POS terminals online</div>
+            <div className="mt-0.5 text-[11px] text-slate-500">Authorized for POS operations</div>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
             <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>Branches Used / Quota</span>
-              <GitBranch className="w-4 h-4 text-[#2563EB]" />
+              <span>Client Firebase Projects</span>
+              <Flame className="w-4 h-4 text-amber-500" />
             </div>
             <div className="mt-2 text-2xl font-display font-bold text-slate-900 tabular-nums">
-              {stats.totalBranches} <span className="text-sm font-medium text-slate-400">/ {stats.totalBranchQuota}</span>
+              {stats.connectedClientDbs}
             </div>
-            <div className="mt-0.5 text-[11px] text-slate-500">Across all provisioned stores</div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              BYOF isolated operational databases
+            </div>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
             <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>Counters & Cashiers (1:1)</span>
-              <Users className="w-4 h-4 text-slate-600" />
+              <span>Registered Terminals</span>
+              <Laptop className="w-4 h-4 text-[#2563EB]" />
             </div>
             <div className="mt-2 text-2xl font-display font-bold text-slate-900 tabular-nums">
-              {stats.totalCashiers} <span className="text-sm font-medium text-slate-400">/ {stats.totalCashierQuota}</span>
+              {stats.totalRegisteredDevices}{' '}
+              <span className="text-sm font-medium text-slate-400">/ {stats.totalDeviceQuota}</span>
             </div>
-            <div className="mt-0.5 text-[11px] text-slate-500">1 Counter = 1 Cashier · 1 Device max</div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              Active device bindings across all shops
+            </div>
           </div>
         </section>
 
-        {/* Main 2-Column Layout: Create Store Form + Provisioned Stores Table */}
+        {/* Main 2-Column Layout: Create Shop Form + Provisioned Shops Table */}
         <section className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          {/* Left: Create New Store & Assign Owner */}
+          {/* Left: Create New Shop & Link Client Firebase */}
           <div className="xl:col-span-4 bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70">
               <div className="flex items-center gap-2">
                 <Plus className="w-4 h-4 text-[#2563EB]" />
                 <h2 className="font-display font-bold text-sm text-slate-900">
-                  Create New Store & Assign Owner
+                  Provision New Shop & Client Firebase
                 </h2>
               </div>
               <p className="mt-1 text-xs text-slate-500 leading-relaxed">
-                Provision a store tenant and create its sole initial Owner account. The Owner can
-                then add Admins (equal access), Managers, and Cashiers inside their store.
+                Generate a unique Shop Code and attach the shop&apos;s own free-tier Firebase JSON.
+                The shopkeeper only enters the Shop Code on their POS terminal.
               </p>
             </div>
 
@@ -268,32 +464,52 @@ export const SuperAdminView: React.FC = () => {
               )}
 
               {createdBanner && (
-                <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+                <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-2">
                   <div className="flex items-center gap-1.5 font-semibold text-emerald-800">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Store, Owner & Quotas Provisioned</span>
+                    <span>Shop Provisioned in Master DB</span>
                   </div>
                   <div className="text-emerald-800">
-                    <strong>{createdBanner.storeName}</strong> is ready with quota{' '}
-                    <strong>{createdBanner.maxBranches} Branches</strong> &{' '}
-                    <strong>{createdBanner.maxCashiers} Cashiers</strong>:
+                    Share this <strong>Shop Code</strong> with <strong>{createdBanner.storeName}</strong>{' '}
+                    to connect their POS terminal:
                   </div>
-                  <div className="font-mono text-[11px] bg-white border border-emerald-200 rounded px-2.5 py-1.5 text-slate-800">
-                    Email: {createdBanner.ownerEmail}
-                    <br />
-                    Password: {createdBanner.ownerPassword}
+                  <div className="flex items-center justify-between gap-2 bg-white border border-emerald-300 rounded-lg px-3 py-2">
+                    <span className="font-mono text-base font-bold tracking-wider text-slate-900">
+                      {createdBanner.shopCode}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCode(createdBanner.shopCode)}
+                      className="h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedCode === createdBanner.shopCode ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedCode === createdBanner.shopCode ? 'Copied' : 'Copy Code'}</span>
+                    </button>
+                  </div>
+                  <div className="font-mono text-[11px] bg-white border border-emerald-200 rounded px-2.5 py-1.5 text-slate-800 space-y-0.5">
+                    <div>Owner: {createdBanner.ownerEmail}</div>
+                    <div>Password: {createdBanner.ownerPassword}</div>
+                    <div>
+                      Client DB:{' '}
+                      {createdBanner.clientProjectId ? createdBanner.clientProjectId : 'Local Demo'}
+                    </div>
                   </div>
                 </div>
               )}
 
+              {/* 1. Shop Identity & Unique Shop Code */}
               <div className="space-y-3">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  1. Store Profile
+                  1. Shop Identity & License
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Store Name *
+                    Shop Name *
                   </label>
                   <input
                     type="text"
@@ -308,40 +524,56 @@ export const SuperAdminView: React.FC = () => {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Store Code
+                      Unique Shop Code *
                     </label>
-                    <input
-                      type="text"
-                      value={storeCode}
-                      onChange={(e) => setStoreCode(e.target.value)}
-                      placeholder="HZN-01"
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB]"
-                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        required
+                        value={storeCode}
+                        onChange={(e) =>
+                          setStoreCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))
+                        }
+                        placeholder="SHOP-101"
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB]"
+                      />
+                      <button
+                        type="button"
+                        title="Generate unique Shop Code"
+                        onClick={() => setStoreCode(generateUniqueShopCode(stores))}
+                        className="h-10 w-10 shrink-0 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
+
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Phone
+                      License Status
                     </label>
-                    <input
-                      type="text"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="(555) 210-4400"
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB]"
-                    />
+                    <select
+                      value={licenseStatus}
+                      onChange={(e) => setLicenseStatus(e.target.value as LicenseStatus)}
+                      className="w-full h-10 px-2.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    >
+                      {LICENSE_STATUS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Address
-                    </label>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Phone</label>
                     <input
                       type="text"
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      placeholder="880 Park Blvd"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="(555) 210-4400"
                       className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
@@ -353,13 +585,25 @@ export const SuperAdminView: React.FC = () => {
                       type="text"
                       value={taxNumber}
                       onChange={(e) => setTaxNumber(e.target.value)}
-                      placeholder="VAT-US-9041"
+                      placeholder="VAT-9041"
                       className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
                 </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Address</label>
+                  <input
+                    type="text"
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="880 Park Blvd"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
               </div>
 
+              {/* 2. Owner Account */}
               <div className="pt-3 border-t border-slate-200 space-y-3">
                 <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#2563EB]">
                   <KeyRound className="w-3.5 h-3.5" />
@@ -424,23 +668,20 @@ export const SuperAdminView: React.FC = () => {
                 </div>
               </div>
 
+              {/* 3. Quotas */}
               <div className="pt-3 border-t border-slate-200 space-y-3">
                 <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-700">
                   <SlidersHorizontal className="w-3.5 h-3.5 text-[#2563EB]" />
-                  <span>3. Custom Branch & Counter Quotas</span>
+                  <span>3. Quotas (Branches, Cashiers & Devices)</span>
                 </div>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  <strong>1 Counter = 1 Cashier</strong> (each cashier can only sign in on{' '}
-                  <strong>1 device</strong> at a time). Set custom limits below.
-                </p>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-3 gap-2.5">
                   <div>
                     <label
                       htmlFor="create-max-branches"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
+                      className="block text-[11px] font-semibold text-slate-700 mb-1"
                     >
-                      Max Branches *
+                      Max Branches
                     </label>
                     <input
                       id="create-max-branches"
@@ -452,16 +693,15 @@ export const SuperAdminView: React.FC = () => {
                       onChange={(e) =>
                         setMaxBranches(Math.max(1, Number.parseInt(e.target.value, 10) || 1))
                       }
-                      aria-label="Max Branches Quota"
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                      className="w-full h-10 px-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
                   <div>
                     <label
                       htmlFor="create-max-cashiers"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
+                      className="block text-[11px] font-semibold text-slate-700 mb-1"
                     >
-                      Max Counters / Cashiers *
+                      Max Cashiers
                     </label>
                     <input
                       id="create-max-cashiers"
@@ -473,11 +713,90 @@ export const SuperAdminView: React.FC = () => {
                       onChange={(e) =>
                         setMaxCashiers(Math.max(0, Number.parseInt(e.target.value, 10) || 0))
                       }
-                      aria-label="Max Cashiers Quota"
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                      className="w-full h-10 px-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="create-max-devices"
+                      className="block text-[11px] font-semibold text-slate-700 mb-1"
+                    >
+                      Max Devices
+                    </label>
+                    <input
+                      id="create-max-devices"
+                      type="number"
+                      min={1}
+                      max={500}
+                      required
+                      value={maxDevices}
+                      onChange={(e) =>
+                        setMaxDevices(Math.max(1, Number.parseInt(e.target.value, 10) || 1))
+                      }
+                      className="w-full h-10 px-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
                 </div>
+              </div>
+
+              {/* 4. Client Firebase Config (BYOF) */}
+              <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                    <Flame className="w-3.5 h-3.5 text-amber-500" />
+                    <span>4. Client Firebase Config (JSON)</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={testingCreateConn || !clientConfigText.trim()}
+                    onClick={() => void handleTestCreateConnection()}
+                    className="h-7 px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {testingCreateConn ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Wifi className="w-3 h-3 text-[#2563EB]" />
+                    )}
+                    <span>Test Connection</span>
+                  </button>
+                </div>
+
+                <textarea
+                  rows={5}
+                  value={clientConfigText}
+                  onChange={(e) => {
+                    setClientConfigText(e.target.value);
+                    setCreateConnStatus(null);
+                  }}
+                  placeholder={`{\n  "apiKey": "...",\n  "authDomain": "shop-pos.firebaseapp.com",\n  "projectId": "shop-pos",\n  "appId": "1:...:web:..."\n}`}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 bg-slate-50 font-mono text-[11px] text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-[#2563EB]"
+                />
+
+                {parsedCreateConfig && (
+                  <div
+                    className={`text-[11px] font-medium px-2.5 py-1.5 rounded-md border ${
+                      parsedCreateConfig.ok
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-red-50 border-red-200 text-red-700'
+                    }`}
+                  >
+                    {parsedCreateConfig.ok
+                      ? `Valid JSON · Client Project: ${parsedCreateConfig.config?.projectId}`
+                      : parsedCreateConfig.error}
+                  </div>
+                )}
+
+                {createConnStatus && (
+                  <div
+                    className={`text-[11px] font-medium px-2.5 py-2 rounded-md border leading-relaxed ${
+                      createConnStatus.ok
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                    }`}
+                  >
+                    {createConnStatus.message}
+                  </div>
+                )}
               </div>
 
               <button
@@ -486,280 +805,357 @@ export const SuperAdminView: React.FC = () => {
                 className="w-full h-11 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white font-display font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>{creating ? 'Provisioning Store...' : 'Create Store & Assign Owner'}</span>
+                <span>{creating ? 'Provisioning Shop...' : 'Create Shop & Generate Code'}</span>
               </button>
             </form>
           </div>
 
-          {/* Right: Provisioned Stores Table */}
-          <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="font-display font-bold text-sm text-slate-900">
-                  Provisioned Stores & Owner Access Registry
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Manage store access, edit owner login credentials, or launch directly into any store POS.
-                </p>
+          {/* Right: Provisioned Shops Table + Audit Logs */}
+          <div className="xl:col-span-8 space-y-6">
+            <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display font-bold text-sm text-slate-900">
+                    Provisioned Shops, Licenses & Client Firebase Registry
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Manage licenses, client Firebase JSON configs, registered terminals, or launch
+                    directly into any shop&apos;s POS.
+                  </p>
+                </div>
+                <div className="text-xs font-semibold text-slate-500 tabular-nums">
+                  {stores.length} {stores.length === 1 ? 'Shop' : 'Shops'}
+                </div>
               </div>
-              <div className="text-xs font-semibold text-slate-500 tabular-nums">
-                {stores.length} {stores.length === 1 ? 'Store' : 'Stores'}
-              </div>
-            </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    <th className="py-3 px-3.5">Store & Status</th>
-                    <th className="py-3 px-3">Assigned Owner</th>
-                    <th className="py-3 px-3">Quotas (Used / Max)</th>
-                    <th className="py-3 px-3.5 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 text-sm">
-                  {stores.map((store) => {
-                    const storeStaff = allStaff.filter((u) => u.storeId === store.id);
-                    const ownerRecord = storeStaff.find((u) => u.role === 'owner');
-                    const isRevealed = Boolean(revealedStoreIds[store.id]);
-                    const isActive = store.status === 'active';
-                    const quota = getStoreQuotaUsage(store, allBranches, allStaff);
-                    const branchPct = Math.min(
-                      100,
-                      Math.round((quota.usedBranches / Math.max(1, quota.maxBranches)) * 100)
-                    );
-                    const cashierPct =
-                      quota.maxCashiers > 0
-                        ? Math.min(100, Math.round((quota.usedCashiers / quota.maxCashiers) * 100))
-                        : 100;
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      <th className="py-3 px-3.5">Shop & Code</th>
+                      <th className="py-3 px-3">Client Firebase & Owner</th>
+                      <th className="py-3 px-3">Devices & Quotas</th>
+                      <th className="py-3 px-3.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 text-sm">
+                    {stores.map((store) => {
+                      const code = store.shopCode || store.code;
+                      const storeStaff = allStaff.filter((u) => u.storeId === store.id);
+                      const ownerRecord = storeStaff.find((u) => u.role === 'owner');
+                      const isRevealed = Boolean(revealedStoreIds[store.id]);
+                      const licStatus: LicenseStatus =
+                        store.licenseStatus || (store.status === 'active' ? 'active' : 'suspended');
+                      const badge = getLicenseBadgeStyle(licStatus);
+                      const isActive = licStatus === 'active' || licStatus === 'trial';
+                      const quota = getStoreQuotaUsage(store, allBranches, allStaff);
+                      const regDevices = store.registeredDevices ?? [];
+                      const activeDeviceCount = regDevices.filter((d) => !d.blocked).length;
+                      const maxDev = store.maxDevices || Math.max(1, store.maxCashiers || 1);
+                      const devPct = Math.min(100, Math.round((activeDeviceCount / maxDev) * 100));
 
-                    return (
-                      <tr key={store.id} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-3.5 px-3.5 align-top">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-semibold text-slate-900">{store.name}</span>
-                            <span
-                              className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                                isActive ? 'text-emerald-700' : 'text-red-600'
-                              }`}
-                            >
+                      return (
+                        <tr key={store.id} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3.5 px-3.5 align-top">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-semibold text-slate-900">{store.name}</span>
                               <span
-                                className={`w-1.5 h-1.5 rounded-full ${
-                                  isActive ? 'bg-emerald-500' : 'bg-red-500'
-                                }`}
-                              />
-                              {isActive ? 'Active' : 'Suspended'}
-                            </span>
-                          </div>
-                          <div className="text-xs text-slate-500 mt-0.5">
-                            Code: <span className="font-mono text-slate-700">{store.code}</span> ·{' '}
-                            {storeStaff.length} {storeStaff.length === 1 ? 'account' : 'accounts'}
-                          </div>
-                          <div className="text-[11px] text-slate-400 mt-0.5">{store.address}</div>
-                        </td>
+                                className={`inline-flex items-center gap-1 text-[11px] font-semibold ${badge.text}`}
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
+                                {badge.label}
+                              </span>
+                            </div>
 
-                        <td className="py-3.5 px-3 align-top">
-                          <div className="font-medium text-slate-900">
-                            {ownerRecord?.name ?? store.ownerName}
-                          </div>
-                          <div className="text-xs text-[#2563EB] font-mono mt-0.5 break-all">
-                            {ownerRecord?.email ?? store.ownerEmail}
-                          </div>
-                          {ownerRecord?.password && (
-                            <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
-                              <span>Pass:</span>
-                              <span className="font-mono text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded">
-                                {isRevealed ? ownerRecord.password : '••••••••'}
+                            <div className="mt-1.5 flex items-center gap-1.5">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-xs font-bold text-slate-900">
+                                {code}
                               </span>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setRevealedStoreIds((prev) => ({
-                                    ...prev,
-                                    [store.id]: !prev[store.id],
-                                  }))
-                                }
-                                aria-label="Toggle password visibility"
-                                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                                onClick={() => void handleCopyCode(code)}
+                                title="Copy Shop Code"
+                                className="h-6 px-1.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-800 inline-flex items-center gap-1 text-[10px] font-semibold cursor-pointer"
                               >
-                                {isRevealed ? (
-                                  <EyeOff className="w-3.5 h-3.5" />
+                                {copiedCode === code ? (
+                                  <Check className="w-3 h-3 text-emerald-600" />
                                 ) : (
-                                  <Eye className="w-3.5 h-3.5" />
+                                  <Copy className="w-3 h-3" />
                                 )}
+                                <span>{copiedCode === code ? 'Copied' : 'Copy'}</span>
                               </button>
                             </div>
-                          )}
-                        </td>
 
-                        <td className="py-3.5 px-3 align-top w-[155px]">
-                          <div className="space-y-2 text-xs">
-                            <div>
-                              <div className="flex items-center justify-between tabular-nums">
-                                <span className="text-slate-600 font-medium">Branches</span>
-                                <span
-                                  className={`font-bold ${
-                                    quota.canCreateBranch ? 'text-slate-900' : 'text-red-600'
-                                  }`}
-                                >
-                                  {quota.usedBranches} / {quota.maxBranches}
+                            <div className="text-[11px] text-slate-400 mt-1">{store.address}</div>
+                          </td>
+
+                          <td className="py-3.5 px-3 align-top">
+                            <div className="mb-1.5">
+                              {store.clientFirebaseConfig?.projectId ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-mono font-semibold text-emerald-800">
+                                  <Cloud className="w-3 h-3 text-emerald-600" />
+                                  {store.clientFirebaseConfig.projectId}
                                 </span>
-                              </div>
-                              <div className="mt-1 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                                <div
-                                  className={`h-full rounded-full ${
-                                    !quota.canCreateBranch
-                                      ? 'bg-red-500'
-                                      : branchPct >= 80
-                                        ? 'bg-amber-500'
-                                        : 'bg-[#2563EB]'
-                                  }`}
-                                  style={{ width: `${branchPct}%` }}
-                                />
-                              </div>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] font-medium text-slate-600">
+                                  Local Demo Storage
+                                </span>
+                              )}
                             </div>
 
-                            <div>
-                              <div className="flex items-center justify-between tabular-nums">
-                                <span className="text-slate-600 font-medium">Counters (1:1)</span>
-                                <span
-                                  className={`font-bold ${
-                                    quota.canCreateCashier ? 'text-slate-900' : 'text-red-600'
-                                  }`}
-                                >
-                                  {quota.usedCashiers} / {quota.maxCashiers}
+                            <div className="text-xs font-medium text-slate-900">
+                              {ownerRecord?.name ?? store.ownerName}
+                            </div>
+                            <div className="text-[11px] text-[#2563EB] font-mono break-all">
+                              {ownerRecord?.email ?? store.ownerEmail}
+                            </div>
+                            {ownerRecord?.password && (
+                              <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
+                                <span>Pass:</span>
+                                <span className="font-mono text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded">
+                                  {isRevealed ? ownerRecord.password : '••••••••'}
                                 </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRevealedStoreIds((prev) => ({
+                                      ...prev,
+                                      [store.id]: !prev[store.id],
+                                    }))
+                                  }
+                                  aria-label="Toggle password visibility"
+                                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                                >
+                                  {isRevealed ? (
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Eye className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
                               </div>
-                              <div className="mt-1 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                                <div
-                                  className={`h-full rounded-full ${
-                                    !quota.canCreateCashier
-                                      ? 'bg-red-500'
-                                      : cashierPct >= 80
-                                        ? 'bg-amber-500'
-                                        : 'bg-emerald-500'
-                                  }`}
-                                  style={{ width: `${cashierPct}%` }}
-                                />
+                            )}
+                          </td>
+
+                          <td className="py-3.5 px-3 align-top w-[170px]">
+                            <div className="space-y-2 text-xs">
+                              <div>
+                                <div className="flex items-center justify-between tabular-nums">
+                                  <span className="text-slate-600 font-medium">Devices</span>
+                                  <span
+                                    className={`font-bold ${
+                                      activeDeviceCount >= maxDev ? 'text-amber-600' : 'text-slate-900'
+                                    }`}
+                                  >
+                                    {activeDeviceCount} / {maxDev}
+                                  </span>
+                                </div>
+                                <div className="mt-1 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full ${
+                                      activeDeviceCount >= maxDev ? 'bg-amber-500' : 'bg-[#2563EB]'
+                                    }`}
+                                    style={{ width: `${devPct}%` }}
+                                  />
+                                </div>
                               </div>
-                              <div className="mt-0.5 text-[10px] text-slate-400 tabular-nums">
-                                {quota.usedCounters}/{quota.maxCounters} counters active
+
+                              <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                                <span>Branches: {quota.maxBranches} max</span>
+                                <span>Cashiers: {quota.maxCashiers}</span>
                               </div>
                             </div>
-                          </div>
-                        </td>
+                          </td>
 
-                        <td className="py-3.5 px-3.5 align-top text-right whitespace-nowrap">
-                          <div className="inline-flex flex-nowrap items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => enterStoreAsSuperAdmin(store.id)}
-                              className="h-8 px-2.5 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer"
-                            >
-                              Enter POS
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditOwner(store)}
-                              className="h-8 px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
-                            >
-                              <Edit3 className="w-3 h-3" />
-                              <span>Edit & Quotas</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void toggleStoreStatus(store.id)}
-                              className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
-                                isActive
-                                  ? 'border-red-200 bg-red-50 hover:bg-red-100 text-red-700'
-                                  : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
-                              }`}
-                            >
-                              <Power className="w-3 h-3" />
-                              <span>{isActive ? 'Suspend' : 'Activate'}</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          <td className="py-3.5 px-3.5 align-top text-right whitespace-nowrap">
+                            <div className="inline-flex flex-nowrap items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void enterStoreAsSuperAdmin(store.id)}
+                                className="h-8 px-2.5 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer"
+                              >
+                                Enter POS
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditStore(store)}
+                                className="h-8 px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Edit & Firebase</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void toggleStoreStatus(store.id)}
+                                className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+                                  isActive
+                                    ? 'border-red-200 bg-red-50 hover:bg-red-100 text-red-700'
+                                    : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                                }`}
+                              >
+                                <Power className="w-3 h-3" />
+                                <span>{isActive ? 'Suspend' : 'Activate'}</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Global Licensing Audit Logs */}
+            <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-[#2563EB]" />
+                  <h3 className="font-display font-bold text-sm text-slate-900">
+                    Global Licensing & Terminal Audit Logs
+                  </h3>
+                </div>
+                <span className="text-[11px] font-mono text-slate-500">
+                  Master DB · licensing_logs/
+                </span>
+              </div>
+              {licenseLogs.length === 0 ? (
+                <div className="p-5 text-xs text-slate-500">
+                  No licensing events recorded yet. Provisioning shops, changing licenses, or
+                  connecting POS terminals will appear here automatically.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                  {licenseLogs.slice(0, 20).map((log) => (
+                    <div
+                      key={log.id}
+                      className="px-5 py-2.5 flex items-start justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono font-bold text-slate-900">{log.shopCode}</span>
+                          <span className="text-slate-600 font-medium">{log.shopName}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[10px]">
+                            {log.action}
+                          </span>
+                        </div>
+                        <p className="text-slate-600 mt-0.5">{log.detail}</p>
+                      </div>
+                      <div className="text-right shrink-0 text-[11px] text-slate-400 tabular-nums">
+                        {new Date(log.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </section>
       </main>
 
-      {/* Edit Owner Credentials & Custom Quotas Modal */}
+      {/* Edit Shop Licensing, Client Firebase Config & Registered Devices Modal */}
       {editingStore && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Edit Store Owner Credentials and Quotas"
+          aria-label="Edit Shop License, Client Firebase and Devices"
         >
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+          <div className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
               <div>
-                <h3 className="font-display font-bold text-sm text-slate-900">
-                  Update Owner & Store Quotas
-                </h3>
-                <p className="text-xs text-slate-500">{editingStore.name}</p>
+                <div className="flex items-center gap-2">
+                  <h3 className="font-display font-bold text-sm text-slate-900">
+                    {editingStore.name}
+                  </h3>
+                  <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 font-mono text-xs font-bold text-blue-800">
+                    {editingStore.shopCode || editingStore.code}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Configure license status, quotas, Client Firebase JSON, and registered terminals
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setEditingStore(null)}
+                onClick={() => setEditingStoreId(null)}
                 className="w-8 h-8 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveEditOwner} className="p-5 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Owner Full Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editOwnerName}
-                  onChange={(e) => setEditOwnerName(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-[#2563EB]"
-                />
+            <form
+              onSubmit={handleSaveEditStore}
+              className="p-5 space-y-5 overflow-y-auto flex-1"
+            >
+              {editFormError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+                  {editFormError}
+                </div>
+              )}
+
+              {/* Owner & License Status */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Owner Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editOwnerName}
+                    onChange={(e) => setEditOwnerName(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    License Status
+                  </label>
+                  <select
+                    value={editLicenseStatus}
+                    onChange={(e) => setEditLicenseStatus(e.target.value as LicenseStatus)}
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                  >
+                    {LICENSE_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Owner Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={editOwnerEmail}
+                    onChange={(e) => setEditOwnerEmail(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Owner Password (optional update)
+                  </label>
+                  <input
+                    type="text"
+                    value={editOwnerPassword}
+                    onChange={(e) => setEditOwnerPassword(e.target.value)}
+                    placeholder="Leave unchanged if using Client DB"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Owner Email
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={editOwnerEmail}
-                  onChange={(e) => setEditOwnerEmail(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-[#2563EB]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Owner Password
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editOwnerPassword}
-                  onChange={(e) => setEditOwnerPassword(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-[#2563EB]"
-                />
-              </div>
-
+              {/* Quotas */}
               <div className="pt-3 border-t border-slate-200 space-y-2.5">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-[#2563EB]">
-                  Custom Store Quotas
+                  Quotas & Device Limits
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-3 gap-3">
                   <div>
                     <label
                       htmlFor="edit-max-branches"
@@ -777,7 +1173,6 @@ export const SuperAdminView: React.FC = () => {
                       onChange={(e) =>
                         setEditMaxBranches(Math.max(1, Number.parseInt(e.target.value, 10) || 1))
                       }
-                      aria-label="Edit Max Branches Quota"
                       className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
@@ -786,7 +1181,7 @@ export const SuperAdminView: React.FC = () => {
                       htmlFor="edit-max-cashiers"
                       className="block text-xs font-semibold text-slate-700 mb-1"
                     >
-                      Max Counters / Cashiers
+                      Max Cashiers
                     </label>
                     <input
                       id="edit-max-cashiers"
@@ -798,17 +1193,177 @@ export const SuperAdminView: React.FC = () => {
                       onChange={(e) =>
                         setEditMaxCashiers(Math.max(0, Number.parseInt(e.target.value, 10) || 0))
                       }
-                      aria-label="Edit Max Cashiers Quota"
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-max-devices"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Max Devices
+                    </label>
+                    <input
+                      id="edit-max-devices"
+                      type="number"
+                      min={1}
+                      max={500}
+                      required
+                      value={editMaxDevices}
+                      onChange={(e) =>
+                        setEditMaxDevices(Math.max(1, Number.parseInt(e.target.value, 10) || 1))
+                      }
                       className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              {/* Client Firebase Config JSON */}
+              <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                    <Flame className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Client Firebase Config (JSON)</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={testingEditConn || !editClientConfigText.trim()}
+                    onClick={() => void handleTestEditConnection()}
+                    className="h-7 px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {testingEditConn ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Wifi className="w-3 h-3 text-[#2563EB]" />
+                    )}
+                    <span>Test Client Connection</span>
+                  </button>
+                </div>
+
+                <textarea
+                  rows={6}
+                  value={editClientConfigText}
+                  onChange={(e) => {
+                    setEditClientConfigText(e.target.value);
+                    setEditConnStatus(null);
+                  }}
+                  placeholder="Paste the shop's firebaseConfig JSON here (or leave empty for Local Demo)"
+                  className="w-full p-2.5 rounded-lg border border-slate-300 bg-slate-50 font-mono text-[11px] text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-[#2563EB]"
+                />
+
+                {parsedEditConfig && (
+                  <div
+                    className={`text-[11px] font-medium px-2.5 py-1.5 rounded-md border ${
+                      parsedEditConfig.ok
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-red-50 border-red-200 text-red-700'
+                    }`}
+                  >
+                    {parsedEditConfig.ok
+                      ? `Valid JSON · Client Project: ${parsedEditConfig.config?.projectId}`
+                      : parsedEditConfig.error}
+                  </div>
+                )}
+
+                {editConnStatus && (
+                  <div
+                    className={`text-[11px] font-medium px-2.5 py-2 rounded-md border leading-relaxed ${
+                      editConnStatus.ok
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                    }`}
+                  >
+                    {editConnStatus.message}
+                  </div>
+                )}
+              </div>
+
+              {/* Registered Devices Management */}
+              <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                    Registered POS Terminals ({editingStore.registeredDevices?.length ?? 0} /{' '}
+                    {editMaxDevices})
+                  </div>
+                </div>
+
+                {!editingStore.registeredDevices || editingStore.registeredDevices.length === 0 ? (
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-500">
+                    No POS terminals have connected with Shop Code{' '}
+                    <span className="font-mono font-bold text-slate-700">
+                      {editingStore.shopCode || editingStore.code}
+                    </span>{' '}
+                    yet.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {editingStore.registeredDevices.map((dev) => (
+                      <div
+                        key={dev.deviceId}
+                        className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-bold text-slate-900">
+                              {dev.deviceId}
+                            </span>
+                            {dev.blocked ? (
+                              <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-bold">
+                                BLOCKED
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold">
+                                ACTIVE
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {dev.label} · Last seen{' '}
+                            {new Date(dev.lastSeenAt || dev.registeredAt).toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void manageShopDevice(
+                                editingStore.id,
+                                dev.deviceId,
+                                dev.blocked ? 'unblock' : 'block'
+                              )
+                            }
+                            className={`h-7 px-2 rounded border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                              dev.blocked
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                            }`}
+                          >
+                            <Ban className="w-3 h-3" />
+                            <span>{dev.blocked ? 'Unblock' : 'Block'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void manageShopDevice(editingStore.id, dev.deviceId, 'remove')
+                            }
+                            title="Remove device slot"
+                            className="h-7 px-2 rounded border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Remove</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setEditingStore(null)}
+                  onClick={() => setEditingStoreId(null)}
                   className="h-9 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                 >
                   Cancel
@@ -816,9 +1371,9 @@ export const SuperAdminView: React.FC = () => {
                 <button
                   type="submit"
                   disabled={savingEdit}
-                  className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                  className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                 >
-                  {savingEdit ? 'Saving...' : 'Save Changes'}
+                  {savingEdit ? 'Saving to Master DB...' : 'Save License & Firebase Config'}
                 </button>
               </div>
             </form>

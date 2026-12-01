@@ -1,9 +1,26 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  bootstrapShopDataInClientDb,
   createPOSDataProvider,
-  isFirebaseConfigured,
+  disconnectClientFirebase,
+  generateUniqueShopCode,
+  getActiveClientProjectId,
+  getClientDb,
+  getSavedClientBinding,
+  initClientFirebase,
+  isClientFirebaseConnected,
+  isMasterFirebaseConfigured,
+  logMasterLicenseEvent,
+  masterFirebaseConfig,
+  normalizeShopCode,
+  reverifySavedTerminalLicense,
+  saveClientBinding,
   signInAdminWithEmail,
   signOutAdmin,
+  subscribeMasterLicenseLogs,
+  subscribeMasterShops,
+  upsertMasterShop,
+  verifyAndRegisterTerminalDevice,
   type POSDataProvider,
 } from '../lib/firebase';
 import { SEED_BRANCHES, SEED_SETTINGS, SEED_STORES } from '../data/seedData';
@@ -16,12 +33,15 @@ import type {
   CashMovement,
   CatalogViewMode,
   Category,
+  ClientFirebaseConfig,
   CreditLedgerEntry,
   Customer,
   Discount,
   DocumentLineItem,
   Entity,
   HeldOrder,
+  LicenseAuditLog,
+  LicenseStatus,
   ManagementModuleId,
   PaymentMethod,
   PaymentSplit,
@@ -140,6 +160,15 @@ interface POSContextValue {
   shiftStartedAt: string;
   openingFloat: number;
 
+  // Dual-Firebase & Licensing State
+  masterProjectId: string;
+  boundShopCode: string | null;
+  boundShop: StoreTenant | null;
+  clientProjectId: string | null;
+  licenseLockReason: string | null;
+  licenseVerifying: boolean;
+  licenseLogs: LicenseAuditLog[];
+
   // Quick Overlay Modals accessible from POS menu
   quickReturnModalOpen: boolean;
   setQuickReturnModalOpen: (open: boolean) => void;
@@ -148,9 +177,15 @@ interface POSContextValue {
   zReportModalOpen: boolean;
   setZReportModalOpen: (open: boolean) => void;
 
-  // Auth & Super Admin Actions
+  // Auth, Terminal Shop Binding & Super Admin Actions
   loginWithFirebase: (email: string, password: string) => Promise<void>;
   loginWithCredentials: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  bindTerminalWithShopCode: (
+    shopCode: string
+  ) => Promise<{ ok: boolean; error?: string; shop?: StoreTenant }>;
+  unbindTerminalShop: () => Promise<void>;
+  recheckTerminalLicense: () => Promise<{ ok: boolean; locked?: boolean; reason?: string }>;
+  openShopCodeSetup: () => void;
   enterDemoMode: () => void;
   enterSuperAdminDemo: () => void;
   createStoreWithOwner: (params: {
@@ -165,6 +200,9 @@ interface POSContextValue {
     ownerPin?: string;
     maxBranches: number;
     maxCashiers: number;
+    maxDevices?: number;
+    licenseStatus?: LicenseStatus;
+    clientFirebaseConfig?: ClientFirebaseConfig | null;
   }) => Promise<{ ok: boolean; error?: string; store?: StoreTenant; owner?: StaffMember }>;
   toggleStoreStatus: (storeId: string) => Promise<void>;
   updateStoreOwnerCredentials: (
@@ -177,6 +215,24 @@ interface POSContextValue {
     storeId: string,
     maxBranches: number,
     maxCashiers: number
+  ) => Promise<void>;
+  updateStoreLicenseAndFirebase: (
+    storeId: string,
+    updates: {
+      ownerName?: string;
+      ownerEmail?: string;
+      ownerPassword?: string;
+      maxBranches?: number;
+      maxCashiers?: number;
+      maxDevices?: number;
+      licenseStatus?: LicenseStatus;
+      clientFirebaseConfig?: ClientFirebaseConfig | null;
+    }
+  ) => Promise<void>;
+  manageShopDevice: (
+    storeId: string,
+    deviceId: string,
+    action: 'block' | 'unblock' | 'remove'
   ) => Promise<void>;
   createStoreBranch: (params: {
     name: string;
@@ -197,7 +253,7 @@ interface POSContextValue {
     registerId: string
   ) => Promise<{ ok: boolean; error?: string }>;
   resetCashierDeviceLock: (staffId: string) => Promise<void>;
-  enterStoreAsSuperAdmin: (storeId: string) => void;
+  enterStoreAsSuperAdmin: (storeId: string) => Promise<void>;
   selectTerminal: (branchId: string, registerId: string, openingFloatAmount: number) => void;
   unlockWithPin: (pin: string) => { ok: boolean; error?: string; staff?: StaffMember };
   lockTerminal: () => void;
@@ -365,14 +421,34 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const currentDeviceLabel = useMemo(() => getDeviceLabel(currentDeviceId), [currentDeviceId]);
 
   const [authStage, setAuthStage] = useState<AuthStage>(autostart ? 'ready' : 'login');
-  const [isDemoMode, setIsDemoMode] = useState<boolean>(autostart ? true : !isFirebaseConfigured);
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(true);
   const [isSuperAdmin, setIsSuperAdmin] = useState<boolean>(false);
   const [adminEmail, setAdminEmail] = useState<string | null>(
     autostart ? 'owner@grafinopos.com' : null
   );
 
+  // Dual-Firebase Binding & Licensing state
+  const masterProjectId = masterFirebaseConfig.projectId || 'grafinopos';
+  const [boundShopCode, setBoundShopCode] = useState<string | null>(() => {
+    const saved = getSavedClientBinding();
+    return saved?.shopCode ?? null;
+  });
+  const [boundShop, setBoundShop] = useState<StoreTenant | null>(() => {
+    const saved = getSavedClientBinding();
+    return saved?.shopMeta ?? null;
+  });
+  const [clientProjectId, setClientProjectId] = useState<string | null>(
+    () => getActiveClientProjectId() ?? getSavedClientBinding()?.clientConfig?.projectId ?? null
+  );
+  const [clientDbVersion, setClientDbVersion] = useState<number>(0);
+  const [licenseLockReason, setLicenseLockReason] = useState<string | null>(null);
+  const [licenseVerifying, setLicenseVerifying] = useState<boolean>(false);
+  const [licenseLogs, setLicenseLogs] = useState<LicenseAuditLog[]>([]);
+
   const [stores, setStores] = useState<StoreTenant[]>(SEED_STORES);
-  const [activeStoreId, setActiveStoreId] = useState<string>(SEED_STORES[0].id);
+  const [activeStoreId, setActiveStoreId] = useState<string>(
+    () => getSavedClientBinding()?.shopMeta?.id ?? SEED_STORES[0].id
+  );
   const [activeBranchId, setActiveBranchId] = useState<string>(SEED_BRANCHES[0].id);
   const [activeRegisterId, setActiveRegisterId] = useState<string>(
     SEED_BRANCHES[0].registers[0].id
@@ -453,18 +529,103 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // Data Provider (Firestore when cloud authenticated & configured, otherwise Demo Local Storage)
+  // Startup Hydration: Reconnect saved Client Firebase & re-verify license against Master DB
+  useEffect(() => {
+    let cancelled = false;
+    const saved = getSavedClientBinding();
+    if (!saved?.shopCode) return;
+
+    const hydrateSavedTerminal = async () => {
+      setLicenseVerifying(true);
+      try {
+        if (saved.clientConfig) {
+          await initClientFirebase(saved.clientConfig, saved.shopCode, saved.shopMeta);
+          if (cancelled) return;
+          setIsDemoMode(false);
+          setClientProjectId(saved.clientConfig.projectId);
+          setClientDbVersion((v) => v + 1);
+        }
+        if (saved.shopMeta) {
+          setBoundShop(saved.shopMeta);
+          setActiveStoreId(saved.shopMeta.id);
+        }
+        if (!autostart) {
+          setAuthStage((prev) => (prev === 'login' ? 'terminal-setup' : prev));
+        }
+
+        // Re-verify license status & device lock online against Master Firebase
+        const verify = await reverifySavedTerminalLicense(saved.shopCode, currentDeviceId);
+        if (cancelled) return;
+
+        if (verify.locked) {
+          setLicenseLockReason(
+            verify.reason || 'This terminal license has been suspended or revoked.'
+          );
+          return;
+        }
+
+        if (verify.ok && verify.shop) {
+          setLicenseLockReason(null);
+          setBoundShop(verify.shop);
+          setActiveStoreId(verify.shop.id);
+          const remoteCfg = verify.shop.clientFirebaseConfig ?? null;
+          if (
+            remoteCfg &&
+            (!saved.clientConfig ||
+              remoteCfg.projectId !== saved.clientConfig.projectId ||
+              remoteCfg.apiKey !== saved.clientConfig.apiKey)
+          ) {
+            await initClientFirebase(remoteCfg, saved.shopCode, verify.shop);
+            if (cancelled) return;
+            setIsDemoMode(false);
+            setClientProjectId(remoteCfg.projectId);
+            setClientDbVersion((v) => v + 1);
+          } else {
+            saveClientBinding(saved.shopCode, remoteCfg, verify.shop);
+          }
+        }
+      } catch (err) {
+        console.warn('Terminal startup hydration warning:', err);
+      } finally {
+        if (!cancelled) setLicenseVerifying(false);
+      }
+    };
+
+    void hydrateSavedTerminal();
+    return () => {
+      cancelled = true;
+    };
+  }, [autostart, currentDeviceId]);
+
+  // Master Firebase Subscriptions (ONLY shops/tenants & global licensing logs — NEVER operational POS data)
+  useEffect(() => {
+    const unsub = subscribeMasterShops((items) => {
+      if (items.length > 0) setStores(items);
+    }, isMasterFirebaseConfigured);
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeMasterLicenseLogs((items) => {
+      setLicenseLogs(items);
+    }, isMasterFirebaseConfigured && isSuperAdmin);
+    return () => unsub();
+  }, [isSuperAdmin]);
+
+  // Client POS Data Provider (100% of operational POS collections route strictly to Client Firebase or local cache)
   const provider: POSDataProvider = useMemo(
-    () => createPOSDataProvider(!isDemoMode && isFirebaseConfigured),
-    [isDemoMode]
+    () =>
+      createPOSDataProvider(
+        !isDemoMode && isClientFirebaseConnected(),
+        getClientDb(),
+        boundShopCode || 'DEMO'
+      ),
+    [isDemoMode, clientDbVersion, boundShopCode]
   );
 
-  // Subscribe to all collections
+  // Subscribe to all operational shop collections on the active Client DB
   useEffect(() => {
     const unsubs = [
-      provider.subscribe<StoreTenant>('stores', (items) => {
-        if (items.length > 0) setStores(items);
-      }),
       provider.subscribe<Product>('products', (items, pending) => {
         setProducts(
           items.map((p) => ({
@@ -616,12 +777,130 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [cartItems, cartDiscount, priceTier, taxExempt, promotions]
   );
 
-  // --- Auth, Super Admin & Terminal Flow ---
-  const loginWithFirebase = useCallback(async (email: string, password: string) => {
-    const user = await signInAdminWithEmail(email, password);
-    setIsDemoMode(false);
+  // --- Auth, Terminal Shop Binding, Super Admin & Terminal Flow ---
+  const loginWithFirebase = useCallback(
+    async (email: string, password: string) => {
+      const user = await signInAdminWithEmail(email, password);
+      setIsSuperAdmin(true);
+      setAdminEmail(user.email ?? email);
+      setActiveCashier({
+        id: user.uid || 'super-admin-root',
+        storeId: activeStore.id,
+        name: user.displayName || 'Grafino Super Admin',
+        email: user.email ?? email,
+        role: 'super_admin',
+        pin: '0000',
+        active: true,
+        permissions: getDefaultPermissionsForRole('super_admin'),
+      });
+      setAuthStage('ready');
+      setActiveView('super-admin');
+      showToast('success', 'Signed in to Master Firebase Super Admin Console');
+    },
+    [activeStore.id, showToast]
+  );
+
+  const bindTerminalWithShopCode: POSContextValue['bindTerminalWithShopCode'] = useCallback(
+    async (rawShopCode: string) => {
+      setLicenseVerifying(true);
+      try {
+        const res = await verifyAndRegisterTerminalDevice(
+          rawShopCode,
+          currentDeviceId,
+          currentDeviceLabel
+        );
+        if (!res.ok || !res.shop) {
+          return { ok: false, error: res.error || 'Could not verify Shop Code.' };
+        }
+
+        const shop = res.shop;
+        const code = normalizeShopCode(shop.shopCode || shop.code);
+
+        if (shop.clientFirebaseConfig) {
+          await initClientFirebase(shop.clientFirebaseConfig, code, shop);
+          setIsDemoMode(false);
+          setClientProjectId(shop.clientFirebaseConfig.projectId);
+        } else {
+          await disconnectClientFirebase(false);
+          saveClientBinding(code, null, shop);
+          setIsDemoMode(true);
+          setClientProjectId(null);
+        }
+
+        setBoundShopCode(code);
+        setBoundShop(shop);
+        setActiveStoreId(shop.id);
+        setLicenseLockReason(null);
+        setClientDbVersion((v) => v + 1);
+        setIsSuperAdmin(false);
+        setAdminEmail(shop.ownerEmail);
+        showToast(
+          'success',
+          shop.clientFirebaseConfig
+            ? `Connected "${shop.name}" (${code}) to Client Firebase (${shop.clientFirebaseConfig.projectId})`
+            : `Connected "${shop.name}" (${code}) in Local Offline Mode`
+        );
+        return { ok: true, shop };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to connect terminal.',
+        };
+      } finally {
+        setLicenseVerifying(false);
+      }
+    },
+    [currentDeviceId, currentDeviceLabel, showToast]
+  );
+
+  const unbindTerminalShop = useCallback(async () => {
+    await disconnectClientFirebase(true);
+    setBoundShopCode(null);
+    setBoundShop(null);
+    setClientProjectId(null);
+    setLicenseLockReason(null);
+    setIsDemoMode(true);
+    setClientDbVersion((v) => v + 1);
+    setActiveCashier(null);
+    setAuthStage('terminal-setup');
+    showToast('info', 'Terminal disconnected. Enter a Shop Code to connect a store.');
+  }, [showToast]);
+
+  const recheckTerminalLicense = useCallback(async () => {
+    const code = boundShopCode || getSavedClientBinding()?.shopCode;
+    if (!code) {
+      setLicenseLockReason(null);
+      return { ok: true };
+    }
+    setLicenseVerifying(true);
+    try {
+      const verify = await reverifySavedTerminalLicense(code, currentDeviceId);
+      if (verify.locked) {
+        const reason = verify.reason || 'License is still suspended or locked.';
+        setLicenseLockReason(reason);
+        showToast('error', reason);
+        return { ok: false, locked: true, reason };
+      }
+      setLicenseLockReason(null);
+      if (verify.shop) {
+        setBoundShop(verify.shop);
+        setActiveStoreId(verify.shop.id);
+        if (verify.shop.clientFirebaseConfig) {
+          await initClientFirebase(verify.shop.clientFirebaseConfig, code, verify.shop);
+          setIsDemoMode(false);
+          setClientProjectId(verify.shop.clientFirebaseConfig.projectId);
+          setClientDbVersion((v) => v + 1);
+        }
+      }
+      showToast('success', 'License verified and active.');
+      return { ok: true };
+    } finally {
+      setLicenseVerifying(false);
+    }
+  }, [boundShopCode, currentDeviceId, showToast]);
+
+  const openShopCodeSetup = useCallback(() => {
     setIsSuperAdmin(false);
-    setAdminEmail(user.email ?? email);
     setAuthStage('terminal-setup');
   }, []);
 
@@ -708,7 +987,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { ok: true };
       }
 
-      if (isFirebaseConfigured) {
+      if (isMasterFirebaseConfigured) {
         try {
           await loginWithFirebase(email, password);
           return { ok: true };
@@ -765,43 +1044,72 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ownerPin,
       maxBranches,
       maxCashiers,
+      maxDevices,
+      licenseStatus = 'active',
+      clientFirebaseConfig = null,
     }) => {
       const cleanEmail = ownerEmail.trim().toLowerCase();
       if (!name.trim() || !ownerName.trim() || !cleanEmail || !ownerPassword.trim()) {
         return { ok: false, error: 'Store name, owner name, email, and password are all required.' };
       }
 
-      const duplicate = allStaff.find(
-        (u) => u.email && u.email.trim().toLowerCase() === cleanEmail
+      const storeCode = normalizeShopCode(code) || generateUniqueShopCode(stores);
+      const duplicateCode = stores.find(
+        (s) => normalizeShopCode(s.shopCode || s.code) === storeCode
       );
-      if (duplicate) {
-        return { ok: false, error: `An account with email "${cleanEmail}" already exists.` };
+      if (duplicateCode) {
+        return {
+          ok: false,
+          error: `Shop Code "${storeCode}" is already assigned to "${duplicateCode.name}".`,
+        };
+      }
+
+      const duplicateOwner = stores.find(
+        (s) => s.ownerEmail && s.ownerEmail.trim().toLowerCase() === cleanEmail
+      );
+      if (duplicateOwner) {
+        return {
+          ok: false,
+          error: `An owner with email "${cleanEmail}" already exists for "${duplicateOwner.name}".`,
+        };
       }
 
       const safeMaxBranches = Math.max(1, Math.floor(Number(maxBranches) || 1));
       const safeMaxCashiers = Math.max(0, Math.floor(Number(maxCashiers) || 0));
+      const safeMaxDevices = Math.max(
+        1,
+        Math.floor(Number(maxDevices) || Math.max(1, safeMaxCashiers || 2))
+      );
 
       const storeId = makeId('store');
-      const storeCode = code.trim().toUpperCase() || `STR-${String(stores.length + 1).padStart(3, '0')}`;
       // 1 Counter = 1 Cashier: seed 1 initial counter if quota >= 1
       const defaultRegisters: RegisterTerminal[] =
         safeMaxCashiers > 0
           ? [{ id: `${storeId}-reg-1`, name: 'Counter 1', code: `${storeCode}-01` }]
           : [];
 
+      const status: StoreTenant['status'] =
+        licenseStatus === 'active' || licenseStatus === 'trial' ? 'active' : 'suspended';
+
       const newStore: StoreTenant = {
         id: storeId,
         name: name.trim(),
         code: storeCode,
+        shopCode: storeCode,
         address: address.trim() || 'Main Street Retail Plaza',
         phone: phone.trim() || '(555) 000-0100',
         taxNumber: taxNumber.trim() || `TAX-${storeCode}`,
         ownerName: ownerName.trim(),
         ownerEmail: cleanEmail,
-        status: 'active',
+        status,
+        licenseStatus,
         createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
         maxBranches: safeMaxBranches,
         maxCashiers: safeMaxCashiers,
+        maxDevices: safeMaxDevices,
+        registeredDevices: [],
+        clientFirebaseConfig: clientFirebaseConfig ?? null,
         registers: defaultRegisters,
       };
 
@@ -829,31 +1137,80 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         permissions: getDefaultPermissionsForRole('owner'),
       };
 
-      await provider.upsert('stores', newStore);
-      await provider.upsert('branches', primaryBranch);
-      await provider.upsert('staff', ownerAccount);
+      // 1. Save Shop Tenant & Licensing strictly to MASTER Firebase (`shops/{shopCode}`)
+      await upsertMasterShop(newStore);
+      await logMasterLicenseEvent({
+        shopCode: storeCode,
+        shopName: newStore.name,
+        action: 'created',
+        detail: `Provisioned ${storeCode} (${licenseStatus}, ${safeMaxDevices} devices, ${
+          clientFirebaseConfig ? `Client Firebase: ${clientFirebaseConfig.projectId}` : 'Local Demo'
+        })`,
+        actor: adminEmail || 'SuperAdmin',
+      });
+
+      // 2. Bootstrap operational Branch, Owner Staff & Settings strictly in the SHOP's own Client Firebase
+      if (clientFirebaseConfig) {
+        const boot = await bootstrapShopDataInClientDb(
+          clientFirebaseConfig,
+          newStore,
+          primaryBranch,
+          ownerAccount
+        );
+        if (!boot.ok) {
+          showToast(
+            'warning',
+            `Shop "${newStore.name}" (${storeCode}) saved in Master DB, but Client DB bootstrap needs rules/auth: ${boot.error}`
+          );
+          return { ok: true, store: newStore, owner: ownerAccount };
+        }
+      } else {
+        await provider.upsert('branches', primaryBranch);
+        await provider.upsert('staff', ownerAccount);
+      }
+
       showToast(
         'success',
-        `Provisioned "${newStore.name}" (${safeMaxBranches} branches / ${safeMaxCashiers} cashiers quota) and assigned Owner (${cleanEmail})`
+        `Provisioned "${newStore.name}" (Code: ${storeCode}) — ${
+          clientFirebaseConfig
+            ? `Linked to Client Firebase "${clientFirebaseConfig.projectId}"`
+            : 'Local Demo Mode'
+        }`
       );
       return { ok: true, store: newStore, owner: ownerAccount };
     },
-    [allStaff, stores.length, provider, showToast]
+    [stores, adminEmail, provider, showToast]
   );
 
   const toggleStoreStatus = useCallback(
     async (storeId: string) => {
       const target = stores.find((s) => s.id === storeId);
       if (!target) return;
+      const isCurrentlyActive =
+        target.licenseStatus === 'active' ||
+        target.licenseStatus === 'trial' ||
+        (!target.licenseStatus && target.status === 'active');
+      const nextLicenseStatus: LicenseStatus = isCurrentlyActive ? 'suspended' : 'active';
       const nextStatus: StoreTenant['status'] =
-        target.status === 'active' ? 'suspended' : 'active';
-      await provider.upsert('stores', { ...target, status: nextStatus });
+        nextLicenseStatus === 'active' ? 'active' : 'suspended';
+      await upsertMasterShop({
+        ...target,
+        status: nextStatus,
+        licenseStatus: nextLicenseStatus,
+      });
+      await logMasterLicenseEvent({
+        shopCode: target.shopCode || target.code,
+        shopName: target.name,
+        action: 'status_changed',
+        detail: `License status changed to ${nextLicenseStatus.toUpperCase()}`,
+        actor: adminEmail || 'SuperAdmin',
+      });
       showToast(
         nextStatus === 'active' ? 'success' : 'warning',
-        `Store "${target.name}" is now ${nextStatus.toUpperCase()}`
+        `Store "${target.name}" is now ${nextLicenseStatus.toUpperCase()}`
       );
     },
-    [stores, provider, showToast]
+    [stores, adminEmail, showToast]
   );
 
   const updateStoreOwnerCredentials = useCallback(
@@ -861,14 +1218,14 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const targetStore = stores.find((s) => s.id === storeId);
       if (!targetStore) return;
       const cleanEmail = ownerEmail.trim().toLowerCase();
-      await provider.upsert('stores', {
+      await upsertMasterShop({
         ...targetStore,
         ownerName: ownerName.trim(),
         ownerEmail: cleanEmail,
       });
 
       const ownerRecord = allStaff.find((s) => s.storeId === storeId && s.role === 'owner');
-      if (ownerRecord) {
+      if (ownerRecord && !targetStore.clientFirebaseConfig) {
         await provider.upsert('staff', {
           ...ownerRecord,
           name: ownerName.trim(),
@@ -887,17 +1244,140 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!targetStore) return;
       const safeMaxBranches = Math.max(1, Math.floor(Number(maxBranches) || 1));
       const safeMaxCashiers = Math.max(0, Math.floor(Number(maxCashiers) || 0));
-      await provider.upsert('stores', {
+      await upsertMasterShop({
         ...targetStore,
         maxBranches: safeMaxBranches,
         maxCashiers: safeMaxCashiers,
+      });
+      await logMasterLicenseEvent({
+        shopCode: targetStore.shopCode || targetStore.code,
+        shopName: targetStore.name,
+        action: 'updated',
+        detail: `Updated quotas: ${safeMaxBranches} branches, ${safeMaxCashiers} cashiers`,
+        actor: adminEmail || 'SuperAdmin',
       });
       showToast(
         'success',
         `Updated "${targetStore.name}" quota to ${safeMaxBranches} branches & ${safeMaxCashiers} cashiers`
       );
     },
-    [stores, provider, showToast]
+    [stores, adminEmail, showToast]
+  );
+
+  const updateStoreLicenseAndFirebase: POSContextValue['updateStoreLicenseAndFirebase'] =
+    useCallback(
+      async (storeId, updates) => {
+        const targetStore = stores.find((s) => s.id === storeId);
+        if (!targetStore) return;
+
+        const nextLicenseStatus: LicenseStatus =
+          updates.licenseStatus ??
+          targetStore.licenseStatus ??
+          (targetStore.status === 'active' ? 'active' : 'suspended');
+        const nextStatus: StoreTenant['status'] =
+          nextLicenseStatus === 'active' || nextLicenseStatus === 'trial' ? 'active' : 'suspended';
+
+        const nextStore: StoreTenant = {
+          ...targetStore,
+          ownerName: updates.ownerName !== undefined ? updates.ownerName.trim() : targetStore.ownerName,
+          ownerEmail:
+            updates.ownerEmail !== undefined
+              ? updates.ownerEmail.trim().toLowerCase()
+              : targetStore.ownerEmail,
+          maxBranches:
+            updates.maxBranches !== undefined
+              ? Math.max(1, Math.floor(Number(updates.maxBranches) || 1))
+              : targetStore.maxBranches,
+          maxCashiers:
+            updates.maxCashiers !== undefined
+              ? Math.max(0, Math.floor(Number(updates.maxCashiers) || 0))
+              : targetStore.maxCashiers,
+          maxDevices:
+            updates.maxDevices !== undefined
+              ? Math.max(1, Math.floor(Number(updates.maxDevices) || 1))
+              : targetStore.maxDevices,
+          licenseStatus: nextLicenseStatus,
+          status: nextStatus,
+          clientFirebaseConfig:
+            updates.clientFirebaseConfig !== undefined
+              ? updates.clientFirebaseConfig
+              : targetStore.clientFirebaseConfig,
+        };
+
+        await upsertMasterShop(nextStore);
+
+        if (updates.ownerPassword !== undefined && !nextStore.clientFirebaseConfig) {
+          const ownerRecord = allStaff.find((s) => s.storeId === storeId && s.role === 'owner');
+          if (ownerRecord) {
+            await provider.upsert('staff', {
+              ...ownerRecord,
+              name: nextStore.ownerName,
+              email: nextStore.ownerEmail,
+              password: updates.ownerPassword.trim() || ownerRecord.password,
+            });
+          }
+        }
+
+        await logMasterLicenseEvent({
+          shopCode: nextStore.shopCode || nextStore.code,
+          shopName: nextStore.name,
+          action:
+            updates.licenseStatus && updates.licenseStatus !== targetStore.licenseStatus
+              ? 'status_changed'
+              : 'updated',
+          detail: `Updated license (${nextLicenseStatus.toUpperCase()}), maxDevices=${
+            nextStore.maxDevices
+          }${
+            nextStore.clientFirebaseConfig
+              ? `, Client Firebase=${nextStore.clientFirebaseConfig.projectId}`
+              : ', Local Demo'
+          }`,
+          actor: adminEmail || 'SuperAdmin',
+        });
+
+        showToast('success', `Saved licensing & Firebase config for "${nextStore.name}"`);
+      },
+      [stores, allStaff, provider, adminEmail, showToast]
+    );
+
+  const manageShopDevice: POSContextValue['manageShopDevice'] = useCallback(
+    async (storeId, deviceId, action) => {
+      const targetStore = stores.find((s) => s.id === storeId);
+      if (!targetStore) return;
+      const existing = Array.isArray(targetStore.registeredDevices)
+        ? targetStore.registeredDevices
+        : [];
+      const nextDevices =
+        action === 'remove'
+          ? existing.filter((d) => d.deviceId !== deviceId)
+          : existing.map((d) =>
+              d.deviceId === deviceId ? { ...d, blocked: action === 'block' } : d
+            );
+
+      await upsertMasterShop({
+        ...targetStore,
+        registeredDevices: nextDevices,
+      });
+
+      await logMasterLicenseEvent({
+        shopCode: targetStore.shopCode || targetStore.code,
+        shopName: targetStore.name,
+        action:
+          action === 'remove'
+            ? 'device_removed'
+            : action === 'block'
+              ? 'device_blocked'
+              : 'device_unblocked',
+        detail: `Terminal ${deviceId} ${action}ed by Super Admin`,
+        actor: adminEmail || 'SuperAdmin',
+      });
+
+      showToast(
+        action === 'block' || action === 'remove' ? 'warning' : 'success',
+        `Terminal ${deviceId} ${action === 'remove' ? 'removed' : action === 'block' ? 'blocked' : 'unblocked'}`
+      );
+    },
+    [stores, adminEmail, showToast]
   );
 
   const createStoreBranch: POSContextValue['createStoreBranch'] = useCallback(
@@ -1068,16 +1548,49 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const enterStoreAsSuperAdmin = useCallback(
-    (storeId: string) => {
+    async (storeId: string) => {
       const target = stores.find((s) => s.id === storeId);
       if (!target) return;
+
+      const code = normalizeShopCode(target.shopCode || target.code);
+      if (target.clientFirebaseConfig) {
+        try {
+          await initClientFirebase(target.clientFirebaseConfig, code, target);
+          setIsDemoMode(false);
+          setClientProjectId(target.clientFirebaseConfig.projectId);
+          setBoundShopCode(code);
+          setBoundShop(target);
+          setClientDbVersion((v) => v + 1);
+        } catch (err) {
+          showToast(
+            'error',
+            `Could not connect to "${target.name}" Client Firebase: ${
+              err instanceof Error ? err.message : String(err)
+            }`
+          );
+          return;
+        }
+      } else {
+        await disconnectClientFirebase(false);
+        setIsDemoMode(true);
+        setClientProjectId(null);
+        setBoundShopCode(code);
+        setBoundShop(target);
+        setClientDbVersion((v) => v + 1);
+      }
+
       const storeBranches = allBranches.filter((b) => b.storeId === target.id);
       const primary = storeBranches[0];
       setActiveStoreId(target.id);
       setActiveBranchId(primary?.id ?? `${target.id}-branch-main`);
       setActiveRegisterId(primary?.registers[0]?.id ?? target.registers[0]?.id ?? 'reg-c1');
       setActiveView('register');
-      showToast('info', `Entered "${target.name}" as Super Admin`);
+      showToast(
+        'info',
+        target.clientFirebaseConfig
+          ? `Entered "${target.name}" on Client Firebase (${target.clientFirebaseConfig.projectId})`
+          : `Entered "${target.name}" (Local Demo)`
+      );
     },
     [stores, allBranches, showToast]
   );
@@ -2508,6 +3021,13 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     isOnline,
     shiftStartedAt,
     openingFloat,
+    masterProjectId,
+    boundShopCode,
+    boundShop,
+    clientProjectId,
+    licenseLockReason,
+    licenseVerifying,
+    licenseLogs,
     quickReturnModalOpen,
     setQuickReturnModalOpen,
     cashInOutModalOpen,
@@ -2516,12 +3036,18 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setZReportModalOpen,
     loginWithFirebase,
     loginWithCredentials,
+    bindTerminalWithShopCode,
+    unbindTerminalShop,
+    recheckTerminalLicense,
+    openShopCodeSetup,
     enterDemoMode,
     enterSuperAdminDemo,
     createStoreWithOwner,
     toggleStoreStatus,
     updateStoreOwnerCredentials,
     updateStoreQuotas,
+    updateStoreLicenseAndFirebase,
+    manageShopDevice,
     createStoreBranch,
     deleteStoreBranch,
     addCounterToBranch,

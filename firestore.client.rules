@@ -1,0 +1,109 @@
+rules_version = '2';
+
+// ============================================================================
+// GRAFINO POS — CLIENT FIREBASE SECURITY RULES (PER-SHOP FREE-TIER PROJECT)
+// ============================================================================
+// Publish this file in EVERY shop's own Firebase project:
+//   1. Firebase Console -> Build -> Authentication -> Sign-in method -> Enable "Anonymous"
+//   2. Firebase Console -> Build -> Firestore Database -> Rules -> Paste & Publish
+//
+// Strict Data Routing:
+//   100% of operational POS data (products + Base64 images, batches, categories,
+//   customers/suppliers/Udhar, staff, held orders, invoices/documents, counters,
+//   cash movements, promotions, Z-reports, branches, settings + store logo) lives
+//   exclusively inside the shop's own Firebase project.
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Grafino POS connects automatically via Firebase Anonymous Auth (or Email Auth)
+    // once the terminal's Shop Code has been verified by the Master licensing server.
+    function isAuthenticatedTerminal() {
+      return request.auth != null;
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    match /products/{productId} {
+      allow read: if isAuthenticatedTerminal();
+      allow create, update: if isAuthenticatedTerminal()
+        && isNonEmptyString(request.resource.data.name, 200);
+      allow delete: if isAuthenticatedTerminal();
+    }
+
+    match /productBatches/{batchId} {
+      allow read, write: if isAuthenticatedTerminal();
+    }
+
+    match /categories/{categoryId} {
+      allow read: if isAuthenticatedTerminal();
+      allow create, update: if isAuthenticatedTerminal()
+        && isNonEmptyString(request.resource.data.name, 120);
+      allow delete: if isAuthenticatedTerminal();
+    }
+
+    match /entities/{entityId} {
+      allow read: if isAuthenticatedTerminal();
+      allow create, update: if isAuthenticatedTerminal()
+        && isNonEmptyString(request.resource.data.name, 200);
+      allow delete: if isAuthenticatedTerminal();
+    }
+
+    match /staff/{staffId} {
+      allow read: if isAuthenticatedTerminal();
+      allow create, update: if isAuthenticatedTerminal()
+        && isNonEmptyString(request.resource.data.name, 150);
+      allow delete: if isAuthenticatedTerminal();
+    }
+
+    match /held_orders/{orderId} {
+      allow read, write: if isAuthenticatedTerminal();
+    }
+
+    match /documents/{docId} {
+      allow read: if isAuthenticatedTerminal();
+      allow create, update: if isAuthenticatedTerminal()
+        && isNonEmptyString(request.resource.data.type, 20);
+      allow delete: if isAuthenticatedTerminal();
+    }
+
+    match /counters/{counterId} {
+      allow read: if isAuthenticatedTerminal();
+      allow create, update: if isAuthenticatedTerminal()
+        && request.resource.data.seq is number
+        && request.resource.data.seq >= 0;
+      allow delete: if false;
+    }
+
+    match /cash_movements/{movementId} {
+      allow read, write: if isAuthenticatedTerminal();
+    }
+
+    match /promotions/{promoId} {
+      allow read, write: if isAuthenticatedTerminal();
+    }
+
+    match /z_reports/{reportId} {
+      allow read, write: if isAuthenticatedTerminal();
+    }
+
+    match /branches/{branchId} {
+      allow read: if isAuthenticatedTerminal();
+      allow create, update: if isAuthenticatedTerminal()
+        && isNonEmptyString(request.resource.data.name, 150);
+      allow delete: if isAuthenticatedTerminal();
+    }
+
+    match /settings/{settingId} {
+      allow read, write: if isAuthenticatedTerminal();
+    }
+
+    // Default deny any unknown collections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

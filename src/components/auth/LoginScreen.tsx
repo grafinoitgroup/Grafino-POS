@@ -12,7 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
-import { isFirebaseConfigured } from '../../lib/firebase';
+import { isMasterFirebaseConfigured } from '../../lib/firebase';
 import { SUPER_ADMIN_CREDENTIALS } from '../../utils/posEngine';
 
 interface QuickRolePreset {
@@ -26,7 +26,7 @@ interface QuickRolePreset {
 const ROLE_PRESETS: QuickRolePreset[] = [
   {
     label: 'Super Admin Panel',
-    subtitle: 'Create stores & assign Owner accounts',
+    subtitle: 'Manage licenses, Shop Codes & Client Firebase',
     email: SUPER_ADMIN_CREDENTIALS.email,
     password: SUPER_ADMIN_CREDENTIALS.password,
     accent: 'text-[#2563EB]',
@@ -55,7 +55,14 @@ const ROLE_PRESETS: QuickRolePreset[] = [
 ];
 
 export const LoginScreen: React.FC = () => {
-  const { loginWithCredentials, enterDemoMode, currentDeviceLabel } = usePOS();
+  const {
+    loginWithCredentials,
+    openShopCodeSetup,
+    currentDeviceLabel,
+    masterProjectId,
+    boundShopCode,
+    clientProjectId,
+  } = usePOS();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -104,10 +111,14 @@ export const LoginScreen: React.FC = () => {
             <span>{currentDeviceLabel}</span>
           </div>
           <div className="flex items-center gap-2">
-            {isFirebaseConfigured ? (
+            {isMasterFirebaseConfigured ? (
               <>
                 <Cloud className="w-4 h-4 text-emerald-600" />
-                <span>Firebase Cloud Sync</span>
+                <span>
+                  {clientProjectId
+                    ? `Shop DB: ${clientProjectId}`
+                    : `Master Licensing: ${masterProjectId}`}
+                </span>
               </>
             ) : (
               <>
@@ -122,21 +133,34 @@ export const LoginScreen: React.FC = () => {
       {/* Main Split Container */}
       <div className="flex-1 flex items-center justify-center p-6">
         <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xl">
-          {/* Left Panel: Role-Based Demo Access Presets */}
+          {/* Left Panel: Shop Code Terminal Setup & Quick Demo Roles */}
           <section className="lg:col-span-5 bg-slate-50 p-7 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-slate-200">
             <div>
               <div className="w-10 h-10 rounded-lg bg-[#EFF6FF] border border-[#2563EB]/20 flex items-center justify-center text-[#2563EB] mb-4">
                 <Users className="w-5 h-5" />
               </div>
               <h1 className="font-display text-xl font-bold tracking-tight text-slate-900">
-                Multi-Store Cloud POS
+                Hybrid Dual-Firebase POS
               </h1>
               <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                Select a demo role below to sign in instantly, or enter credentials created by the
-                Super Admin or Store Owner.
+                Connect a shopkeeper terminal using only a Shop Code, or sign in directly with a
+                role account below.
               </p>
 
-              <div className="mt-5 space-y-2">
+              <button
+                type="button"
+                onClick={openShopCodeSetup}
+                className="mt-4 w-full h-11 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-display font-semibold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>
+                  {boundShopCode
+                    ? `Open Bound Terminal (${boundShopCode})`
+                    : 'Connect Shop Terminal (Shop Code)'}
+                </span>
+              </button>
+
+              <div className="mt-4 space-y-2">
                 {ROLE_PRESETS.map((preset) => (
                   <button
                     key={preset.email}
@@ -161,15 +185,9 @@ export const LoginScreen: React.FC = () => {
               </div>
             </div>
 
-            <div className="mt-5 pt-4 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={enterDemoMode}
-                className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-medium text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-slate-500" />
-                <span>Branch & 4-Digit PIN Setup</span>
-              </button>
+            <div className="mt-5 pt-4 border-t border-slate-200 text-[11px] text-slate-500">
+              Each shop&apos;s products, sales, Udhar ledger &amp; logos stay 100% inside their own
+              Firebase project.
             </div>
           </section>
 

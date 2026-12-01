@@ -1,6 +1,7 @@
-import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
+import { deleteApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
+  signInAnonymously,
   signInWithEmailAndPassword,
   signOut,
   type Auth,
@@ -10,9 +11,11 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   getFirestore,
   initializeFirestore,
+  limit,
   onSnapshot,
   persistentLocalCache,
   persistentMultipleTabManager,
@@ -44,15 +47,19 @@ import type {
   Branch,
   CashMovement,
   Category,
+  ClientFirebaseConfig,
   CreditLedgerEntry,
   DocumentLineItem,
   DocumentType,
   Entity,
   HeldOrder,
+  LicenseAuditLog,
+  LicenseStatus,
   PaymentSplit,
   Product,
   ProductBatch,
   Promotion,
+  RegisteredDevice,
   StaffMember,
   StoreSettings,
   StoreTenant,
@@ -66,77 +73,991 @@ import {
   roundWeight,
 } from '../utils/posEngine';
 
-const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY as string | undefined,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined,
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined,
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID as string | undefined,
+// ============================================================================
+// 1. MASTER FIREBASE CONFIGURATION (SUPERADMIN & LICENSING ONLY)
+// ============================================================================
+export const masterFirebaseConfig = {
+  apiKey:
+    (import.meta.env.VITE_MASTER_FIREBASE_API_KEY as string | undefined) ||
+    'AIzaSyCIOq7jMwg0C3a5SWH0us3JIwflB0JApA4',
+  authDomain:
+    (import.meta.env.VITE_MASTER_FIREBASE_AUTH_DOMAIN as string | undefined) ||
+    'grafinopos.firebaseapp.com',
+  projectId:
+    (import.meta.env.VITE_MASTER_FIREBASE_PROJECT_ID as string | undefined) ||
+    'grafinopos',
+  storageBucket:
+    (import.meta.env.VITE_MASTER_FIREBASE_STORAGE_BUCKET as string | undefined) ||
+    'grafinopos.firebasestorage.app',
+  messagingSenderId:
+    (import.meta.env.VITE_MASTER_FIREBASE_MESSAGING_SENDER_ID as string | undefined) ||
+    '791236818536',
+  appId:
+    (import.meta.env.VITE_MASTER_FIREBASE_APP_ID as string | undefined) ||
+    '1:791236818536:web:72df9839ddb80463856ddd',
 };
 
-export const isFirebaseConfigured = Boolean(
-  firebaseConfig.apiKey &&
-    firebaseConfig.projectId &&
-    firebaseConfig.authDomain &&
-    firebaseConfig.appId
+export const isMasterFirebaseConfigured = Boolean(
+  masterFirebaseConfig.apiKey &&
+    masterFirebaseConfig.projectId &&
+    masterFirebaseConfig.authDomain &&
+    masterFirebaseConfig.appId
 );
 
-let app: FirebaseApp | null = null;
-let auth: Auth | null = null;
-let db: Firestore | null = null;
+// Preserve legacy export name for backwards compatibility
+export const isFirebaseConfigured = isMasterFirebaseConfigured;
 
-if (isFirebaseConfigured) {
+function createFirestoreWithCache(firebaseApp: FirebaseApp): Firestore {
   try {
-    app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
-    auth = getAuth(app);
-
+    return initializeFirestore(firebaseApp, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    });
+  } catch {
     try {
-      db = initializeFirestore(app, {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+      return initializeFirestore(firebaseApp, {
+        localCache: persistentLocalCache(),
       });
     } catch {
-      try {
-        db = initializeFirestore(app, {
-          localCache: persistentLocalCache(),
-        });
-      } catch {
-        db = getFirestore(app);
-      }
+      return getFirestore(firebaseApp);
     }
-  } catch (err) {
-    console.warn('Grafino POS Firebase initialization fell back to local Demo Mode:', err);
-    app = null;
-    auth = null;
-    db = null;
   }
 }
 
-export { app, auth, db };
+let masterApp: FirebaseApp | null = null;
+let masterAuth: Auth | null = null;
+let masterDb: Firestore | null = null;
 
-export async function signInAdminWithEmail(email: string, password: string): Promise<User> {
-  if (!auth) {
-    throw new Error(
-      'Firebase credentials (VITE_FIREBASE_*) are not configured in this environment. Use Launch Demo Mode to start immediately.'
-    );
+if (isMasterFirebaseConfigured) {
+  try {
+    const existingDefault = getApps().find((a) => a.name === '[DEFAULT]');
+    masterApp = existingDefault ?? initializeApp(masterFirebaseConfig);
+    masterAuth = getAuth(masterApp);
+    masterDb = createFirestoreWithCache(masterApp);
+  } catch (err) {
+    console.warn('Grafino POS Master Firebase initialization warning:', err);
+    masterApp = null;
+    masterAuth = null;
+    masterDb = null;
   }
-  const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+}
+
+export { masterApp, masterAuth, masterDb };
+// Backwards-compatible aliases
+export { masterApp as app, masterAuth as auth, masterDb as db };
+
+// ============================================================================
+// 2. DYNAMIC CLIENT FIREBASE INITIALIZER (100% OF OPERATIONAL SHOP DATA)
+// ============================================================================
+export const CLIENT_APP_NAME = 'client-pos';
+const CLIENT_SHOP_CODE_KEY = 'grafino_pos_active_shop_code';
+const CLIENT_CONFIG_STORAGE_KEY = 'grafino_pos_client_firebase_config';
+const CLIENT_SHOP_META_STORAGE_KEY = 'grafino_pos_active_shop_meta';
+
+export let clientApp: FirebaseApp | null = null;
+export let clientDb: Firestore | null = null;
+export let clientAuth: Auth | null = null;
+let activeClientProjectId: string | null = null;
+
+export function getClientApp(): FirebaseApp | null {
+  return clientApp;
+}
+
+export function getClientDb(): Firestore | null {
+  return clientDb;
+}
+
+export function getClientAuth(): Auth | null {
+  return clientAuth;
+}
+
+export function getActiveClientProjectId(): string | null {
+  return activeClientProjectId;
+}
+
+export function isClientFirebaseConnected(): boolean {
+  return Boolean(clientApp && clientDb);
+}
+
+export interface SavedClientBinding {
+  shopCode: string;
+  clientConfig: ClientFirebaseConfig | null;
+  shopMeta?: StoreTenant | null;
+}
+
+export function saveClientBinding(
+  shopCode: string,
+  clientConfig: ClientFirebaseConfig | null,
+  shopMeta?: StoreTenant | null
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cleanCode = normalizeShopCode(shopCode);
+    window.localStorage.setItem(CLIENT_SHOP_CODE_KEY, cleanCode);
+    if (clientConfig) {
+      window.localStorage.setItem(CLIENT_CONFIG_STORAGE_KEY, JSON.stringify(clientConfig));
+    } else {
+      window.localStorage.removeItem(CLIENT_CONFIG_STORAGE_KEY);
+    }
+    if (shopMeta) {
+      window.localStorage.setItem(CLIENT_SHOP_META_STORAGE_KEY, JSON.stringify(shopMeta));
+    }
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function getSavedClientBinding(): SavedClientBinding | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const shopCode = window.localStorage.getItem(CLIENT_SHOP_CODE_KEY);
+    if (!shopCode || !shopCode.trim()) return null;
+    const rawConfig = window.localStorage.getItem(CLIENT_CONFIG_STORAGE_KEY);
+    const rawMeta = window.localStorage.getItem(CLIENT_SHOP_META_STORAGE_KEY);
+    const clientConfig = rawConfig ? (JSON.parse(rawConfig) as ClientFirebaseConfig) : null;
+    const shopMeta = rawMeta ? (JSON.parse(rawMeta) as StoreTenant) : null;
+    return {
+      shopCode: normalizeShopCode(shopCode),
+      clientConfig,
+      shopMeta,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearClientBinding(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(CLIENT_SHOP_CODE_KEY);
+    window.localStorage.removeItem(CLIENT_CONFIG_STORAGE_KEY);
+    window.localStorage.removeItem(CLIENT_SHOP_META_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+/**
+ * Validates and normalizes a client's Firebase config JSON (also accepts pasted
+ * JS snippets like `const firebaseConfig = { apiKey: "...", ... };`).
+ */
+export function parseClientFirebaseConfigJson(rawInput: string): {
+  ok: boolean;
+  config?: ClientFirebaseConfig;
+  error?: string;
+} {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Paste the client Firebase config JSON first.' };
+  }
+
+  let candidate = trimmed;
+  // Allow pasting directly from Firebase Console SDK snippet
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidate = candidate.slice(firstBrace, lastBrace + 1);
+  }
+
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    parsed = JSON.parse(candidate) as Record<string, unknown>;
+  } catch {
+    // Try normalizing unquoted JS keys / single quotes / trailing commas
+    try {
+      const jsonified = candidate
+        .replace(/\/\/.*$/gm, '')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/(['"])?([a-zA-Z0-9_]+)(['"])?\s*:/g, '"$2":')
+        .replace(/'([^']*)'/g, '"$1"')
+        .replace(/,\s*([}\]])/g, '$1');
+      parsed = JSON.parse(jsonified) as Record<string, unknown>;
+    } catch {
+      return {
+        ok: false,
+        error: 'Invalid JSON format. Paste a valid firebaseConfig JSON object with apiKey, authDomain, projectId, and appId.',
+      };
+    }
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Firebase config must be a JSON object.' };
+  }
+
+  const requiredKeys: Array<keyof ClientFirebaseConfig> = [
+    'apiKey',
+    'authDomain',
+    'projectId',
+    'appId',
+  ];
+  const missing = requiredKeys.filter(
+    (k) => typeof parsed![k] !== 'string' || !String(parsed![k]).trim()
+  );
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      error: `Missing required Firebase config fields: ${missing.join(', ')}`,
+    };
+  }
+
+  const config: ClientFirebaseConfig = {
+    apiKey: String(parsed.apiKey).trim(),
+    authDomain: String(parsed.authDomain).trim(),
+    projectId: String(parsed.projectId).trim(),
+    storageBucket:
+      typeof parsed.storageBucket === 'string' && parsed.storageBucket.trim()
+        ? parsed.storageBucket.trim()
+        : undefined,
+    messagingSenderId:
+      typeof parsed.messagingSenderId === 'string' && parsed.messagingSenderId.trim()
+        ? parsed.messagingSenderId.trim()
+        : undefined,
+    appId: String(parsed.appId).trim(),
+    measurementId:
+      typeof parsed.measurementId === 'string' && parsed.measurementId.trim()
+        ? parsed.measurementId.trim()
+        : undefined,
+  };
+
+  return { ok: true, config };
+}
+
+/**
+ * Dynamically initializes the named 'client-pos' Firebase app for the connected shop.
+ * If 'client-pos' already exists (e.g. when switching shops), cleanly deletes and re-initializes it.
+ * Also persists shopCode & clientConfig in localStorage when shopCode is provided.
+ */
+export async function initClientFirebase(
+  clientConfig: ClientFirebaseConfig,
+  shopCode?: string,
+  shopMeta?: StoreTenant | null
+): Promise<{
+  clientApp: FirebaseApp;
+  clientDb: Firestore;
+  clientAuth: Auth;
+}> {
+  // Reuse active app if already initialized with identical projectId + apiKey
+  const existing = getApps().find((a) => a.name === CLIENT_APP_NAME);
+  if (
+    existing &&
+    clientApp === existing &&
+    clientDb &&
+    clientAuth &&
+    activeClientProjectId === clientConfig.projectId &&
+    existing.options.apiKey === clientConfig.apiKey
+  ) {
+    if (shopCode) {
+      saveClientBinding(shopCode, clientConfig, shopMeta);
+    }
+    return { clientApp, clientDb, clientAuth };
+  }
+
+  if (existing) {
+    try {
+      await deleteApp(existing);
+    } catch (err) {
+      console.warn('Warning deleting previous client-pos Firebase app:', err);
+    }
+    clientApp = null;
+    clientDb = null;
+    clientAuth = null;
+    activeClientProjectId = null;
+  }
+
+  const nextApp = initializeApp(clientConfig, CLIENT_APP_NAME);
+  const nextAuth = getAuth(nextApp);
+  const nextDb = createFirestoreWithCache(nextApp);
+
+  // Sign in anonymously on the client project when enabled (allows secure request.auth != null client rules)
+  try {
+    if (!nextAuth.currentUser) {
+      await signInAnonymously(nextAuth);
+    }
+  } catch {
+    // Non-fatal: client project may use custom rules or Email/Password auth
+  }
+
+  clientApp = nextApp;
+  clientAuth = nextAuth;
+  clientDb = nextDb;
+  activeClientProjectId = clientConfig.projectId;
+
+  if (shopCode) {
+    saveClientBinding(shopCode, clientConfig, shopMeta);
+  }
+
+  return { clientApp: nextApp, clientDb: nextDb, clientAuth: nextAuth };
+}
+
+export async function disconnectClientFirebase(clearSaved = false): Promise<void> {
+  const existing = getApps().find((a) => a.name === CLIENT_APP_NAME);
+  if (existing) {
+    try {
+      await deleteApp(existing);
+    } catch {
+      // ignore
+    }
+  }
+  clientApp = null;
+  clientDb = null;
+  clientAuth = null;
+  activeClientProjectId = null;
+  if (clearSaved) {
+    clearClientBinding();
+  }
+}
+
+/**
+ * Verifies live Firestore connectivity for a client's Firebase config before saving in SuperAdmin.
+ */
+export async function testClientFirebaseConnection(
+  clientConfig: ClientFirebaseConfig
+): Promise<{ ok: boolean; message: string }> {
+  const tempName = `client-test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  let tempApp: FirebaseApp | null = null;
+  try {
+    tempApp = initializeApp(clientConfig, tempName);
+    const tempAuth = getAuth(tempApp);
+    try {
+      await signInAnonymously(tempAuth);
+    } catch {
+      // Proceed to test Firestore even if Anonymous Auth is disabled
+    }
+    const tempDb = getFirestore(tempApp);
+
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      window.setTimeout(() => reject(new Error('Connection timed out after 8 seconds.')), 8000)
+    );
+    await Promise.race([
+      getDocs(query(collection(tempDb, 'settings'), limit(1))),
+      timeoutPromise,
+    ]);
+
+    return {
+      ok: true,
+      message: `Connected to Firestore project "${clientConfig.projectId}" successfully.`,
+    };
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    if (/permission-denied|Missing or insufficient permissions/i.test(rawMsg)) {
+      return {
+        ok: false,
+        message: `Reached project "${clientConfig.projectId}", but Firestore rules denied access. Publish firestore.client.rules and enable Anonymous Auth on this client project.`,
+      };
+    }
+    if (/not-found|does not exist|database/i.test(rawMsg)) {
+      return {
+        ok: false,
+        message: `Project "${clientConfig.projectId}" has no Firestore database created yet. Create a Firestore Database in Firebase Console first.`,
+      };
+    }
+    return {
+      ok: false,
+      message: `Connection failed for "${clientConfig.projectId}": ${rawMsg}`,
+    };
+  } finally {
+    if (tempApp) {
+      try {
+        await deleteApp(tempApp);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+}
+
+// ============================================================================
+// 3. MASTER AUTH HELPERS (SUPERADMIN LOGIN)
+// ============================================================================
+export async function signInAdminWithEmail(email: string, password: string): Promise<User> {
+  if (!masterAuth) {
+    throw new Error('Master Firebase Auth is not initialized.');
+  }
+  const credential = await signInWithEmailAndPassword(masterAuth, email.trim(), password);
   return credential.user;
 }
 
 export async function signOutAdmin(): Promise<void> {
-  if (auth) {
-    await signOut(auth);
+  if (masterAuth?.currentUser) {
+    await signOut(masterAuth);
   }
 }
 
-// --- Offline-First Demo / Fallback Storage Provider (v8 Credit/Udhar & Reports Schema) ---
-const STORAGE_PREFIX = 'grafino_pos_v8_';
+// ============================================================================
+// 4. MASTER FIREBASE DATA ROUTING (SHOPS / TENANTS & LICENSING LOGS ONLY)
+// ============================================================================
+export const MASTER_SHOPS_COLLECTION = 'shops';
+export const MASTER_LOGS_COLLECTION = 'licensing_logs';
+const MASTER_LOCAL_SHOPS_KEY = 'grafino_pos_master_shops_v1';
+const MASTER_LOCAL_LOGS_KEY = 'grafino_pos_master_logs_v1';
 
-export type CollectionName =
-  | 'stores'
+export function normalizeShopCode(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '');
+}
+
+export function generateUniqueShopCode(existingShops: StoreTenant[]): string {
+  const used = new Set(
+    existingShops.flatMap((s) => [
+      normalizeShopCode(s.code || ''),
+      normalizeShopCode(s.shopCode || ''),
+    ])
+  );
+  for (let num = 101; num < 9999; num += 1) {
+    const candidate = `SHOP-${num}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return `SHOP-${Date.now().toString().slice(-4)}`;
+}
+
+function normalizeStoreTenant(raw: StoreTenant): StoreTenant {
+  const code = normalizeShopCode(raw.shopCode || raw.code || raw.id);
+  const licenseStatus: LicenseStatus =
+    raw.licenseStatus || (raw.status === 'suspended' ? 'suspended' : 'active');
+  const status: 'active' | 'suspended' =
+    licenseStatus === 'active' || licenseStatus === 'trial' ? 'active' : 'suspended';
+  return {
+    ...raw,
+    code,
+    shopCode: code,
+    licenseStatus,
+    status,
+    maxBranches: Math.max(1, Number(raw.maxBranches) || 1),
+    maxCashiers: Math.max(0, Number(raw.maxCashiers) || 0),
+    maxDevices: Math.max(1, Number(raw.maxDevices) || Math.max(1, Number(raw.maxCashiers) || 1)),
+    registeredDevices: Array.isArray(raw.registeredDevices) ? raw.registeredDevices : [],
+    clientFirebaseConfig: raw.clientFirebaseConfig ?? null,
+    registers: Array.isArray(raw.registers) ? raw.registers : [],
+  };
+}
+
+function readLocalMasterShops(): StoreTenant[] {
+  try {
+    const raw = window.localStorage.getItem(MASTER_LOCAL_SHOPS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((s) => normalizeStoreTenant(s as StoreTenant));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  const seeded = SEED_STORES.map((s) => normalizeStoreTenant(structuredClone(s)));
+  writeLocalMasterShops(seeded);
+  return seeded;
+}
+
+function writeLocalMasterShops(shops: StoreTenant[]): void {
+  try {
+    window.localStorage.setItem(MASTER_LOCAL_SHOPS_KEY, JSON.stringify(shops));
+  } catch {
+    // ignore
+  }
+}
+
+function readLocalMasterLogs(): LicenseAuditLog[] {
+  try {
+    const raw = window.localStorage.getItem(MASTER_LOCAL_LOGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed as LicenseAuditLog[];
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function writeLocalMasterLogs(logs: LicenseAuditLog[]): void {
+  try {
+    window.localStorage.setItem(MASTER_LOCAL_LOGS_KEY, JSON.stringify(logs.slice(0, 100)));
+  } catch {
+    // ignore
+  }
+}
+
+const masterShopListeners = new Set<(shops: StoreTenant[]) => void>();
+const masterLogListeners = new Set<(logs: LicenseAuditLog[]) => void>();
+
+function notifyMasterShopListeners(shops: StoreTenant[]): void {
+  for (const fn of masterShopListeners) fn(shops);
+}
+
+function notifyMasterLogListeners(logs: LicenseAuditLog[]): void {
+  for (const fn of masterLogListeners) fn(logs);
+}
+
+/**
+ * Strips undefined values cleanly before writing to Firestore.
+ */
+function sanitizeForFirestore<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+export function subscribeMasterShops(
+  onData: (shops: StoreTenant[]) => void,
+  enableCloud = true
+): Unsubscribe {
+  const localInitial = readLocalMasterShops();
+  onData(localInitial);
+  masterShopListeners.add(onData);
+
+  let cloudUnsub: Unsubscribe | null = null;
+  if (enableCloud && masterDb) {
+    const firestore = masterDb;
+    cloudUnsub = onSnapshot(
+      collection(firestore, MASTER_SHOPS_COLLECTION),
+      (snapshot) => {
+        if (!snapshot.empty) {
+          const cloudShops = snapshot.docs.map((d) =>
+            normalizeStoreTenant({
+              ...(d.data() as StoreTenant),
+              code: (d.data() as StoreTenant).shopCode || (d.data() as StoreTenant).code || d.id,
+              shopCode: (d.data() as StoreTenant).shopCode || d.id,
+            })
+          );
+          writeLocalMasterShops(cloudShops);
+          notifyMasterShopListeners(cloudShops);
+        }
+      },
+      (err) => {
+        console.warn('Master Firestore shops listener using local cache:', err.message);
+      }
+    );
+  }
+
+  return () => {
+    masterShopListeners.delete(onData);
+    if (cloudUnsub) cloudUnsub();
+  };
+}
+
+export async function upsertMasterShop(shop: StoreTenant): Promise<StoreTenant> {
+  const normalized = normalizeStoreTenant({
+    ...shop,
+    updatedAt: new Date().toISOString(),
+  });
+  const docId = normalizeShopCode(normalized.shopCode || normalized.code);
+
+  // Update local cache immediately for instant UI responsiveness
+  const current = readLocalMasterShops();
+  const idx = current.findIndex(
+    (s) => s.id === normalized.id || normalizeShopCode(s.code) === docId
+  );
+  const next =
+    idx >= 0
+      ? current.map((s, i) => (i === idx ? normalized : s))
+      : [normalized, ...current];
+  writeLocalMasterShops(next);
+  notifyMasterShopListeners(next);
+
+  // Persist strictly lightweight tenant/licensing document to Master Firestore (`shops/{shopCode}`)
+  if (masterDb) {
+    try {
+      const payload = sanitizeForFirestore({
+        id: normalized.id,
+        name: normalized.name,
+        code: docId,
+        shopCode: docId,
+        address: normalized.address,
+        phone: normalized.phone,
+        taxNumber: normalized.taxNumber,
+        ownerName: normalized.ownerName,
+        ownerEmail: normalized.ownerEmail,
+        licenseStatus: normalized.licenseStatus,
+        status: normalized.status,
+        maxBranches: normalized.maxBranches,
+        maxCashiers: normalized.maxCashiers,
+        maxDevices: normalized.maxDevices,
+        registeredDevices: normalized.registeredDevices ?? [],
+        clientFirebaseConfig: normalized.clientFirebaseConfig ?? null,
+        registers: normalized.registers ?? [],
+        createdAt: normalized.createdAt,
+        updatedAt: normalized.updatedAt,
+      });
+      await setDoc(doc(masterDb, MASTER_SHOPS_COLLECTION, docId), payload, { merge: true });
+    } catch (err) {
+      console.warn('Master Firestore upsertShop warning (cached locally):', err);
+    }
+  }
+
+  return normalized;
+}
+
+export async function logMasterLicenseEvent(
+  entry: Omit<LicenseAuditLog, 'id' | 'createdAt'>
+): Promise<void> {
+  const full: LicenseAuditLog = {
+    ...entry,
+    id: `lic-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: new Date().toISOString(),
+  };
+
+  const next = [full, ...readLocalMasterLogs()].slice(0, 100);
+  writeLocalMasterLogs(next);
+  notifyMasterLogListeners(next);
+
+  if (masterDb) {
+    try {
+      await setDoc(doc(masterDb, MASTER_LOGS_COLLECTION, full.id), sanitizeForFirestore(full));
+    } catch {
+      // Non-fatal if Master rules disallow anonymous log write
+    }
+  }
+}
+
+export function subscribeMasterLicenseLogs(
+  onData: (logs: LicenseAuditLog[]) => void,
+  enableCloud = true
+): Unsubscribe {
+  onData(readLocalMasterLogs());
+  masterLogListeners.add(onData);
+
+  let cloudUnsub: Unsubscribe | null = null;
+  if (enableCloud && masterDb) {
+    cloudUnsub = onSnapshot(
+      collection(masterDb, MASTER_LOGS_COLLECTION),
+      (snapshot) => {
+        if (!snapshot.empty) {
+          const cloudLogs = snapshot.docs
+            .map((d) => ({ ...(d.data() as LicenseAuditLog), id: d.id }))
+            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+            .slice(0, 100);
+          writeLocalMasterLogs(cloudLogs);
+          notifyMasterLogListeners(cloudLogs);
+        }
+      },
+      () => {
+        // Fallback to local logs silently
+      }
+    );
+  }
+
+  return () => {
+    masterLogListeners.delete(onData);
+    if (cloudUnsub) cloudUnsub();
+  };
+}
+
+/**
+ * Queries Master Firebase for a single shop by its unique Shop Code (never lists other shops).
+ */
+export async function fetchShopByCodeFromMaster(shopCode: string): Promise<{
+  shop: StoreTenant | null;
+  source: 'master' | 'local' | 'none';
+  networkError?: string;
+}> {
+  const code = normalizeShopCode(shopCode);
+  if (!code) return { shop: null, source: 'none' };
+
+  if (masterDb && (typeof navigator === 'undefined' || navigator.onLine)) {
+    try {
+      const snap = await getDoc(doc(masterDb, MASTER_SHOPS_COLLECTION, code));
+      if (snap.exists()) {
+        const shop = normalizeStoreTenant({
+          ...(snap.data() as StoreTenant),
+          code,
+          shopCode: code,
+        });
+        return { shop, source: 'master' };
+      }
+    } catch (err) {
+      const networkError = err instanceof Error ? err.message : String(err);
+      const localMatch = readLocalMasterShops().find(
+        (s) => normalizeShopCode(s.shopCode || s.code) === code
+      );
+      if (localMatch) return { shop: localMatch, source: 'local', networkError };
+      return { shop: null, source: 'none', networkError };
+    }
+  }
+
+  // Fallback to local cached shops (supports demo codes like STR-001 or offline re-checks)
+  const localMatch = readLocalMasterShops().find(
+    (s) => normalizeShopCode(s.shopCode || s.code) === code
+  );
+  if (localMatch) return { shop: localMatch, source: 'local' };
+
+  return { shop: null, source: 'none' };
+}
+
+/**
+ * Shopkeeper Terminal Binding Flow:
+ * 1. Queries Master DB for the Shop Code.
+ * 2. Verifies licenseStatus === 'active' (or 'trial').
+ * 3. Checks device blocklist & device quota (maxDevices).
+ * 4. Registers this terminal deviceId in Master DB.
+ * 5. Returns the shop record + clientFirebaseConfig for dynamic client init.
+ */
+export async function verifyAndRegisterTerminalDevice(
+  rawShopCode: string,
+  deviceId: string,
+  deviceLabel: string
+): Promise<{
+  ok: boolean;
+  shop?: StoreTenant;
+  error?: string;
+}> {
+  const code = normalizeShopCode(rawShopCode);
+  if (!code) {
+    return { ok: false, error: 'Please enter a valid Shop Code (e.g. SHOP-101).' };
+  }
+
+  const lookup = await fetchShopByCodeFromMaster(code);
+  if (!lookup.shop) {
+    return {
+      ok: false,
+      error: lookup.networkError
+        ? `Could not verify Shop Code "${code}" with Master Licensing Server: ${lookup.networkError}`
+        : `Shop Code "${code}" was not found. Double-check the code provided by your administrator.`,
+    };
+  }
+
+  const shop = lookup.shop;
+  const licStatus: LicenseStatus =
+    shop.licenseStatus || (shop.status === 'active' ? 'active' : 'suspended');
+
+  if (licStatus === 'suspended') {
+    return {
+      ok: false,
+      error: `License for "${shop.name}" (${code}) is currently SUSPENDED. Contact Super Admin to reactivate.`,
+    };
+  }
+  if (licStatus === 'expired') {
+    return {
+      ok: false,
+      error: `License for "${shop.name}" (${code}) has EXPIRED. Contact Super Admin to renew your subscription.`,
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const existingDevices = Array.isArray(shop.registeredDevices) ? [...shop.registeredDevices] : [];
+  const existingIdx = existingDevices.findIndex((d) => d.deviceId === deviceId);
+
+  if (existingIdx >= 0 && existingDevices[existingIdx].blocked) {
+    return {
+      ok: false,
+      error: `This terminal (${deviceId}) has been blocked by the administrator for "${shop.name}".`,
+    };
+  }
+
+  const maxDevices = Math.max(1, shop.maxDevices || Math.max(1, shop.maxCashiers || 1));
+  const activeDevices = existingDevices.filter((d) => !d.blocked);
+
+  if (existingIdx < 0 && activeDevices.length >= maxDevices) {
+    return {
+      ok: false,
+      error: `Device quota reached for "${shop.name}" (${activeDevices.length}/${maxDevices} terminals registered). Ask Super Admin to remove an unused device or increase your device quota.`,
+    };
+  }
+
+  let nextDevices: RegisteredDevice[];
+  if (existingIdx >= 0) {
+    nextDevices = existingDevices.map((d, i) =>
+      i === existingIdx ? { ...d, label: deviceLabel, lastSeenAt: nowIso } : d
+    );
+  } else {
+    nextDevices = [
+      ...existingDevices,
+      {
+        deviceId,
+        label: deviceLabel,
+        registeredAt: nowIso,
+        lastSeenAt: nowIso,
+        blocked: false,
+      },
+    ];
+  }
+
+  const updatedShop: StoreTenant = {
+    ...shop,
+    registeredDevices: nextDevices,
+    updatedAt: nowIso,
+  };
+
+  // Persist device registration to Master DB (targeted merge on registeredDevices & updatedAt)
+  if (masterDb && lookup.source === 'master') {
+    try {
+      await setDoc(
+        doc(masterDb, MASTER_SHOPS_COLLECTION, code),
+        sanitizeForFirestore({
+          registeredDevices: nextDevices,
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      );
+    } catch (err) {
+      console.warn('Could not write registeredDevices to Master DB:', err);
+    }
+  }
+
+  // Update local cache copy of master shops too
+  const localShops = readLocalMasterShops();
+  const lIdx = localShops.findIndex((s) => normalizeShopCode(s.shopCode || s.code) === code);
+  const nextLocal =
+    lIdx >= 0
+      ? localShops.map((s, i) => (i === lIdx ? updatedShop : s))
+      : [updatedShop, ...localShops];
+  writeLocalMasterShops(nextLocal);
+  notifyMasterShopListeners(nextLocal);
+
+  if (existingIdx < 0) {
+    void logMasterLicenseEvent({
+      shopCode: code,
+      shopName: shop.name,
+      action: 'device_registered',
+      detail: `Registered terminal ${deviceId} (${deviceLabel}) — ${nextDevices.length}/${maxDevices} devices`,
+      actor: deviceLabel,
+    });
+  }
+
+  return { ok: true, shop: updatedShop };
+}
+
+/**
+ * Re-verifies a previously bound terminal's license & device lock against Master DB on startup.
+ * If offline or network drops temporarily, allows graceful offline continuation.
+ */
+export async function reverifySavedTerminalLicense(
+  shopCode: string,
+  deviceId: string
+): Promise<{
+  ok: boolean;
+  locked?: boolean;
+  reason?: string;
+  offline?: boolean;
+  shop?: StoreTenant;
+}> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: true, offline: true };
+  }
+
+  const code = normalizeShopCode(shopCode);
+  const lookup = await fetchShopByCodeFromMaster(code);
+  if (!lookup.shop) {
+    if (lookup.networkError) {
+      return { ok: true, offline: true };
+    }
+    return {
+      ok: false,
+      locked: true,
+      reason: `Shop Code "${code}" is no longer registered on the Grafino POS licensing server.`,
+    };
+  }
+
+  const shop = lookup.shop;
+  const licStatus: LicenseStatus =
+    shop.licenseStatus || (shop.status === 'active' ? 'active' : 'suspended');
+
+  if (licStatus === 'suspended') {
+    return {
+      ok: false,
+      locked: true,
+      reason: `Your Grafino POS license for "${shop.name}" (${code}) has been SUSPENDED. Please contact Super Admin.`,
+      shop,
+    };
+  }
+  if (licStatus === 'expired') {
+    return {
+      ok: false,
+      locked: true,
+      reason: `Your Grafino POS license for "${shop.name}" (${code}) has EXPIRED. Please renew your license with Super Admin.`,
+      shop,
+    };
+  }
+
+  const devices = Array.isArray(shop.registeredDevices) ? shop.registeredDevices : [];
+  const devRecord = devices.find((d) => d.deviceId === deviceId);
+  if (devRecord?.blocked) {
+    return {
+      ok: false,
+      locked: true,
+      reason: `This terminal (${deviceId}) has been blocked by the administrator. Contact Super Admin to unblock it.`,
+      shop,
+    };
+  }
+
+  // If the shop has registered devices in Master DB and this device was explicitly revoked while quota is full
+  const maxDevices = Math.max(1, shop.maxDevices || Math.max(1, shop.maxCashiers || 1));
+  if (lookup.source === 'master' && devices.length > 0 && !devRecord && devices.length >= maxDevices) {
+    return {
+      ok: false,
+      locked: true,
+      reason: `This terminal (${deviceId}) was removed from "${shop.name}" and the device limit (${maxDevices}) is full.`,
+      shop,
+    };
+  }
+
+  return { ok: true, shop };
+}
+
+/**
+ * Bootstraps initial Owner account, Main Branch, and Store Settings directly into a shop's
+ * OWN Client Firebase project (never into Master DB!) right after SuperAdmin provisions it.
+ */
+export async function bootstrapShopDataInClientDb(
+  clientConfig: ClientFirebaseConfig,
+  shop: StoreTenant,
+  primaryBranch: Branch,
+  ownerAccount: StaffMember
+): Promise<{ ok: boolean; error?: string }> {
+  const tempName = `client-bootstrap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  let tempApp: FirebaseApp | null = null;
+  try {
+    tempApp = initializeApp(clientConfig, tempName);
+    const tempAuth = getAuth(tempApp);
+    try {
+      await signInAnonymously(tempAuth);
+    } catch {
+      // ignore if anonymous auth disabled
+    }
+    const tempDb = getFirestore(tempApp);
+    const batch = writeBatch(tempDb);
+
+    batch.set(doc(tempDb, 'branches', primaryBranch.id), sanitizeForFirestore(primaryBranch), {
+      merge: true,
+    });
+    batch.set(doc(tempDb, 'staff', ownerAccount.id), sanitizeForFirestore(ownerAccount), {
+      merge: true,
+    });
+    batch.set(
+      doc(tempDb, 'settings', SEED_SETTINGS.id),
+      sanitizeForFirestore({
+        ...SEED_SETTINGS,
+        companyName: shop.name,
+        address: shop.address,
+        phone: shop.phone,
+        email: shop.ownerEmail,
+        taxNumber: shop.taxNumber,
+      }),
+      { merge: true }
+    );
+
+    await batch.commit();
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    if (tempApp) {
+      try {
+        await deleteApp(tempApp);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+// ============================================================================
+// 5. CLIENT FIREBASE DATA PROVIDER (100% OF A-TO-Z OPERATIONAL POS DATA)
+// ============================================================================
+export type ClientCollectionName =
   | 'products'
   | 'productBatches'
   | 'categories'
@@ -150,8 +1071,10 @@ export type CollectionName =
   | 'branches'
   | 'settings';
 
-const SEED_MAP: Record<CollectionName, unknown[]> = {
-  stores: SEED_STORES,
+// Backwards-compatible alias
+export type CollectionName = ClientCollectionName;
+
+const CLIENT_SEED_MAP: Record<ClientCollectionName, unknown[]> = {
   products: SEED_PRODUCTS,
   productBatches: SEED_BATCHES,
   categories: SEED_CATEGORIES,
@@ -166,9 +1089,15 @@ const SEED_MAP: Record<CollectionName, unknown[]> = {
   settings: [SEED_SETTINGS],
 };
 
-function readLocalCollection<T>(name: CollectionName): T[] {
+function getLocalStoragePrefix(namespace: string): string {
+  const clean = normalizeShopCode(namespace || 'DEMO');
+  return clean === 'DEMO' ? 'grafino_pos_v8_' : `grafino_pos_shop_${clean}_`;
+}
+
+function readLocalCollection<T>(name: ClientCollectionName, namespace = 'DEMO'): T[] {
+  const prefix = getLocalStoragePrefix(namespace);
   try {
-    const raw = window.localStorage.getItem(`${STORAGE_PREFIX}${name}`);
+    const raw = window.localStorage.getItem(`${prefix}${name}`);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
@@ -178,38 +1107,43 @@ function readLocalCollection<T>(name: CollectionName): T[] {
   } catch {
     // Fallback to seed data if storage is unavailable
   }
-  const seeded = structuredClone(SEED_MAP[name]) as T[];
-  writeLocalCollection(name, seeded);
+  const seeded = structuredClone(CLIENT_SEED_MAP[name]) as T[];
+  writeLocalCollection(name, seeded, namespace);
   return seeded;
 }
 
-function writeLocalCollection<T>(name: CollectionName, data: T[]): void {
+function writeLocalCollection<T>(
+  name: ClientCollectionName,
+  data: T[],
+  namespace = 'DEMO'
+): void {
+  const prefix = getLocalStoragePrefix(namespace);
   try {
-    window.localStorage.setItem(`${STORAGE_PREFIX}${name}`, JSON.stringify(data));
+    window.localStorage.setItem(`${prefix}${name}`, JSON.stringify(data));
   } catch {
     // Ignore storage quota errors
   }
 }
 
 type LocalListener<T> = (items: T[], hasPendingWrites: boolean) => void;
-const localListeners: Record<CollectionName, Set<LocalListener<any>>> = {
-  stores: new Set(),
-  products: new Set(),
-  productBatches: new Set(),
-  categories: new Set(),
-  entities: new Set(),
-  staff: new Set(),
-  held_orders: new Set(),
-  documents: new Set(),
-  cash_movements: new Set(),
-  promotions: new Set(),
-  z_reports: new Set(),
-  branches: new Set(),
-  settings: new Set(),
-};
+const localListenersMap = new Map<string, Set<LocalListener<any>>>();
 
-function notifyLocalListeners<T>(name: CollectionName, items: T[]) {
-  for (const listener of localListeners[name]) {
+function getLocalListenerSet(namespace: string, name: ClientCollectionName): Set<LocalListener<any>> {
+  const key = `${namespace}::${name}`;
+  let set = localListenersMap.get(key);
+  if (!set) {
+    set = new Set();
+    localListenersMap.set(key, set);
+  }
+  return set;
+}
+
+function notifyLocalListeners<T>(
+  name: ClientCollectionName,
+  items: T[],
+  namespace = 'DEMO'
+): void {
+  for (const listener of getLocalListenerSet(namespace, name)) {
     listener(items, false);
   }
 }
@@ -251,12 +1185,13 @@ export interface LossDamagePayload {
 
 export interface POSDataProvider {
   mode: 'firebase' | 'demo';
+  namespace: string;
   subscribe<T extends { id: string }>(
-    collectionName: CollectionName,
+    collectionName: ClientCollectionName,
     onData: (items: T[], hasPendingWrites: boolean) => void
   ): Unsubscribe;
-  upsert<T extends { id: string }>(collectionName: CollectionName, item: T): Promise<void>;
-  remove(collectionName: CollectionName, id: string): Promise<void>;
+  upsert<T extends { id: string }>(collectionName: ClientCollectionName, item: T): Promise<void>;
+  remove(collectionName: ClientCollectionName, id: string): Promise<void>;
   executeSaleTransaction(payload: SaleTransactionPayload): Promise<AroniumDocument>;
   executeRefundTransaction(payload: RefundTransactionPayload): Promise<AroniumDocument>;
   executePurchaseGRNTransaction(payload: PurchaseGRNPayload): Promise<AroniumDocument>;
@@ -267,15 +1202,27 @@ export interface POSDataProvider {
 }
 
 function normalizeProductStock(prod: Product, nextQty: number): Product {
-  const safe = prod.isWeighed ? roundWeight(Math.max(0, nextQty)) : Math.max(0, Math.round(nextQty * 100) / 100);
+  const safe = prod.isWeighed
+    ? roundWeight(Math.max(0, nextQty))
+    : Math.max(0, Math.round(nextQty * 100) / 100);
   return { ...prod, stock: safe, stockQty: safe };
 }
 
-export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
-  const activeCloud = Boolean(useCloud && isFirebaseConfigured && db);
+/**
+ * Creates the operational POS Data Provider strictly bound to the connected shop's
+ * Client Firebase (`clientDb`) — NEVER writes operational shop data to `masterDb`.
+ * Falls back cleanly to namespaced localStorage when in Demo Mode or offline without a client DB.
+ */
+export function createPOSDataProvider(
+  useClientCloud: boolean,
+  targetClientDb: Firestore | null = clientDb,
+  shopNamespace = 'DEMO'
+): POSDataProvider {
+  const ns = normalizeShopCode(shopNamespace || 'DEMO');
+  const activeCloud = Boolean(useClientCloud && targetClientDb);
 
-  if (activeCloud && db) {
-    const firestore = db;
+  if (activeCloud && targetClientDb) {
+    const firestore = targetClientDb;
 
     const getNextDocNumberInTx = async (
       tx: Parameters<Parameters<typeof runTransaction>[1]>[0],
@@ -291,8 +1238,9 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
 
     return {
       mode: 'firebase',
+      namespace: ns,
       subscribe<T extends { id: string }>(
-        collectionName: CollectionName,
+        collectionName: ClientCollectionName,
         onData: (items: T[], hasPendingWrites: boolean) => void
       ): Unsubscribe {
         const colRef = collection(firestore, collectionName);
@@ -301,45 +1249,63 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
           { includeMetadataChanges: true },
           (snapshot) => {
             if (snapshot.empty && !snapshot.metadata.fromCache) {
-              const defaults = SEED_MAP[collectionName] as T[];
-              for (const item of defaults) {
-                void setDoc(doc(firestore, collectionName, item.id), item);
+              // If brand new client Firestore collection is empty, return empty or seed defaults only for settings
+              if (collectionName === 'settings') {
+                const defaults = CLIENT_SEED_MAP.settings as T[];
+                for (const item of defaults) {
+                  void setDoc(doc(firestore, collectionName, item.id), sanitizeForFirestore(item));
+                }
+                onData(defaults, true);
+                return;
               }
-              onData(defaults, true);
+              onData([], false);
               return;
             }
             const docs = snapshot.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
+            writeLocalCollection(collectionName, docs, ns);
             onData(docs, snapshot.metadata.hasPendingWrites);
           },
           (error) => {
-            console.warn(`Firestore listener error on ${collectionName}, using local fallback:`, error);
-            onData(readLocalCollection<T>(collectionName), false);
+            console.warn(
+              `Client Firestore listener error on ${collectionName}, using local cache:`,
+              error
+            );
+            onData(readLocalCollection<T>(collectionName, ns), false);
           }
         );
       },
 
-      async upsert<T extends { id: string }>(collectionName: CollectionName, item: T): Promise<void> {
-        const current = readLocalCollection<T>(collectionName);
+      async upsert<T extends { id: string }>(
+        collectionName: ClientCollectionName,
+        item: T
+      ): Promise<void> {
+        const current = readLocalCollection<T>(collectionName, ns);
         const idx = current.findIndex((x) => x.id === item.id);
-        const next = idx >= 0 ? current.map((x) => (x.id === item.id ? item : x)) : [item, ...current];
-        writeLocalCollection(collectionName, next);
-        await setDoc(doc(firestore, collectionName, item.id), item, { merge: true });
+        const next =
+          idx >= 0 ? current.map((x) => (x.id === item.id ? item : x)) : [item, ...current];
+        writeLocalCollection(collectionName, next, ns);
+        await setDoc(doc(firestore, collectionName, item.id), sanitizeForFirestore(item), {
+          merge: true,
+        });
       },
 
-      async remove(collectionName: CollectionName, id: string): Promise<void> {
-        const current = readLocalCollection<{ id: string }>(collectionName);
+      async remove(collectionName: ClientCollectionName, id: string): Promise<void> {
+        const current = readLocalCollection<{ id: string }>(collectionName, ns);
         writeLocalCollection(
           collectionName,
-          current.filter((x) => x.id !== id)
+          current.filter((x) => x.id !== id),
+          ns
         );
         await deleteDoc(doc(firestore, collectionName, id));
       },
 
       async executeSaleTransaction(payload: SaleTransactionPayload): Promise<AroniumDocument> {
-        // Pre-query active batches per involved product so we can lock & update them inside runTransaction
         const qtyByProduct = new Map<string, number>();
         for (const line of payload.draftDocument.items) {
-          qtyByProduct.set(line.productId, roundWeight((qtyByProduct.get(line.productId) ?? 0) + line.quantity));
+          qtyByProduct.set(
+            line.productId,
+            roundWeight((qtyByProduct.get(line.productId) ?? 0) + line.quantity)
+          );
         }
 
         const batchIdsByProduct = new Map<string, string[]>();
@@ -358,10 +1324,8 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
         }
 
         return runTransaction(firestore, async (tx) => {
-          // 1. Sequential Aronium document number (200-00001...)
           const documentNumber = await getNextDocNumberInTx(tx, '200');
 
-          // 2. Read all affected products
           const productSnaps = new Map<string, Product>();
           for (const productId of qtyByProduct.keys()) {
             const pSnap = await tx.get(doc(firestore, 'products', productId));
@@ -370,7 +1334,6 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             }
           }
 
-          // 3. Read all active batches for FEFO deduction
           const batchesList: ProductBatch[] = [];
           for (const ids of batchIdsByProduct.values()) {
             for (const bid of ids) {
@@ -381,7 +1344,6 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             }
           }
 
-          // 4. Read customer entity if attached
           let entityData: Entity | null = null;
           if (payload.draftDocument.customerId) {
             const eSnap = await tx.get(doc(firestore, 'entities', payload.draftDocument.customerId));
@@ -390,15 +1352,13 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             }
           }
 
-          // 5. Write Aronium Sales Document (200-XXXXX)
           const finalDoc: AroniumDocument = {
             ...payload.draftDocument,
             documentNumber,
             receiptNumber: documentNumber,
           };
-          tx.set(doc(firestore, 'documents', finalDoc.id), finalDoc);
+          tx.set(doc(firestore, 'documents', finalDoc.id), sanitizeForFirestore(finalDoc));
 
-          // 6. Decrement product stockQty & deduct oldest active batches (FEFO)
           let workingBatches = [...batchesList];
           const allTouchedBatchIds = new Set<string>();
           for (const [productId, deducted] of qtyByProduct.entries()) {
@@ -406,7 +1366,9 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             if (prod) {
               const currentQty = typeof prod.stockQty === 'number' ? prod.stockQty : prod.stock;
               const updatedProd = normalizeProductStock(prod, currentQty - deducted);
-              tx.set(doc(firestore, 'products', productId), updatedProd, { merge: true });
+              tx.set(doc(firestore, 'products', productId), sanitizeForFirestore(updatedProd), {
+                merge: true,
+              });
             }
             const fefo = deductBatchesFEFO(workingBatches, productId, deducted);
             workingBatches = fefo.updatedBatches;
@@ -415,11 +1377,12 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
 
           for (const batch of workingBatches) {
             if (allTouchedBatchIds.has(batch.id)) {
-              tx.set(doc(firestore, 'productBatches', batch.id), batch, { merge: true });
+              tx.set(doc(firestore, 'productBatches', batch.id), sanitizeForFirestore(batch), {
+                merge: true,
+              });
             }
           }
 
-          // 7. Update customer's creditBalance & loyaltyPoints in entities
           if (entityData) {
             const nextPoints = Math.max(
               0,
@@ -442,12 +1405,12 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             }
             tx.set(
               doc(firestore, 'entities', entityData.id),
-              {
+              sanitizeForFirestore({
                 ...entityData,
                 creditBalance: nextCredit,
                 loyaltyPoints: nextPoints,
                 creditHistory: nextHistory,
-              },
+              }),
               { merge: true }
             );
           }
@@ -481,7 +1444,7 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             documentNumber,
             receiptNumber: documentNumber,
           };
-          tx.set(doc(firestore, 'documents', finalDoc.id), finalDoc);
+          tx.set(doc(firestore, 'documents', finalDoc.id), sanitizeForFirestore(finalDoc));
 
           for (const item of payload.restockItems) {
             const prod = prodSnaps.get(item.productId);
@@ -489,14 +1452,16 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
               const curr = typeof prod.stockQty === 'number' ? prod.stockQty : prod.stock;
               tx.set(
                 doc(firestore, 'products', item.productId),
-                normalizeProductStock(prod, curr + item.quantity),
+                sanitizeForFirestore(normalizeProductStock(prod, curr + item.quantity)),
                 { merge: true }
               );
             }
           }
 
           if (entityData && payload.creditReversed > 0) {
-            const nextCredit = roundMoney(Math.max(0, entityData.creditBalance - payload.creditReversed));
+            const nextCredit = roundMoney(
+              Math.max(0, entityData.creditBalance - payload.creditReversed)
+            );
             const nextHistory: CreditLedgerEntry[] = [
               {
                 id: `cl-${Date.now()}`,
@@ -510,7 +1475,11 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             ];
             tx.set(
               doc(firestore, 'entities', entityData.id),
-              { ...entityData, creditBalance: nextCredit, creditHistory: nextHistory },
+              sanitizeForFirestore({
+                ...entityData,
+                creditBalance: nextCredit,
+                creditHistory: nextHistory,
+              }),
               { merge: true }
             );
           }
@@ -536,7 +1505,7 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             documentNumber,
             receiptNumber: documentNumber,
           };
-          tx.set(doc(firestore, 'documents', finalDoc.id), finalDoc);
+          tx.set(doc(firestore, 'documents', finalDoc.id), sanitizeForFirestore(finalDoc));
 
           for (const line of payload.receivedLines) {
             const prod = prodSnaps.get(line.productId);
@@ -546,7 +1515,9 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
                 ...normalizeProductStock(prod, curr + line.quantity),
                 costPrice: line.costPrice > 0 ? roundMoney(line.costPrice) : prod.costPrice,
               };
-              tx.set(doc(firestore, 'products', line.productId), updated, { merge: true });
+              tx.set(doc(firestore, 'products', line.productId), sanitizeForFirestore(updated), {
+                merge: true,
+              });
             }
 
             const batchId = `batch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -562,14 +1533,16 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
               grnDocumentNumber: documentNumber,
               status: 'active',
             };
-            tx.set(doc(firestore, 'productBatches', batchId), newBatch);
+            tx.set(doc(firestore, 'productBatches', batchId), sanitizeForFirestore(newBatch));
           }
 
           return finalDoc;
         });
       },
 
-      async executeInventoryCountTransaction(payload: InventoryCountPayload): Promise<AroniumDocument> {
+      async executeInventoryCountTransaction(
+        payload: InventoryCountPayload
+      ): Promise<AroniumDocument> {
         return runTransaction(firestore, async (tx) => {
           const documentNumber = await getNextDocNumberInTx(tx, '300');
           const prodSnaps = new Map<string, Product>();
@@ -585,14 +1558,14 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             documentNumber,
             receiptNumber: documentNumber,
           };
-          tx.set(doc(firestore, 'documents', finalDoc.id), finalDoc);
+          tx.set(doc(firestore, 'documents', finalDoc.id), sanitizeForFirestore(finalDoc));
 
           for (const adj of payload.adjustments) {
             const prod = prodSnaps.get(adj.productId);
             if (prod) {
               tx.set(
                 doc(firestore, 'products', adj.productId),
-                normalizeProductStock(prod, adj.countedQty),
+                sanitizeForFirestore(normalizeProductStock(prod, adj.countedQty)),
                 { merge: true }
               );
             }
@@ -618,7 +1591,7 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             documentNumber,
             receiptNumber: documentNumber,
           };
-          tx.set(doc(firestore, 'documents', finalDoc.id), finalDoc);
+          tx.set(doc(firestore, 'documents', finalDoc.id), sanitizeForFirestore(finalDoc));
 
           for (const ded of payload.deductions) {
             const prod = prodSnaps.get(ded.productId);
@@ -626,7 +1599,7 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
               const curr = typeof prod.stockQty === 'number' ? prod.stockQty : prod.stock;
               tx.set(
                 doc(firestore, 'products', ded.productId),
-                normalizeProductStock(prod, curr - ded.quantity),
+                sanitizeForFirestore(normalizeProductStock(prod, curr - ded.quantity)),
                 { merge: true }
               );
             }
@@ -639,15 +1612,16 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
       async seedDemoDataToDatabase(): Promise<{ seededCollections: number; totalRecords: number }> {
         const batch = writeBatch(firestore);
         let totalRecords = 0;
-        const keys = Object.keys(SEED_MAP) as CollectionName[];
+        const keys = Object.keys(CLIENT_SEED_MAP) as ClientCollectionName[];
         for (const colName of keys) {
-          const items = SEED_MAP[colName] as Array<{ id: string }>;
+          const items = CLIENT_SEED_MAP[colName] as Array<{ id: string }>;
           for (const item of items) {
-            batch.set(doc(firestore, colName, item.id), item, { merge: true });
+            batch.set(doc(firestore, colName, item.id), sanitizeForFirestore(item), {
+              merge: true,
+            });
             totalRecords += 1;
           }
         }
-        // Seed initial counters matching seed documents
         batch.set(doc(firestore, 'counters', 'doc_100'), { seq: 1 }, { merge: true });
         batch.set(doc(firestore, 'counters', 'doc_200'), { seq: 2 }, { merge: true });
         batch.set(doc(firestore, 'counters', 'doc_220'), { seq: 0 }, { merge: true });
@@ -665,38 +1639,44 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
     };
   }
 
-  // --- Automatic Demo / Offline-First Fallback Provider with Atomic Local Transactions ---
+  // --- Offline-First Demo / Local Fallback Provider with Atomic Local Transactions ---
   return {
     mode: 'demo',
+    namespace: ns,
     subscribe<T extends { id: string }>(
-      collectionName: CollectionName,
+      collectionName: ClientCollectionName,
       onData: (items: T[], hasPendingWrites: boolean) => void
     ): Unsubscribe {
-      const initial = readLocalCollection<T>(collectionName);
+      const initial = readLocalCollection<T>(collectionName, ns);
       onData(initial, false);
-      localListeners[collectionName].add(onData);
+      const set = getLocalListenerSet(ns, collectionName);
+      set.add(onData);
       return () => {
-        localListeners[collectionName].delete(onData);
+        set.delete(onData);
       };
     },
 
-    async upsert<T extends { id: string }>(collectionName: CollectionName, item: T): Promise<void> {
-      const current = readLocalCollection<T>(collectionName);
+    async upsert<T extends { id: string }>(
+      collectionName: ClientCollectionName,
+      item: T
+    ): Promise<void> {
+      const current = readLocalCollection<T>(collectionName, ns);
       const idx = current.findIndex((x) => x.id === item.id);
-      const next = idx >= 0 ? current.map((x) => (x.id === item.id ? item : x)) : [item, ...current];
-      writeLocalCollection(collectionName, next);
-      notifyLocalListeners(collectionName, next);
+      const next =
+        idx >= 0 ? current.map((x) => (x.id === item.id ? item : x)) : [item, ...current];
+      writeLocalCollection(collectionName, next, ns);
+      notifyLocalListeners(collectionName, next, ns);
     },
 
-    async remove(collectionName: CollectionName, id: string): Promise<void> {
-      const current = readLocalCollection<{ id: string }>(collectionName);
+    async remove(collectionName: ClientCollectionName, id: string): Promise<void> {
+      const current = readLocalCollection<{ id: string }>(collectionName, ns);
       const next = current.filter((x) => x.id !== id);
-      writeLocalCollection(collectionName, next);
-      notifyLocalListeners(collectionName, next);
+      writeLocalCollection(collectionName, next, ns);
+      notifyLocalListeners(collectionName, next, ns);
     },
 
     async executeSaleTransaction(payload: SaleTransactionPayload): Promise<AroniumDocument> {
-      const docs = readLocalCollection<AroniumDocument>('documents');
+      const docs = readLocalCollection<AroniumDocument>('documents', ns);
       const nextSeq = getNextDocumentSequence(docs, '200');
       const documentNumber = formatDocumentNumber('200', nextSeq);
 
@@ -707,15 +1687,17 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
       };
 
       const nextDocs = [finalDoc, ...docs];
-      writeLocalCollection('documents', nextDocs);
+      writeLocalCollection('documents', nextDocs, ns);
 
-      // Decrement products stockQty + FEFO deduct batches
-      const products = readLocalCollection<Product>('products');
-      let batches = readLocalCollection<ProductBatch>('productBatches');
+      const products = readLocalCollection<Product>('products', ns);
+      let batches = readLocalCollection<ProductBatch>('productBatches', ns);
 
       const qtyByProduct = new Map<string, number>();
       for (const line of finalDoc.items) {
-        qtyByProduct.set(line.productId, roundWeight((qtyByProduct.get(line.productId) ?? 0) + line.quantity));
+        qtyByProduct.set(
+          line.productId,
+          roundWeight((qtyByProduct.get(line.productId) ?? 0) + line.quantity)
+        );
       }
 
       const nextProducts = products.map((prod) => {
@@ -727,12 +1709,11 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
         return normalizeProductStock(prod, currentQty - deducted);
       });
 
-      writeLocalCollection('products', nextProducts);
-      writeLocalCollection('productBatches', batches);
+      writeLocalCollection('products', nextProducts, ns);
+      writeLocalCollection('productBatches', batches, ns);
 
-      // Update entity Khata creditBalance and loyaltyPoints
       if (finalDoc.customerId) {
-        const entities = readLocalCollection<Entity>('entities');
+        const entities = readLocalCollection<Entity>('entities', ns);
         const nextEntities = entities.map((ent) => {
           if (ent.id !== finalDoc.customerId) return ent;
           const nextPoints = Math.max(
@@ -761,19 +1742,19 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             creditHistory: nextHistory,
           };
         });
-        writeLocalCollection('entities', nextEntities);
-        notifyLocalListeners('entities', nextEntities);
+        writeLocalCollection('entities', nextEntities, ns);
+        notifyLocalListeners('entities', nextEntities, ns);
       }
 
-      notifyLocalListeners('documents', nextDocs);
-      notifyLocalListeners('products', nextProducts);
-      notifyLocalListeners('productBatches', batches);
+      notifyLocalListeners('documents', nextDocs, ns);
+      notifyLocalListeners('products', nextProducts, ns);
+      notifyLocalListeners('productBatches', batches, ns);
 
       return finalDoc;
     },
 
     async executeRefundTransaction(payload: RefundTransactionPayload): Promise<AroniumDocument> {
-      const docs = readLocalCollection<AroniumDocument>('documents');
+      const docs = readLocalCollection<AroniumDocument>('documents', ns);
       const nextSeq = getNextDocumentSequence(docs, '220');
       const documentNumber = formatDocumentNumber('220', nextSeq);
 
@@ -783,13 +1764,15 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
         receiptNumber: documentNumber,
       };
       const nextDocs = [finalDoc, ...docs];
-      writeLocalCollection('documents', nextDocs);
+      writeLocalCollection('documents', nextDocs, ns);
 
-      // Add undamaged returned items back into stock
-      const products = readLocalCollection<Product>('products');
+      const products = readLocalCollection<Product>('products', ns);
       const restockMap = new Map<string, number>();
       for (const item of payload.restockItems) {
-        restockMap.set(item.productId, roundWeight((restockMap.get(item.productId) ?? 0) + item.quantity));
+        restockMap.set(
+          item.productId,
+          roundWeight((restockMap.get(item.productId) ?? 0) + item.quantity)
+        );
       }
 
       const nextProducts = products.map((prod) => {
@@ -798,10 +1781,10 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
         const currentQty = typeof prod.stockQty === 'number' ? prod.stockQty : prod.stock;
         return normalizeProductStock(prod, currentQty + added);
       });
-      writeLocalCollection('products', nextProducts);
+      writeLocalCollection('products', nextProducts, ns);
 
       if (finalDoc.customerId && payload.creditReversed > 0) {
-        const entities = readLocalCollection<Entity>('entities');
+        const entities = readLocalCollection<Entity>('entities', ns);
         const nextEntities = entities.map((ent) => {
           if (ent.id !== finalDoc.customerId) return ent;
           return {
@@ -820,18 +1803,18 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
             ],
           };
         });
-        writeLocalCollection('entities', nextEntities);
-        notifyLocalListeners('entities', nextEntities);
+        writeLocalCollection('entities', nextEntities, ns);
+        notifyLocalListeners('entities', nextEntities, ns);
       }
 
-      notifyLocalListeners('documents', nextDocs);
-      notifyLocalListeners('products', nextProducts);
+      notifyLocalListeners('documents', nextDocs, ns);
+      notifyLocalListeners('products', nextProducts, ns);
 
       return finalDoc;
     },
 
     async executePurchaseGRNTransaction(payload: PurchaseGRNPayload): Promise<AroniumDocument> {
-      const docs = readLocalCollection<AroniumDocument>('documents');
+      const docs = readLocalCollection<AroniumDocument>('documents', ns);
       const nextSeq = getNextDocumentSequence(docs, '100');
       const documentNumber = formatDocumentNumber('100', nextSeq);
 
@@ -841,10 +1824,10 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
         receiptNumber: documentNumber,
       };
       const nextDocs = [finalDoc, ...docs];
-      writeLocalCollection('documents', nextDocs);
+      writeLocalCollection('documents', nextDocs, ns);
 
-      const products = readLocalCollection<Product>('products');
-      const batches = readLocalCollection<ProductBatch>('productBatches');
+      const products = readLocalCollection<Product>('products', ns);
+      const batches = readLocalCollection<ProductBatch>('productBatches', ns);
 
       const addedByProduct = new Map<string, { qty: number; costPrice: number }>();
       const newBatches: ProductBatch[] = [];
@@ -881,18 +1864,20 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
       });
 
       const nextBatches = [...newBatches, ...batches];
-      writeLocalCollection('products', nextProducts);
-      writeLocalCollection('productBatches', nextBatches);
+      writeLocalCollection('products', nextProducts, ns);
+      writeLocalCollection('productBatches', nextBatches, ns);
 
-      notifyLocalListeners('documents', nextDocs);
-      notifyLocalListeners('products', nextProducts);
-      notifyLocalListeners('productBatches', nextBatches);
+      notifyLocalListeners('documents', nextDocs, ns);
+      notifyLocalListeners('products', nextProducts, ns);
+      notifyLocalListeners('productBatches', nextBatches, ns);
 
       return finalDoc;
     },
 
-    async executeInventoryCountTransaction(payload: InventoryCountPayload): Promise<AroniumDocument> {
-      const docs = readLocalCollection<AroniumDocument>('documents');
+    async executeInventoryCountTransaction(
+      payload: InventoryCountPayload
+    ): Promise<AroniumDocument> {
+      const docs = readLocalCollection<AroniumDocument>('documents', ns);
       const nextSeq = getNextDocumentSequence(docs, '300');
       const documentNumber = formatDocumentNumber('300', nextSeq);
 
@@ -902,24 +1887,24 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
         receiptNumber: documentNumber,
       };
       const nextDocs = [finalDoc, ...docs];
-      writeLocalCollection('documents', nextDocs);
+      writeLocalCollection('documents', nextDocs, ns);
 
       const adjMap = new Map(payload.adjustments.map((a) => [a.productId, a.countedQty]));
-      const products = readLocalCollection<Product>('products');
+      const products = readLocalCollection<Product>('products', ns);
       const nextProducts = products.map((prod) => {
         if (!adjMap.has(prod.id)) return prod;
         return normalizeProductStock(prod, adjMap.get(prod.id)!);
       });
 
-      writeLocalCollection('products', nextProducts);
-      notifyLocalListeners('documents', nextDocs);
-      notifyLocalListeners('products', nextProducts);
+      writeLocalCollection('products', nextProducts, ns);
+      notifyLocalListeners('documents', nextDocs, ns);
+      notifyLocalListeners('products', nextProducts, ns);
 
       return finalDoc;
     },
 
     async executeLossDamageTransaction(payload: LossDamagePayload): Promise<AroniumDocument> {
-      const docs = readLocalCollection<AroniumDocument>('documents');
+      const docs = readLocalCollection<AroniumDocument>('documents', ns);
       const nextSeq = getNextDocumentSequence(docs, '400');
       const documentNumber = formatDocumentNumber('400', nextSeq);
 
@@ -929,11 +1914,11 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
         receiptNumber: documentNumber,
       };
       const nextDocs = [finalDoc, ...docs];
-      writeLocalCollection('documents', nextDocs);
+      writeLocalCollection('documents', nextDocs, ns);
 
       const dedMap = new Map(payload.deductions.map((d) => [d.productId, d.quantity]));
-      const products = readLocalCollection<Product>('products');
-      let batches = readLocalCollection<ProductBatch>('productBatches');
+      const products = readLocalCollection<Product>('products', ns);
+      let batches = readLocalCollection<ProductBatch>('productBatches', ns);
 
       const nextProducts = products.map((prod) => {
         const ded = dedMap.get(prod.id);
@@ -944,39 +1929,38 @@ export function createPOSDataProvider(useCloud: boolean): POSDataProvider {
         return normalizeProductStock(prod, curr - ded);
       });
 
-      writeLocalCollection('products', nextProducts);
-      writeLocalCollection('productBatches', batches);
-      notifyLocalListeners('documents', nextDocs);
-      notifyLocalListeners('products', nextProducts);
-      notifyLocalListeners('productBatches', batches);
+      writeLocalCollection('products', nextProducts, ns);
+      writeLocalCollection('productBatches', batches, ns);
+      notifyLocalListeners('documents', nextDocs, ns);
+      notifyLocalListeners('products', nextProducts, ns);
+      notifyLocalListeners('productBatches', batches, ns);
 
       return finalDoc;
     },
 
     async seedDemoDataToDatabase(): Promise<{ seededCollections: number; totalRecords: number }> {
       let totalRecords = 0;
-      const keys = Object.keys(SEED_MAP) as CollectionName[];
+      const keys = Object.keys(CLIENT_SEED_MAP) as ClientCollectionName[];
       keys.forEach((key) => {
-        const fresh = structuredClone(SEED_MAP[key]);
+        const fresh = structuredClone(CLIENT_SEED_MAP[key]);
         totalRecords += fresh.length;
-        writeLocalCollection(key, fresh);
-        notifyLocalListeners(key, fresh);
+        writeLocalCollection(key, fresh, ns);
+        notifyLocalListeners(key, fresh, ns);
       });
       return { seededCollections: keys.length, totalRecords };
     },
 
     resetDemoData() {
-      (Object.keys(SEED_MAP) as CollectionName[]).forEach((key) => {
-        const fresh = structuredClone(SEED_MAP[key]);
-        writeLocalCollection(key, fresh);
-        notifyLocalListeners(key, fresh);
+      (Object.keys(CLIENT_SEED_MAP) as ClientCollectionName[]).forEach((key) => {
+        const fresh = structuredClone(CLIENT_SEED_MAP[key]);
+        writeLocalCollection(key, fresh, ns);
+        notifyLocalListeners(key, fresh, ns);
       });
     },
   };
 }
 
 export type TypedCollections = {
-  stores: StoreTenant[];
   products: Product[];
   productBatches: ProductBatch[];
   categories: Category[];

@@ -36,10 +36,49 @@ export type ManagementModuleId =
   | 'company-users'
   | 'settings';
 
+export interface ClientFirebaseConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  appId: string;
+  measurementId?: string;
+}
+
+export type LicenseStatus = 'active' | 'suspended' | 'trial' | 'expired';
+
+export interface RegisteredDevice {
+  deviceId: string;
+  label: string;
+  registeredAt: string;
+  lastSeenAt: string;
+  blocked?: boolean;
+}
+
+export interface LicenseAuditLog {
+  id: string;
+  shopCode: string;
+  shopName: string;
+  action:
+    | 'created'
+    | 'updated'
+    | 'status_changed'
+    | 'device_registered'
+    | 'device_removed'
+    | 'device_blocked'
+    | 'device_unblocked'
+    | 'license_verified';
+  detail: string;
+  actor: string;
+  createdAt: string;
+}
+
 export interface StoreTenant {
   id: string;
   name: string;
   code: string;
+  shopCode?: string;
   address: string;
   phone: string;
   taxNumber: string;
@@ -47,8 +86,13 @@ export interface StoreTenant {
   ownerEmail: string;
   maxBranches: number;
   maxCashiers: number;
+  maxDevices?: number;
   status: 'active' | 'suspended';
+  licenseStatus?: LicenseStatus;
+  registeredDevices?: RegisteredDevice[];
+  clientFirebaseConfig?: ClientFirebaseConfig | null;
   createdAt: string;
+  updatedAt?: string;
   registers: RegisterTerminal[];
 }
 
