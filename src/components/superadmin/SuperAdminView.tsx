@@ -371,7 +371,7 @@ export const SuperAdminView: React.FC = () => {
           <div className="hidden sm:block text-right">
             <div className="text-xs font-semibold text-slate-800">Platform Super Admin</div>
             <div className="text-[11px] text-slate-500">
-              {adminEmail ?? 'superadmin@grafinopos.com'}
+              {adminEmail ?? 'fkid.hnd11@gmail.com'}
             </div>
           </div>
           <button

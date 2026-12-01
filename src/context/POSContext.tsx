@@ -909,6 +909,13 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const localAuth = authenticateAccountByEmailPassword(email, password, allStaff, stores);
       if (localAuth.ok) {
         if (localAuth.kind === 'super_admin') {
+          if (isMasterFirebaseConfigured) {
+            try {
+              await signInAdminWithEmail(email, password);
+            } catch {
+              // Allow local Super Admin session if Firebase Auth user is not yet created or offline
+            }
+          }
           setIsSuperAdmin(true);
           setAdminEmail(localAuth.email);
           setActiveCashier({

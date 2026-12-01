@@ -568,8 +568,8 @@ export function classifyExpiringBatches(batches: ProductBatch[], now: Date = new
 }
 
 export const SUPER_ADMIN_CREDENTIALS = {
-  email: 'superadmin@grafinopos.com',
-  password: 'superadmin123',
+  email: 'fkid.hnd11@gmail.com',
+  password: '123456',
   name: 'Platform Super Admin',
 } as const;
 
