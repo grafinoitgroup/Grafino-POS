@@ -36,7 +36,7 @@ import {
   DOCUMENT_TYPE_CATALOG,
   formatPaymentTypeLabel,
 } from '../../../../utils/documentsEngine';
-import { getActiveCurrencySymbol, roundMoney } from '../../../../utils/posEngine';
+import { formatMoney, roundMoney } from '../../../../utils/posEngine';
 import { AddDocumentItemDrawer } from './AddDocumentItemDrawer';
 
 export interface DocumentEditorTabProps {
@@ -52,9 +52,7 @@ export interface DocumentEditorTabProps {
 type ProductSearchMode = 'all' | 'barcode' | 'code' | 'name';
 
 function fmtMoney(n: number): string {
-  const sym = getActiveCurrencySymbol();
-  const sign = n < 0 ? '-' : '';
-  return `${sign}${sym}${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return formatMoney(n);
 }
 
 function toDateInput(iso?: string): string {
@@ -930,7 +928,7 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
                   className="h-8 px-2.5 rounded-md bg-white border border-slate-200 text-slate-800"
                 >
                   <option value="percent">Discount percent (%)</option>
-                  <option value="fixed">Discount fixed ($)</option>
+                  <option value="fixed">Discount fixed (PKR)</option>
                 </select>
                 <input
                   type="number"
@@ -1084,7 +1082,7 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
               </div>
               <div className="sm:col-span-2">
                 <label htmlFor="pay-amount" className="block font-semibold text-slate-700 mb-1">
-                  Amount ($) *
+                  Amount (PKR) *
                 </label>
                 <input
                   id="pay-amount"

@@ -122,7 +122,7 @@ export const CashInOutView: React.FC = () => {
 
             <div>
               <label htmlFor="cash-amount" className="block text-xs text-slate-700 mb-1">
-                Amount ($)
+                Amount (PKR)
               </label>
               <input
                 id="cash-amount"

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Banknote, Percent, X } from 'lucide-react';
 import type { Discount, DiscountType } from '../../types/pos';
-import { getActiveCurrencySymbol } from '../../utils/posEngine';
+import { formatMoney, getActiveCurrencySymbol } from '../../utils/posEngine';
 
 interface DiscountModalProps {
   title: string;
@@ -84,7 +84,7 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
               }`}
             >
               <Banknote className="w-4 h-4" />
-              <span>Fixed Amount ({currencySymbol.trim()})</span>
+              <span>Fixed Amount (PKR)</span>
             </button>
           </div>
 
@@ -103,7 +103,7 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
               max={type === 'percent' ? 100 : undefined}
               value={valueInput}
               onChange={(e) => setValueInput(e.target.value)}
-              placeholder={type === 'percent' ? 'e.g., 10' : 'e.g., 5.00'}
+              placeholder={type === 'percent' ? 'e.g., 10' : 'e.g., 100'}
               autoFocus
               className="w-full h-12 px-4 rounded-lg bg-slate-50 border border-slate-200 font-mono tabular-nums text-xl font-bold text-slate-900 focus:outline-none focus:border-[#2563EB]/40"
             />
@@ -111,14 +111,14 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
 
           {/* Quick Presets */}
           <div className="grid grid-cols-4 gap-2">
-            {(type === 'percent' ? [5, 10, 15, 20] : [1, 2, 5, 10]).map((preset) => (
+            {(type === 'percent' ? [5, 10, 15, 20] : [50, 100, 250, 500]).map((preset) => (
               <button
                 key={preset}
                 type="button"
                 onClick={() => setValueInput(String(preset))}
                 className="h-9 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 font-mono tabular-nums text-xs font-semibold text-slate-800 cursor-pointer"
               >
-                {type === 'percent' ? `${preset}%` : `${currencySymbol}${preset}`}
+                {type === 'percent' ? `${preset}%` : formatMoney(preset)}
               </button>
             ))}
           </div>

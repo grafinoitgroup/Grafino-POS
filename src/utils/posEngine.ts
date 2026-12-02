@@ -35,47 +35,71 @@ export interface CurrencyOption {
   label: string;
 }
 
+export const DEFAULT_CURRENCY_CODE = 'PKR';
+export const DEFAULT_CURRENCY_SYMBOL = 'Rs.';
+
 export const MAJOR_CURRENCIES: CurrencyOption[] = [
-  { code: 'PKR', symbol: 'Rs. ', name: 'Pakistani Rupee', label: 'Rs. — Pakistani Rupee (PKR)' },
-  { code: 'USD', symbol: '$', name: 'US Dollar', label: '$ — US Dollar (USD)' },
-  { code: 'INR', symbol: '₹', name: 'Indian Rupee', label: '₹ — Indian Rupee (INR)' },
-  { code: 'EUR', symbol: '€', name: 'Euro', label: '€ — Euro (EUR)' },
-  { code: 'GBP', symbol: '£', name: 'British Pound', label: '£ — British Pound (GBP)' },
-  { code: 'AED', symbol: 'AED ', name: 'UAE Dirham', label: 'AED — UAE Dirham (AED)' },
-  { code: 'SAR', symbol: 'SAR ', name: 'Saudi Riyal', label: 'SAR — Saudi Riyal (SAR)' },
-  { code: 'CAD', symbol: 'C$', name: 'Canadian Dollar', label: 'C$ — Canadian Dollar (CAD)' },
-  { code: 'AUD', symbol: 'A$', name: 'Australian Dollar', label: 'A$ — Australian Dollar (AUD)' },
-  { code: 'JPY', symbol: '¥', name: 'Japanese Yen', label: '¥ — Japanese Yen (JPY)' },
-  { code: 'CNY', symbol: 'CN¥', name: 'Chinese Yuan', label: 'CN¥ — Chinese Yuan (CNY)' },
-  { code: 'CHF', symbol: 'CHF ', name: 'Swiss Franc', label: 'CHF — Swiss Franc (CHF)' },
-  { code: 'SGD', symbol: 'S$', name: 'Singapore Dollar', label: 'S$ — Singapore Dollar (SGD)' },
-  { code: 'MYR', symbol: 'RM ', name: 'Malaysian Ringgit', label: 'RM — Malaysian Ringgit (MYR)' },
-  { code: 'BDT', symbol: '৳', name: 'Bangladeshi Taka', label: '৳ — Bangladeshi Taka (BDT)' },
-  { code: 'LKR', symbol: 'LKR ', name: 'Sri Lankan Rupee', label: 'LKR — Sri Lankan Rupee (LKR)' },
-  { code: 'NPR', symbol: 'NPR ', name: 'Nepalese Rupee', label: 'NPR — Nepalese Rupee (NPR)' },
-  { code: 'QAR', symbol: 'QAR ', name: 'Qatari Riyal', label: 'QAR — Qatari Riyal (QAR)' },
-  { code: 'KWD', symbol: 'KWD ', name: 'Kuwaiti Dinar', label: 'KWD — Kuwaiti Dinar (KWD)' },
-  { code: 'OMR', symbol: 'OMR ', name: 'Omani Rial', label: 'OMR — Omani Rial (OMR)' },
-  { code: 'TRY', symbol: '₺', name: 'Turkish Lira', label: '₺ — Turkish Lira (TRY)' },
-  { code: 'ZAR', symbol: 'R ', name: 'South African Rand', label: 'R — South African Rand (ZAR)' },
-  { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', label: '₦ — Nigerian Naira (NGN)' },
+  { code: 'PKR', symbol: 'Rs.', name: 'Pakistani Rupee', label: 'Rs. - Pakistani Rupee (PKR)' },
+  { code: 'USD', symbol: '$', name: 'US Dollar', label: '$ - US Dollar (USD)' },
+  { code: 'INR', symbol: '₹', name: 'Indian Rupee', label: '₹ - Indian Rupee (INR)' },
+  { code: 'EUR', symbol: '€', name: 'Euro', label: '€ - Euro (EUR)' },
+  { code: 'GBP', symbol: '£', name: 'British Pound', label: '£ - British Pound (GBP)' },
+  { code: 'AED', symbol: 'AED', name: 'UAE Dirham', label: 'AED - UAE Dirham (AED)' },
+  { code: 'SAR', symbol: 'SAR', name: 'Saudi Riyal', label: 'SAR - Saudi Riyal (SAR)' },
+  { code: 'CAD', symbol: 'C$', name: 'Canadian Dollar', label: 'C$ - Canadian Dollar (CAD)' },
+  { code: 'AUD', symbol: 'A$', name: 'Australian Dollar', label: 'A$ - Australian Dollar (AUD)' },
+  { code: 'JPY', symbol: '¥', name: 'Japanese Yen', label: '¥ - Japanese Yen (JPY)' },
+  { code: 'CNY', symbol: 'CN¥', name: 'Chinese Yuan', label: 'CN¥ - Chinese Yuan (CNY)' },
+  { code: 'CHF', symbol: 'CHF', name: 'Swiss Franc', label: 'CHF - Swiss Franc (CHF)' },
+  { code: 'SGD', symbol: 'S$', name: 'Singapore Dollar', label: 'S$ - Singapore Dollar (SGD)' },
+  { code: 'MYR', symbol: 'RM', name: 'Malaysian Ringgit', label: 'RM - Malaysian Ringgit (MYR)' },
+  { code: 'BDT', symbol: '৳', name: 'Bangladeshi Taka', label: '৳ - Bangladeshi Taka (BDT)' },
+  { code: 'LKR', symbol: 'LKR', name: 'Sri Lankan Rupee', label: 'LKR - Sri Lankan Rupee (LKR)' },
+  { code: 'NPR', symbol: 'NPR', name: 'Nepalese Rupee', label: 'NPR - Nepalese Rupee (NPR)' },
+  { code: 'QAR', symbol: 'QAR', name: 'Qatari Riyal', label: 'QAR - Qatari Riyal (QAR)' },
+  { code: 'KWD', symbol: 'KWD', name: 'Kuwaiti Dinar', label: 'KWD - Kuwaiti Dinar (KWD)' },
+  { code: 'OMR', symbol: 'OMR', name: 'Omani Rial', label: 'OMR - Omani Rial (OMR)' },
+  { code: 'TRY', symbol: '₺', name: 'Turkish Lira', label: '₺ - Turkish Lira (TRY)' },
+  { code: 'ZAR', symbol: 'R', name: 'South African Rand', label: 'R - South African Rand (ZAR)' },
+  { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', label: '₦ - Nigerian Naira (NGN)' },
 ];
 
-let activeCurrencySymbol = '$';
+let activeCurrencySymbol = DEFAULT_CURRENCY_SYMBOL;
+
+function formatCurrencyPrefix(rawSymbol?: string): string {
+  const sym = (rawSymbol || activeCurrencySymbol || DEFAULT_CURRENCY_SYMBOL).trim();
+  if (!sym) return `${DEFAULT_CURRENCY_SYMBOL} `;
+  if (/[A-Za-z.]$/.test(sym)) {
+    return `${sym} `;
+  }
+  return sym;
+}
 
 export function getActiveCurrencySymbol(): string {
   return activeCurrencySymbol;
 }
 
 export function setActiveCurrencySymbol(symbol: string): void {
-  activeCurrencySymbol = symbol || '$';
+  activeCurrencySymbol = symbol?.trim() || DEFAULT_CURRENCY_SYMBOL;
 }
 
 export function formatMoney(value: number, symbol?: string): string {
-  const sym = symbol ?? activeCurrencySymbol;
+  const prefix = formatCurrencyPrefix(symbol);
   const rounded = roundMoney(value);
-  const abs = Math.abs(rounded).toFixed(2);
-  return rounded < 0 ? `-${sym}${abs}` : `${sym}${abs}`;
+  const abs = Math.abs(rounded).toLocaleString('en-PK', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return rounded < 0 ? `-${prefix}${abs}` : `${prefix}${abs}`;
+}
+
+export function formatCompactMoney(amount: number, symbol?: string): string {
+  const prefix = formatCurrencyPrefix(symbol);
+  const sign = amount < 0 ? '-' : '';
+  const abs = Math.abs(amount);
+  if (abs >= 10000) return `${sign}${prefix}${(abs / 1000).toFixed(1)}k`;
+  if (abs >= 1000) return `${sign}${prefix}${(abs / 1000).toFixed(2)}k`;
+  return `${sign}${prefix}${Math.round(abs).toLocaleString('en-PK')}`;
 }
 
 export function formatQuantity(quantity: number, isWeighed: boolean, unit: string): string {
@@ -570,8 +594,21 @@ export function classifyExpiringBatches(batches: ProductBatch[], now: Date = new
 export const SUPER_ADMIN_CREDENTIALS = {
   email: 'fkid.hnd11@gmail.com',
   password: '123456',
+  uid: 'vwd7oT32TndttcPEos5qasJP4cY2',
   name: 'Platform Super Admin',
 } as const;
+
+export function isAuthorizedSuperAdminUser(
+  uid?: string | null,
+  email?: string | null
+): boolean {
+  const cleanUid = uid?.trim();
+  const cleanEmail = email?.trim().toLowerCase();
+  return (
+    cleanUid === SUPER_ADMIN_CREDENTIALS.uid ||
+    cleanEmail === SUPER_ADMIN_CREDENTIALS.email
+  );
+}
 
 export function getDefaultPermissionsForRole(role: StaffRole): StaffPermissions {
   if (role === 'super_admin' || role === 'owner' || role === 'admin') {
@@ -648,7 +685,7 @@ export function canManageStoreStaff(staff: StaffMember | null | undefined): bool
 }
 
 export type AccountAuthResult =
-  | { ok: true; kind: 'super_admin'; email: string; name: string }
+  | { ok: true; kind: 'super_admin'; uid: string; email: string; name: string }
   | { ok: true; kind: 'store_user'; user: StaffMember; store: StoreTenant }
   | { ok: false; error: string };
 
@@ -671,6 +708,7 @@ export function authenticateAccountByEmailPassword(
     return {
       ok: true,
       kind: 'super_admin',
+      uid: SUPER_ADMIN_CREDENTIALS.uid,
       email: SUPER_ADMIN_CREDENTIALS.email,
       name: SUPER_ADMIN_CREDENTIALS.name,
     };

@@ -7,10 +7,12 @@ import type {
 } from '../types/pos';
 import { formatMoney, formatQuantity, roundMoney } from './posEngine';
 import {
-  DEFAULT_BRIDGE_URL,
+  escapeHtml,
   extractJsBarcodeVectors,
-  sendPdfJobToPCBridge,
-  sendRawWebUsbBytes,
+  isElectronDesktop,
+  normalizePrinterDeviceName,
+  printStandaloneHtml,
+  serializeSvgMarkup,
 } from './printerBridge';
 
 const METHOD_LABELS: Record<string, string> = {
@@ -166,7 +168,7 @@ function renderThermalContent(
 ): number {
   const { document, branch, settings, barcodeSvgEl } = input;
   const is58 = paperWidthMm <= 60;
-  const sym = settings.currencySymbol || '$';
+  const sym = settings.currencySymbol || 'Rs.';
   const marginX = is58 ? 2.5 : 3.5;
   const usableW = paperWidthMm - marginX * 2;
   const centerX = paperWidthMm / 2;
@@ -491,7 +493,7 @@ function renderThermalContent(
  */
 function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
   const { document, branch, settings, barcodeSvgEl } = input;
-  const sym = settings.currencySymbol || '$';
+  const sym = settings.currencySymbol || 'Rs.';
   const pageW = 210;
   const pageH = 297;
   const margin = 14;
@@ -946,136 +948,497 @@ export function buildReceiptPdf(input: ReceiptPdfInput): BuiltReceiptPdf {
 }
 
 /**
- * Sends raw ESC/POS receipt commands directly to a paired WebUSB thermal printer.
+ * Builds a complete standalone HTML receipt/invoice document with exact millimeter `@page` CSS
+ * and inline styles for zero-popup Electron silent printing or hidden-iframe browser printing.
  */
-export async function sendDirectWebUsbReceiptJob(params: {
-  printerId: string;
-  document: AroniumDocument;
-  branch: Branch;
-  settings: StoreSettings;
-  paperSize: ReceiptPaperSize;
-}): Promise<{ ok: boolean; error?: string }> {
-  const { document, branch, settings, paperSize } = params;
-  const cols = paperSize === '58mm' ? 32 : 42;
-  const sym = settings.currencySymbol || '$';
-  const enc = new TextEncoder();
-  const chunks: number[] = [];
-
-  const pushBytes = (...bytes: number[]) => chunks.push(...bytes);
-  const pushLine = (txt = '') => {
-    const safe = toPdfSafeText(txt).slice(0, cols);
-    const encoded = enc.encode(`${safe}\n`);
-    for (const b of encoded) chunks.push(b);
-  };
-  const pushDivider = () => pushLine('-'.repeat(cols));
-  const pushLeftRight = (left: string, right: string) => {
-    const sRight = toPdfSafeText(right);
-    const maxLeft = Math.max(4, cols - sRight.length - 1);
-    const sLeft = toPdfSafeText(left).slice(0, maxLeft);
-    const spaces = Math.max(1, cols - sLeft.length - sRight.length);
-    pushLine(`${sLeft}${' '.repeat(spaces)}${sRight}`);
-  };
-
-  // ESC @ Initialize
-  pushBytes(0x1b, 0x40);
-  // Center align
-  pushBytes(0x1b, 0x61, 0x01);
-  // Bold on
-  pushBytes(0x1b, 0x45, 0x01);
-  pushLine((settings.companyName || 'GRAFINO POS').toUpperCase());
-  // Bold off
-  pushBytes(0x1b, 0x45, 0x00);
-  pushLine(branch.name);
-  if (settings.address || branch.address) {
-    pushLine(settings.address || branch.address);
-  }
-  pushLine(`Tel: ${settings.phone || branch.phone}`);
-  if (settings.receiptHeader) {
-    pushLine(settings.receiptHeader);
-  }
-
-  // Left align
-  pushBytes(0x1b, 0x61, 0x00);
-  pushDivider();
-  pushLeftRight('Doc:', document.documentNumber);
-  pushLeftRight('Date:', new Date(document.createdAt).toLocaleString());
-  pushLeftRight('Register:', document.registerName);
-  pushLeftRight('Cashier:', document.cashierName);
-  if (document.customerName) {
-    pushLeftRight('Customer:', document.customerName);
-  }
-  pushDivider();
-
-  for (const line of document.items) {
-    pushLeftRight(line.name, pdfMoney(line.lineTotal, sym));
-    const qtyStr = `${formatQuantity(line.quantity, line.isWeighed, line.unit)} x ${pdfMoney(
-      line.unitPrice,
-      sym
-    )}`;
-    pushLine(`  ${qtyStr}`);
-  }
-
-  pushDivider();
+export function buildReceiptStandaloneHtml(input: ReceiptPdfInput): {
+  html: string;
+  paperWidthMm: number;
+  pageHeightMm?: number;
+} {
+  const { document, branch, settings, paperSize, barcodeSvgEl } = input;
+  const sym = settings.currencySymbol || 'Rs.';
   const totalDiscount = roundMoney(
     document.itemDiscountsTotal +
       (document.promoDiscountsTotal || 0) +
       document.cartDiscountAmount
   );
-  pushLeftRight('Subtotal', pdfMoney(document.subtotal, sym));
-  if (totalDiscount > 0) {
-    pushLeftRight('Discount', `-${pdfMoney(totalDiscount, sym)}`);
-  }
-  pushLeftRight('Tax/VAT', pdfMoney(document.taxTotal, sym));
+  const taxBuckets = computeTaxBuckets(document);
+  const barcodeMarkup = settings.showReceiptBarcode ? serializeSvgMarkup(barcodeSvgEl) : '';
+  const logoHtml =
+    settings.showLogoOnReceipt !== false && settings.logoDataUrl
+      ? `<img src="${escapeHtml(settings.logoDataUrl)}" alt="Store Logo" style="max-height:${
+          paperSize === 'a4' ? '14mm' : paperSize === '58mm' ? '10mm' : '13mm'
+        };max-width:${
+          paperSize === 'a4' ? '45mm' : paperSize === '58mm' ? '32mm' : '44mm'
+        };object-fit:contain;display:block;margin:${paperSize === 'a4' ? '0 0 2mm 0' : '0 auto 2mm auto'};" />`
+      : '';
 
-  pushBytes(0x1b, 0x45, 0x01);
-  pushLeftRight(
-    document.type === '220' ? 'REFUND TOTAL' : 'GRAND TOTAL',
-    pdfMoney(document.grandTotal, sym)
-  );
-  pushBytes(0x1b, 0x45, 0x00);
+  if (paperSize === 'a4') {
+    const rowsHtml = document.items
+      .map((line) => {
+        const subNote = [line.packLabel, line.promoLabel].filter(Boolean).join(' | ');
+        return `
+          <tr style="border-bottom:0.2mm solid #e2e8f0;">
+            <td style="padding:2mm 1.5mm;font-family:'Courier New',Courier,monospace;color:#64748b;font-size:8pt;vertical-align:top;">${escapeHtml(
+              line.sku
+            )}</td>
+            <td style="padding:2mm 1.5mm;vertical-align:top;">
+              <div style="font-weight:700;color:#0f172a;font-size:8.5pt;">${escapeHtml(line.name)}</div>
+              ${
+                subNote
+                  ? `<div style="font-size:7.2pt;color:#64748b;margin-top:0.5mm;">${escapeHtml(subNote)}</div>`
+                  : ''
+              }
+            </td>
+            <td style="padding:2mm 1.5mm;text-align:right;font-family:'Courier New',Courier,monospace;font-size:8.2pt;vertical-align:top;">${escapeHtml(
+              formatQuantity(line.quantity, line.isWeighed, line.unit)
+            )}</td>
+            <td style="padding:2mm 1.5mm;text-align:right;font-family:'Courier New',Courier,monospace;color:#64748b;font-size:8.2pt;vertical-align:top;">${escapeHtml(
+              formatMoney(line.mrp || line.retailPrice, sym)
+            )}</td>
+            <td style="padding:2mm 1.5mm;text-align:right;font-family:'Courier New',Courier,monospace;font-size:8.2pt;vertical-align:top;">${escapeHtml(
+              formatMoney(line.unitPrice, sym)
+            )}</td>
+            <td style="padding:2mm 1.5mm;text-align:right;font-family:'Courier New',Courier,monospace;color:#475569;font-size:8.2pt;vertical-align:top;">${escapeHtml(
+              formatMoney(line.taxAmount, sym)
+            )}</td>
+            <td style="padding:2mm 1.5mm;text-align:right;font-family:'Courier New',Courier,monospace;font-weight:700;color:#0f172a;font-size:8.4pt;vertical-align:top;">${escapeHtml(
+              formatMoney(line.lineTotal, sym)
+            )}</td>
+          </tr>`;
+      })
+      .join('');
 
-  if (settings.showMrpSavings && document.totalSavings > 0) {
-    pushBytes(0x1b, 0x61, 0x01);
-    pushLine(`SAVED ${pdfMoney(document.totalSavings, sym)} ON MRP!`);
-    pushBytes(0x1b, 0x61, 0x00);
-  }
+    const paymentsHtml =
+      document.payments.length === 0
+        ? `<div style="color:#64748b;font-size:8.2pt;">No direct tenders recorded.</div>`
+        : document.payments
+            .map(
+              (p) => `
+              <div style="display:flex;justify-content:space-between;gap:2mm;margin-bottom:1.2mm;font-size:8.3pt;">
+                <span style="color:#334155;">${escapeHtml(
+                  `${p.label || METHOD_LABELS[p.method] || p.method}${
+                    p.reference ? ` (${p.reference})` : ''
+                  }`
+                )}</span>
+                <span style="font-family:'Courier New',Courier,monospace;font-weight:700;color:#0f172a;">${escapeHtml(
+                  formatMoney(p.amount, sym)
+                )}</span>
+              </div>`
+            )
+            .join('');
 
-  pushDivider();
-  for (const p of document.payments) {
-    pushLeftRight(
-      p.label || METHOD_LABELS[p.method] || p.method,
-      pdfMoney(p.amount, sym)
-    );
-  }
-  pushLeftRight('Paid', pdfMoney(document.totalPaid, sym));
-  pushLeftRight('Change Due', pdfMoney(document.changeDue, sym));
-  pushDivider();
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Invoice #${escapeHtml(document.documentNumber)}</title>
+  <style>
+    @page { size: 210mm 297mm; margin: 12mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    html, body { margin: 0; padding: 0; background: #ffffff; color: #0f172a; font-family: Arial, Helvetica, sans-serif; }
+  </style>
+</head>
+<body>
+  <div style="width:100%;max-width:186mm;margin:0 auto;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8mm;padding-bottom:4mm;border-bottom:0.6mm solid #0f172a;">
+      <div>
+        ${logoHtml}
+        <div style="font-size:15pt;font-weight:700;color:#0f172a;">${escapeHtml(
+          settings.companyName || 'Grafino POS'
+        )}</div>
+        ${
+          settings.tagline
+            ? `<div style="font-size:8.5pt;color:#64748b;margin-top:0.6mm;">${escapeHtml(
+                settings.tagline
+              )}</div>`
+            : ''
+        }
+        <div style="font-size:8.5pt;color:#475569;margin-top:1.5mm;line-height:1.45;">
+          <div>${escapeHtml(branch.name)}</div>
+          <div>${escapeHtml(settings.address || branch.address)}</div>
+          <div>Phone: ${escapeHtml(settings.phone || branch.phone)}${
+            settings.email ? ` | Email: ${escapeHtml(settings.email)}` : ''
+          }</div>
+          ${
+            settings.taxNumber || branch.taxNumber
+              ? `<div>Tax / VAT ID: ${escapeHtml(settings.taxNumber || branch.taxNumber)}</div>`
+              : ''
+          }
+        </div>
+      </div>
+      <div style="text-align:right;min-width:60mm;">
+        <div style="font-size:13pt;font-weight:700;color:#0f172a;">${escapeHtml(
+          DOC_TYPE_LABELS[document.type] || 'TAX INVOICE'
+        )}</div>
+        <div style="font-family:'Courier New',Courier,monospace;font-size:11pt;font-weight:700;color:#047857;margin-top:1mm;">#${escapeHtml(
+          document.documentNumber
+        )}</div>
+        <div style="font-size:8.2pt;color:#475569;margin-top:1.5mm;line-height:1.45;">
+          <div>Issued: ${escapeHtml(new Date(document.createdAt).toLocaleString())}</div>
+          <div>Register: ${escapeHtml(document.registerName)} | Cashier: ${escapeHtml(
+            document.cashierName
+          )}</div>
+        </div>
+        ${
+          barcodeMarkup
+            ? `<div style="width:48mm;height:11mm;margin:2mm 0 0 auto;">${barcodeMarkup}</div>`
+            : ''
+        }
+      </div>
+    </div>
 
-  // Center align barcode & footer
-  pushBytes(0x1b, 0x61, 0x01);
-  if (settings.showReceiptBarcode) {
-    pushBytes(0x1d, 0x48, 0x02, 0x1d, 0x68, 48, 0x1d, 0x77, 0x02);
-    const payload = enc.encode(`{B${document.documentNumber.slice(0, 24)}`);
-    pushBytes(0x1d, 0x6b, 73, payload.length);
-    for (const b of payload) chunks.push(b);
-    pushBytes(0x0a);
-  }
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:4mm 0 5mm 0;padding:3mm 4mm;background:#f8fafc;border:0.25mm solid #e2e8f0;border-radius:1.5mm;">
+      <div>
+        <div style="font-size:7.2pt;font-weight:700;color:#64748b;text-transform:uppercase;">${
+          document.type === '100' ? 'SUPPLIER' : 'BILL TO'
+        }</div>
+        <div style="font-size:10.5pt;font-weight:700;color:#0f172a;margin-top:0.8mm;">${escapeHtml(
+          document.entityName || document.customerName || 'Walk-In Retail Customer'
+        )}</div>
+        <div style="font-size:8pt;color:#475569;margin-top:0.6mm;">Price Tier: ${escapeHtml(
+          document.priceTier
+        )}${document.taxExempt ? ' | Tax Exempt Applied' : ''}</div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-size:7.2pt;font-weight:700;color:#64748b;text-transform:uppercase;">SETTLEMENT SUMMARY</div>
+        <div style="font-family:'Courier New',Courier,monospace;font-size:12.5pt;font-weight:700;color:#0f172a;margin-top:0.8mm;">${escapeHtml(
+          formatMoney(document.grandTotal, sym)
+        )}</div>
+        <div style="font-size:8pt;color:#475569;margin-top:0.6mm;">Status: ${escapeHtml(
+          document.status
+        )}</div>
+      </div>
+    </div>
 
-  if (settings.receiptFooter) {
-    for (const ln of settings.receiptFooter.split(/\r?\n/)) {
-      pushLine(ln);
+    <table style="width:100%;border-collapse:collapse;">
+      <thead>
+        <tr style="background:#0f172a;color:#ffffff;font-size:8pt;">
+          <th style="padding:2mm 1.5mm;text-align:left;">SKU</th>
+          <th style="padding:2mm 1.5mm;text-align:left;">Description</th>
+          <th style="padding:2mm 1.5mm;text-align:right;">Qty</th>
+          <th style="padding:2mm 1.5mm;text-align:right;">MRP</th>
+          <th style="padding:2mm 1.5mm;text-align:right;">Unit Price</th>
+          <th style="padding:2mm 1.5mm;text-align:right;">Tax</th>
+          <th style="padding:2mm 1.5mm;text-align:right;">Line Total</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+
+    <div style="display:flex;justify-content:space-between;gap:8mm;margin-top:6mm;align-items:flex-start;">
+      <div style="flex:1;padding:3mm;border:0.25mm solid #e2e8f0;border-radius:1.5mm;">
+        <div style="font-size:8.8pt;font-weight:700;color:#0f172a;margin-bottom:2mm;">Payment Breakdown</div>
+        ${paymentsHtml}
+        <div style="display:flex;justify-content:space-between;border-top:0.2mm solid #e2e8f0;padding-top:1.8mm;margin-top:1.8mm;font-size:8.3pt;font-weight:700;">
+          <span>Total Paid / Change Due</span>
+          <span style="font-family:'Courier New',Courier,monospace;">${escapeHtml(
+            `${formatMoney(document.totalPaid, sym)} / ${formatMoney(document.changeDue, sym)}`
+          )}</span>
+        </div>
+      </div>
+
+      <div style="flex:1;">
+        <div style="display:flex;justify-content:space-between;font-size:8.5pt;color:#475569;margin-bottom:1.5mm;">
+          <span>Gross Subtotal</span>
+          <span style="font-family:'Courier New',Courier,monospace;">${escapeHtml(
+            formatMoney(document.subtotal, sym)
+          )}</span>
+        </div>
+        ${
+          totalDiscount > 0
+            ? `<div style="display:flex;justify-content:space-between;font-size:8.5pt;color:#b45309;margin-bottom:1.5mm;">
+                <span>Total Discounts &amp; Promotions</span>
+                <span style="font-family:'Courier New',Courier,monospace;">-${escapeHtml(
+                  formatMoney(totalDiscount, sym)
+                )}</span>
+              </div>`
+            : ''
+        }
+        <div style="display:flex;justify-content:space-between;font-size:8.5pt;color:#475569;margin-bottom:1.5mm;">
+          <span>${document.taxExempt ? 'Tax / VAT (EXEMPT)' : 'Tax / VAT'}</span>
+          <span style="font-family:'Courier New',Courier,monospace;">${escapeHtml(
+            formatMoney(document.taxTotal, sym)
+          )}</span>
+        </div>
+        ${
+          settings.showMrpSavings && document.totalSavings > 0
+            ? `<div style="display:flex;justify-content:space-between;font-size:8.5pt;font-weight:700;color:#047857;margin-bottom:1.5mm;">
+                <span>Total Savings vs. MRP</span>
+                <span style="font-family:'Courier New',Courier,monospace;">${escapeHtml(
+                  formatMoney(document.totalSavings, sym)
+                )}</span>
+              </div>`
+            : ''
+        }
+        <div style="display:flex;justify-content:space-between;border-top:0.5mm solid #0f172a;padding-top:2mm;margin-top:2mm;font-size:12pt;font-weight:700;color:#0f172a;">
+          <span>${document.type === '220' ? 'Refund Total' : 'Grand Total'}</span>
+          <span style="font-family:'Courier New',Courier,monospace;">${escapeHtml(
+            formatMoney(document.grandTotal, sym)
+          )}</span>
+        </div>
+      </div>
+    </div>
+
+    ${
+      settings.receiptFooter
+        ? `<div style="margin-top:8mm;padding-top:3mm;border-top:0.2mm solid #e2e8f0;text-align:center;font-size:8.2pt;color:#64748b;white-space:pre-line;">${escapeHtml(
+            settings.receiptFooter
+          )}</div>`
+        : ''
     }
+  </div>
+</body>
+</html>`;
+
+    return { html, paperWidthMm: 210, pageHeightMm: 297 };
   }
 
-  // Feed 3 lines & partial paper cut (GS V 66 3)
-  pushBytes(0x0a, 0x0a, 0x0a, 0x1d, 0x56, 0x42, 0x03);
+  // Thermal Receipt (58mm or 80mm)
+  const paperWidthMm = paperSize === '58mm' ? 58 : 80;
+  const is58 = paperWidthMm <= 60;
+  const padMm = is58 ? 2.5 : 3.5;
+  const baseFontPt = is58 ? 7.5 : 8.5;
+  const smallFontPt = is58 ? 6.8 : 7.6;
 
-  return sendRawWebUsbBytes(params.printerId, new Uint8Array(chunks));
+  const itemsHtml = document.items
+    .map((line) => {
+      const qtyDetail = `${formatQuantity(line.quantity, line.isWeighed, line.unit)} x ${formatMoney(
+        line.unitPrice,
+        sym
+      )}${line.packLabel ? ` [${line.packLabel}]` : ''}`;
+      return `
+        <div style="margin-bottom:1.6mm;">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:1.5mm;">
+            <span style="font-weight:700;color:#000000;word-break:break-word;flex:1;">${escapeHtml(
+              line.name
+            )}</span>
+            ${
+              !is58
+                ? `<span style="font-size:${smallFontPt}pt;color:#64748b;white-space:nowrap;">${escapeHtml(
+                    formatMoney(line.mrp || line.retailPrice, sym)
+                  )}</span>`
+                : ''
+            }
+            <span style="font-weight:700;color:#000000;white-space:nowrap;">${escapeHtml(
+              formatMoney(line.lineTotal, sym)
+            )}</span>
+          </div>
+          <div style="font-size:${smallFontPt}pt;color:#334155;">${escapeHtml(qtyDetail)}</div>
+          ${
+            line.promoLabel
+              ? `<div style="font-size:${smallFontPt}pt;color:#047857;font-weight:700;">${escapeHtml(
+                  line.promoLabel
+                )}</div>`
+              : ''
+          }
+        </div>`;
+    })
+    .join('');
+
+  const taxRowsHtml = taxBuckets
+    .map(
+      (b) => `
+      <div style="display:flex;justify-content:space-between;gap:1mm;font-size:${smallFontPt}pt;">
+        <span>VAT ${b.rate}% (Base ${escapeHtml(formatMoney(b.taxable, sym))})</span>
+        <span>${escapeHtml(formatMoney(b.tax, sym))}</span>
+      </div>`
+    )
+    .join('');
+
+  const payRowsHtml = document.payments
+    .map(
+      (p) => `
+      <div style="display:flex;justify-content:space-between;gap:1mm;font-size:${smallFontPt}pt;">
+        <span>${escapeHtml(p.label || METHOD_LABELS[p.method] || p.method)}</span>
+        <span>${escapeHtml(formatMoney(p.amount, sym))}</span>
+      </div>`
+    )
+    .join('');
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Receipt #${escapeHtml(document.documentNumber)}</title>
+  <style>
+    @page {
+      size: ${paperWidthMm}mm auto;
+      margin: 0;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: ${paperWidthMm}mm;
+      background: #ffffff;
+      color: #000000;
+      font-family: 'Courier New', Courier, monospace;
+      font-size: ${baseFontPt}pt;
+      line-height: 1.3;
+    }
+  </style>
+</head>
+<body>
+  <div style="width:${paperWidthMm}mm;padding:${padMm}mm;">
+    <div style="text-align:center;">
+      ${logoHtml}
+      <div style="font-family:Arial,Helvetica,sans-serif;font-weight:700;font-size:${
+        is58 ? 10 : 12
+      }pt;color:#000000;">${escapeHtml(settings.companyName || 'GRAFINO POS')}</div>
+      <div style="font-size:${smallFontPt}pt;color:#334155;margin-top:0.8mm;">
+        <div>${escapeHtml(branch.name)}</div>
+        ${settings.address || branch.address ? `<div>${escapeHtml(settings.address || branch.address)}</div>` : ''}
+        <div>Tel: ${escapeHtml(settings.phone || branch.phone)}</div>
+        ${
+          settings.taxNumber || branch.taxNumber
+            ? `<div>Tax ID: ${escapeHtml(settings.taxNumber || branch.taxNumber)}</div>`
+            : ''
+        }
+      </div>
+      ${
+        settings.receiptHeader
+          ? `<div style="font-style:italic;font-size:${smallFontPt}pt;margin-top:1mm;">${escapeHtml(
+              settings.receiptHeader
+            )}</div>`
+          : ''
+      }
+    </div>
+
+    <div style="border-top:0.25mm dashed #64748b;margin:2mm 0;"></div>
+
+    <div style="font-size:${smallFontPt}pt;">
+      <div style="display:flex;justify-content:space-between;font-weight:700;">
+        <span>Document:</span>
+        <span>${escapeHtml(document.documentNumber)}${
+          document.type === '220' ? ' (REFUND)' : ''
+        }</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;">
+        <span>Date:</span>
+        <span>${escapeHtml(new Date(document.createdAt).toLocaleString())}</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;">
+        <span>Register:</span>
+        <span>${escapeHtml(document.registerName)}</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;">
+        <span>Cashier:</span>
+        <span>${escapeHtml(document.cashierName)}</span>
+      </div>
+      ${
+        document.customerName
+          ? `<div style="display:flex;justify-content:space-between;font-weight:700;">
+              <span>Customer:</span>
+              <span>${escapeHtml(document.customerName)}</span>
+            </div>`
+          : ''
+      }
+      ${
+        document.relatedDocumentNumber
+          ? `<div style="display:flex;justify-content:space-between;">
+              <span>Orig Ref:</span>
+              <span>${escapeHtml(document.relatedDocumentNumber)}</span>
+            </div>`
+          : ''
+      }
+    </div>
+
+    <div style="border-top:0.25mm dashed #64748b;margin:2mm 0;"></div>
+
+    <div style="display:flex;justify-content:space-between;font-weight:700;font-size:${smallFontPt}pt;border-bottom:0.2mm solid #94a3b8;padding-bottom:0.8mm;margin-bottom:1.4mm;">
+      <span style="flex:1;">ITEM</span>
+      ${!is58 ? '<span style="margin-right:3mm;">MRP</span>' : ''}
+      <span>NET</span>
+    </div>
+
+    ${itemsHtml}
+
+    <div style="border-top:0.25mm dashed #64748b;margin:2mm 0;"></div>
+
+    <div>
+      <div style="display:flex;justify-content:space-between;">
+        <span>Gross Subtotal</span>
+        <span>${escapeHtml(formatMoney(document.subtotal, sym))}</span>
+      </div>
+      ${
+        totalDiscount > 0
+          ? `<div style="display:flex;justify-content:space-between;">
+              <span>Discounts &amp; Promos</span>
+              <span>-${escapeHtml(formatMoney(totalDiscount, sym))}</span>
+            </div>`
+          : ''
+      }
+      <div style="display:flex;justify-content:space-between;">
+        <span>${document.taxExempt ? 'Tax (EXEMPT)' : 'Tax / VAT'}</span>
+        <span>${escapeHtml(formatMoney(document.taxTotal, sym))}</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-weight:700;font-size:${
+        is58 ? 9 : 10.5
+      }pt;border-top:0.3mm solid #0f172a;margin-top:1.2mm;padding-top:1.2mm;">
+        <span>${document.type === '220' ? 'REFUND TOTAL' : 'GRAND TOTAL'}</span>
+        <span>${escapeHtml(formatMoney(document.grandTotal, sym))}</span>
+      </div>
+    </div>
+
+    ${
+      settings.showMrpSavings && document.totalSavings > 0
+        ? `<div style="margin-top:1.8mm;padding:1mm;border:0.25mm dashed #475569;text-align:center;font-family:Arial,Helvetica,sans-serif;font-weight:700;font-size:${smallFontPt}pt;">
+            YOU SAVED ${escapeHtml(formatMoney(document.totalSavings, sym))} ON MRP!
+          </div>`
+        : ''
+    }
+
+    <div style="border-top:0.25mm dashed #64748b;margin:2mm 0;"></div>
+
+    <div style="font-weight:700;font-size:${smallFontPt}pt;margin-bottom:0.6mm;">Tax Breakdown</div>
+    ${taxRowsHtml}
+
+    <div style="border-top:0.25mm dashed #64748b;margin:2mm 0;"></div>
+
+    <div style="font-weight:700;font-size:${smallFontPt}pt;margin-bottom:0.6mm;">Payment Split</div>
+    ${payRowsHtml}
+    <div style="display:flex;justify-content:space-between;font-weight:700;font-size:${smallFontPt}pt;margin-top:0.8mm;">
+      <span>Total Tendered</span>
+      <span>${escapeHtml(formatMoney(document.totalPaid, sym))}</span>
+    </div>
+    <div style="display:flex;justify-content:space-between;font-weight:700;">
+      <span>CHANGE DUE</span>
+      <span>${escapeHtml(formatMoney(document.changeDue, sym))}</span>
+    </div>
+
+    <div style="border-top:0.25mm dashed #64748b;margin:2mm 0;"></div>
+
+    ${
+      barcodeMarkup
+        ? `<div style="width:${Math.round(
+            (paperWidthMm - padMm * 2) * 0.9
+          )}mm;height:${is58 ? 11 : 13}mm;margin:1.5mm auto;">${barcodeMarkup}</div>`
+        : ''
+    }
+
+    ${
+      settings.receiptFooter
+        ? `<div style="text-align:center;font-size:${smallFontPt}pt;color:#334155;margin-top:1.5mm;white-space:pre-line;">${escapeHtml(
+            settings.receiptFooter
+          )}</div>`
+        : ''
+    }
+  </div>
+</body>
+</html>`;
+
+  return { html, paperWidthMm };
 }
 
 export interface DirectReceiptPrintResult {
   ok: boolean;
-  mode: 'pc-bridge' | 'webusb' | 'pdf' | 'pdf-fallback';
+  mode: 'electron' | 'browser-print' | 'pdf';
   printerName: string;
   paperSize: ReceiptPaperSize;
   filename: string;
@@ -1083,9 +1446,8 @@ export interface DirectReceiptPrintResult {
 }
 
 /**
- * Directly prints a sale receipt using the configured Receipt Printer & Paper Size
- * from StoreSettings (ZERO browser print popup). If no printer is connected or the
- * selected printer is offline, automatically saves the exact-size PDF directly.
+ * Prints a sale receipt silently via Electron IPC on Windows desktop (zero popups),
+ * or falls back cleanly to `window.print()` via a hidden iframe in normal web browsers.
  */
 export async function executeReceiptDirectPrint(params: {
   document: AroniumDocument;
@@ -1096,12 +1458,41 @@ export async function executeReceiptDirectPrint(params: {
 }): Promise<DirectReceiptPrintResult> {
   const paperSize: ReceiptPaperSize =
     params.paperSize || params.settings.receiptPaperSize || '80mm';
-  const printerId = params.settings.receiptPrinterId || 'pdf';
-  const printerName =
-    params.settings.receiptPrinterName ||
-    (printerId === 'pdf' ? 'Save as PDF' : printerId.replace(/^(pc:|usb:)/, ''));
+  const safeDoc = sanitizeFilenameSegment(params.document.documentNumber);
+  const filename =
+    paperSize === 'a4'
+      ? `Invoice_${safeDoc}_A4.pdf`
+      : `Receipt_${safeDoc}_${paperSize}.pdf`;
 
-  const built = buildReceiptPdf({
+  const configuredPrinterId =
+    paperSize === 'a4'
+      ? params.settings.invoicePrinterId || params.settings.receiptPrinterId || 'default'
+      : params.settings.receiptPrinterId || 'default';
+  const configuredPrinterName =
+    paperSize === 'a4'
+      ? params.settings.invoicePrinterName || params.settings.receiptPrinterName
+      : params.settings.receiptPrinterName;
+
+  // Explicit Save as PDF selection in desktop mode
+  if (isElectronDesktop() && configuredPrinterId === 'pdf') {
+    const built = buildReceiptPdf({
+      document: params.document,
+      branch: params.branch,
+      settings: params.settings,
+      paperSize,
+      barcodeSvgEl: params.barcodeSvgEl,
+    });
+    built.doc.save(built.filename);
+    return {
+      ok: true,
+      mode: 'pdf',
+      printerName: 'Save as PDF',
+      paperSize,
+      filename: built.filename,
+    };
+  }
+
+  const standalone = buildReceiptStandaloneHtml({
     document: params.document,
     branch: params.branch,
     settings: params.settings,
@@ -1109,75 +1500,25 @@ export async function executeReceiptDirectPrint(params: {
     barcodeSvgEl: params.barcodeSvgEl,
   });
 
-  // 1. Real PC Driver Printer via Local PC Printer Bridge
-  if (printerId.startsWith('pc:')) {
-    const osPrinterName = printerId.slice(3);
-    const res = await sendPdfJobToPCBridge({
-      bridgeUrl: params.settings.printerBridgeUrl || DEFAULT_BRIDGE_URL,
-      printerName: osPrinterName,
-      pdfBase64: built.base64Pdf,
-      paperWidthMm: built.paperWidthMm,
-      isA4: built.isA4,
-      jobName: `Receipt_${params.document.documentNumber}`,
-    });
-    if (res.ok) {
-      return {
-        ok: true,
-        mode: 'pc-bridge',
-        printerName: osPrinterName,
-        paperSize,
-        filename: built.filename,
-      };
-    }
-    // Printer offline or bridge not running -> automatic PDF fallback so print never fails
-    built.doc.save(built.filename);
-    return {
-      ok: true,
-      mode: 'pdf-fallback',
-      printerName: osPrinterName,
-      paperSize,
-      filename: built.filename,
-      error: res.error,
-    };
-  }
+  const targetDevice =
+    configuredPrinterId.startsWith('win:')
+      ? configuredPrinterId.slice(4)
+      : normalizePrinterDeviceName(configuredPrinterName || configuredPrinterId);
 
-  // 2. Direct WebUSB Thermal Printer
-  if (printerId.startsWith('usb:')) {
-    const res = await sendDirectWebUsbReceiptJob({
-      printerId,
-      document: params.document,
-      branch: params.branch,
-      settings: params.settings,
-      paperSize,
-    });
-    if (res.ok) {
-      return {
-        ok: true,
-        mode: 'webusb',
-        printerName,
-        paperSize,
-        filename: built.filename,
-      };
-    }
-    built.doc.save(built.filename);
-    return {
-      ok: true,
-      mode: 'pdf-fallback',
-      printerName,
-      paperSize,
-      filename: built.filename,
-      error: res.error,
-    };
-  }
+  const printRes = await printStandaloneHtml({
+    html: standalone.html,
+    printerName: targetDevice,
+    pageWidthMm: standalone.paperWidthMm,
+    pageHeightMm: standalone.pageHeightMm,
+  });
 
-  // 3. Default Save as PDF (no physical printer connected)
-  built.doc.save(built.filename);
   return {
-    ok: true,
-    mode: 'pdf',
-    printerName: 'Save as PDF',
+    ok: printRes.ok,
+    mode: printRes.mode,
+    printerName: printRes.printerName,
     paperSize,
-    filename: built.filename,
+    filename,
+    error: printRes.error,
   };
 }
 
@@ -1211,7 +1552,7 @@ export function buildReceiptWhatsAppMessage(params: {
   settings: StoreSettings;
 }): string {
   const { document, branch, settings } = params;
-  const sym = settings.currencySymbol || '$';
+  const sym = settings.currencySymbol || 'Rs.';
   const storeName = settings.companyName || 'Grafino POS';
   const totalDiscount = roundMoney(
     document.itemDiscountsTotal +

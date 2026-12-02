@@ -86,7 +86,7 @@ export const CompanyUsersModule: React.FC = () => {
   const resolvedInitialCurrency =
     MAJOR_CURRENCIES.find((c) => c.code === settings.currencyCode) ??
     MAJOR_CURRENCIES.find((c) => c.symbol === settings.currencySymbol) ??
-    MAJOR_CURRENCIES.find((c) => c.code === 'USD')!;
+    MAJOR_CURRENCIES.find((c) => c.code === 'PKR')!;
 
   const [companyForm, setCompanyForm] = useState({
     companyName: settings.companyName || activeStore.name,
@@ -105,7 +105,7 @@ export const CompanyUsersModule: React.FC = () => {
     const matched =
       MAJOR_CURRENCIES.find((c) => c.code === settings.currencyCode) ??
       MAJOR_CURRENCIES.find((c) => c.symbol === settings.currencySymbol) ??
-      MAJOR_CURRENCIES.find((c) => c.code === 'USD')!;
+      MAJOR_CURRENCIES.find((c) => c.code === 'PKR')!;
     setCompanyForm({
       companyName: settings.companyName || activeStore.name,
       tagline: settings.tagline,

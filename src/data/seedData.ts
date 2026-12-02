@@ -2411,7 +2411,7 @@ export const SEED_CASH_MOVEMENTS: CashMovement[] = [
     type: 'cash_in',
     amount: 50,
     reason: 'Small Bills Replenishment',
-    note: 'Added $1 and $5 rolls from main safe',
+    note: 'Added Rs. 100 and Rs. 500 bundles from main safe',
     createdAt: earlierIso,
     branchId: 'branch-downtown',
     registerId: 'reg-c1',
@@ -2476,12 +2476,12 @@ export const SEED_SETTINGS: StoreSettings = {
   phone: '(555) 234-8910',
   email: 'support@grafinomarket.example.com',
   taxNumber: 'TAX-US-8849201',
-  currencyCode: 'USD',
-  currencySymbol: '$',
+  currencyCode: 'PKR',
+  currencySymbol: 'Rs.',
   logoDataUrl: '',
   showLogoOnReceipt: true,
-  loyaltyEarnRate: 1, // 1 point per $1
-  loyaltyPointValue: 0.05, // 20 pts = $1.00
+  loyaltyEarnRate: 1, // 1 point per Rs. 100
+  loyaltyPointValue: 1, // 1 pt = Rs. 1.00
   receiptHeader: 'Thank you for shopping at Grafino Supermarket!',
   receiptFooter: 'Exchange or return within 7 days with original receipt barcode.\nPowered by Grafino POS',
   showMrpSavings: true,

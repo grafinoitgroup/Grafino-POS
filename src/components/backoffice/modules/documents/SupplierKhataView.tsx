@@ -13,7 +13,7 @@ import {
 import { usePOS } from '../../../../context/POSContext';
 import type { AroniumDocument, Entity } from '../../../../types/pos';
 import { buildSupplierKhataLedger, type SupplierKhataSummary } from '../../../../utils/documentsEngine';
-import { getActiveCurrencySymbol } from '../../../../utils/posEngine';
+import { formatMoney } from '../../../../utils/posEngine';
 
 interface SupplierKhataViewProps {
   onOpenDocumentPayments: (doc: AroniumDocument) => void;
@@ -22,9 +22,7 @@ interface SupplierKhataViewProps {
 }
 
 function fmtMoney(n: number): string {
-  const sym = getActiveCurrencySymbol();
-  const sign = n < 0 ? '-' : '';
-  return `${sign}${sym}${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return formatMoney(n);
 }
 
 export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({

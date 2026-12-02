@@ -30,7 +30,7 @@ const SAMPLE_BARCODES = [
   },
   {
     code: '2100102008985',
-    label: 'Honeycrisp Apples · $8.98',
+    label: 'Honeycrisp Apples · Rs. 8.98',
     tag: 'EAN-13 Price (21)',
   },
   {

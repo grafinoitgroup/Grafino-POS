@@ -26,7 +26,7 @@ export const ThermalReceipt80mm: React.FC<PrintViewProps> = ({
   paperSize = '80mm',
 }) => {
   const is58 = paperSize === '58mm';
-  const sym = settings.currencySymbol || '$';
+  const sym = settings.currencySymbol || 'Rs.';
   const totalDiscount = roundMoney(
     document.itemDiscountsTotal + (document.promoDiscountsTotal || 0) + document.cartDiscountAmount
   );
@@ -240,7 +240,7 @@ export const ThermalReceipt80mm: React.FC<PrintViewProps> = ({
 };
 
 export const A4InvoiceView: React.FC<PrintViewProps> = ({ document, branch, settings }) => {
-  const sym = settings.currencySymbol || '$';
+  const sym = settings.currencySymbol || 'Rs.';
   const totalDiscount = roundMoney(
     document.itemDiscountsTotal + (document.promoDiscountsTotal || 0) + document.cartDiscountAmount
   );

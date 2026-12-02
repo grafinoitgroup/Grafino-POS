@@ -5,14 +5,13 @@ import {
   Coins,
   CreditCard,
   Database,
-  Download,
+  Monitor,
   Plus,
   Printer,
   Receipt,
   RefreshCw,
   Save,
   Trash2,
-  Usb,
 } from 'lucide-react';
 import { usePOS } from '../../../context/POSContext';
 import type {
@@ -22,12 +21,9 @@ import type {
 } from '../../../types/pos';
 import { MAJOR_CURRENCIES, formatMoney } from '../../../utils/posEngine';
 import {
-  DEFAULT_BRIDGE_URL,
-  downloadPCPrinterBridgeScript,
-  fetchReadyPCPrinters,
-  getPairedWebUsbPrinters,
-  isWebUsbSupported,
-  requestWebUsbPrinter,
+  getDesktopPrinters,
+  isElectronDesktop,
+  normalizePrinterDeviceName,
   type DetectedPCPrinter,
 } from '../../../utils/printerBridge';
 import { BarcodeSvg } from '../../print/BarcodeSvg';
@@ -52,12 +48,10 @@ export const SettingsModule: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
-  // Real detected PC/laptop printers (zero dummy printers)
+  // Native Electron Windows printers (when running inside Grafino POS Desktop .exe)
+  const desktopMode = isElectronDesktop();
   const [detectedPrinters, setDetectedPrinters] = useState<DetectedPCPrinter[]>([]);
-  const [bridgeConnected, setBridgeConnected] = useState(false);
-  const [bridgePlatform, setBridgePlatform] = useState<string | undefined>(undefined);
   const [scanningPrinters, setScanningPrinters] = useState(false);
-  const [showBridgeSetup, setShowBridgeSetup] = useState(false);
 
   useEffect(() => {
     setForm(structuredClone(settings));
@@ -65,61 +59,50 @@ export const SettingsModule: React.FC = () => {
 
   const scanRealPrinters = useCallback(
     async (silent = false) => {
+      if (!desktopMode) {
+        setDetectedPrinters([]);
+        if (!silent) {
+          showToast(
+            'info',
+            'Running in web browser mode. Printing uses your browser print dialog automatically.'
+          );
+        }
+        return;
+      }
+
       setScanningPrinters(true);
       try {
-        const bridgeUrl = form.printerBridgeUrl?.trim() || DEFAULT_BRIDGE_URL;
-        const [bridgeRes, usbPrinters] = await Promise.all([
-          fetchReadyPCPrinters(bridgeUrl),
-          getPairedWebUsbPrinters(),
-        ]);
-
-        setBridgeConnected(bridgeRes.connected);
-        setBridgePlatform(bridgeRes.platform);
-        const combined = [...bridgeRes.printers, ...usbPrinters];
-        setDetectedPrinters(combined);
+        const printers = await getDesktopPrinters();
+        setDetectedPrinters(printers);
 
         if (!silent) {
-          if (combined.length > 0) {
+          if (printers.length > 0) {
             showToast(
               'success',
-              `Found ${combined.length} Ready printer${combined.length === 1 ? '' : 's'} on this PC`
-            );
-          } else if (bridgeRes.connected) {
-            showToast(
-              'warning',
-              'PC Printer Bridge connected, but no Ready/Online printers were found in your OS'
+              `Loaded ${printers.length} installed Windows printer${printers.length === 1 ? '' : 's'}`
             );
           } else {
-            showToast(
-              'info',
-              'PC Printer Bridge not running. Printers default to Save as PDF until connected.'
-            );
+            showToast('info', 'No Windows printers were returned by the system.');
           }
         }
       } finally {
         setScanningPrinters(false);
       }
     },
-    [form.printerBridgeUrl, showToast]
+    [desktopMode, showToast]
   );
 
   useEffect(() => {
     void scanRealPrinters(true);
   }, [scanRealPrinters]);
 
-  const handleConnectUsbPrinter = async () => {
-    const dev = await requestWebUsbPrinter();
-    if (!dev) return;
-    setDetectedPrinters((prev) =>
-      prev.some((p) => p.id === dev.id) ? prev : [...prev, dev]
-    );
-    showToast('success', `Connected USB printer: ${dev.name}`);
-  };
-
   const resolvePrinterName = (printerId: string): string => {
-    if (!printerId || printerId === 'pdf') return 'Save as PDF (Default)';
+    if (!printerId || printerId === 'default') {
+      return desktopMode ? 'Default Windows Printer' : 'Browser Print';
+    }
+    if (printerId === 'pdf') return 'Save as PDF';
     const found = detectedPrinters.find((p) => p.id === printerId);
-    return found ? found.name : printerId.replace(/^(pc:|usb:)/, '');
+    return found ? found.name : normalizePrinterDeviceName(printerId);
   };
 
   const activeReceiptPaperSize: ReceiptPaperSize = form.receiptPaperSize || '80mm';
@@ -135,7 +118,7 @@ export const SettingsModule: React.FC = () => {
     setSaving(true);
     try {
       await saveSettings(form);
-      // Keep Barcode Label Printing screen synced with selected barcode printer & bridge URL
+      // Keep Barcode Label Printing screen synced with selected barcode printer
       try {
         const existingRaw = window.localStorage.getItem(BARCODE_PRINT_STORAGE_KEY);
         const existing = existingRaw ? (JSON.parse(existingRaw) as Record<string, unknown>) : {};
@@ -143,8 +126,7 @@ export const SettingsModule: React.FC = () => {
           BARCODE_PRINT_STORAGE_KEY,
           JSON.stringify({
             ...existing,
-            printerId: form.barcodePrinterId || 'pdf',
-            bridgeUrl: form.printerBridgeUrl?.trim() || DEFAULT_BRIDGE_URL,
+            printerId: form.barcodePrinterId || 'default',
           })
         );
       } catch {
@@ -279,7 +261,7 @@ export const SettingsModule: React.FC = () => {
                     value={
                       form.currencyCode ||
                       MAJOR_CURRENCIES.find((c) => c.symbol === form.currencySymbol)?.code ||
-                      'USD'
+                      'PKR'
                     }
                     onChange={(e) => {
                       const selected = MAJOR_CURRENCIES.find((c) => c.code === e.target.value);
@@ -445,18 +427,7 @@ export const SettingsModule: React.FC = () => {
                 <Printer className="w-4 h-4 text-[#2563EB]" />
                 <span>Printer Selection</span>
               </div>
-              <div className="flex items-center gap-1.5">
-                {isWebUsbSupported() && (
-                  <button
-                    type="button"
-                    data-testid="settings-btn-connect-usb"
-                    onClick={() => void handleConnectUsbPrinter()}
-                    className="h-7 px-2.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Usb className="w-3.5 h-3.5" />
-                    <span>Connect USB</span>
-                  </button>
-                )}
+              {desktopMode && (
                 <button
                   type="button"
                   data-testid="settings-btn-scan-printers"
@@ -465,9 +436,9 @@ export const SettingsModule: React.FC = () => {
                   className="h-7 px-2.5 rounded-lg bg-[#EFF6FF] hover:bg-blue-100 border border-blue-200 text-[11px] font-semibold text-[#1D4ED8] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${scanningPrinters ? 'animate-spin' : ''}`} />
-                  <span>{scanningPrinters ? 'Scanning...' : 'Scan PC Printers'}</span>
+                  <span>{scanningPrinters ? 'Refreshing...' : 'Refresh Windows Printers'}</span>
                 </button>
-              </div>
+              )}
             </div>
 
             {/* Receipt Printer & Paper Size (Primary Direct Print Configuration) */}
@@ -483,7 +454,7 @@ export const SettingsModule: React.FC = () => {
                   <select
                     id="settings-receipt-printer"
                     data-testid="settings-select-receipt-printer"
-                    value={form.receiptPrinterId || 'pdf'}
+                    value={form.receiptPrinterId || 'default'}
                     onChange={(e) => {
                       const nextId = e.target.value;
                       updateAndPersistReceiptSetting({
@@ -493,17 +464,24 @@ export const SettingsModule: React.FC = () => {
                     }}
                     className="w-full h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-slate-900 font-medium"
                   >
-                    <option value="pdf">Save as PDF (Default)</option>
+                    <option value="default">
+                      {desktopMode ? 'Default Windows Printer' : 'Browser Print Dialog (Default)'}
+                    </option>
                     {detectedPrinters.map((pr) => (
                       <option key={pr.id} value={pr.id}>
-                        {pr.name} · Ready
+                        {pr.name}
+                        {pr.isDefault ? ' (Default)' : ''}
                       </option>
                     ))}
+                    <option value="pdf">Save as PDF</option>
                     {form.receiptPrinterId &&
+                      form.receiptPrinterId !== 'default' &&
                       form.receiptPrinterId !== 'pdf' &&
                       !detectedPrinters.some((p) => p.id === form.receiptPrinterId) && (
                         <option value={form.receiptPrinterId}>
-                          {form.receiptPrinterName || form.receiptPrinterId} (Saved)
+                          {form.receiptPrinterName ||
+                            normalizePrinterDeviceName(form.receiptPrinterId)}{' '}
+                          (Saved)
                         </option>
                       )}
                   </select>
@@ -557,7 +535,7 @@ export const SettingsModule: React.FC = () => {
                 <select
                   id="settings-barcode-printer"
                   data-testid="settings-select-barcode-printer"
-                  value={form.barcodePrinterId || 'pdf'}
+                  value={form.barcodePrinterId || 'default'}
                   onChange={(e) =>
                     setForm((prev) => ({
                       ...prev,
@@ -567,17 +545,24 @@ export const SettingsModule: React.FC = () => {
                   }
                   className="w-full h-9 px-2.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-900 font-medium"
                 >
-                  <option value="pdf">Save as PDF (Default)</option>
+                  <option value="default">
+                    {desktopMode ? 'Default Windows Printer' : 'Browser Print Dialog (Default)'}
+                  </option>
                   {detectedPrinters.map((pr) => (
                     <option key={pr.id} value={pr.id}>
-                      {pr.name} · Ready
+                      {pr.name}
+                      {pr.isDefault ? ' (Default)' : ''}
                     </option>
                   ))}
+                  <option value="pdf">Save as PDF</option>
                   {form.barcodePrinterId &&
+                    form.barcodePrinterId !== 'default' &&
                     form.barcodePrinterId !== 'pdf' &&
                     !detectedPrinters.some((p) => p.id === form.barcodePrinterId) && (
                       <option value={form.barcodePrinterId}>
-                        {form.barcodePrinterName || form.barcodePrinterId} (Saved)
+                        {form.barcodePrinterName ||
+                          normalizePrinterDeviceName(form.barcodePrinterId)}{' '}
+                        (Saved)
                       </option>
                     )}
                 </select>
@@ -593,7 +578,7 @@ export const SettingsModule: React.FC = () => {
                 <select
                   id="settings-invoice-printer"
                   data-testid="settings-select-invoice-printer"
-                  value={form.invoicePrinterId || 'pdf'}
+                  value={form.invoicePrinterId || 'default'}
                   onChange={(e) =>
                     setForm((prev) => ({
                       ...prev,
@@ -603,17 +588,24 @@ export const SettingsModule: React.FC = () => {
                   }
                   className="w-full h-9 px-2.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-900 font-medium"
                 >
-                  <option value="pdf">Save as PDF (Default)</option>
+                  <option value="default">
+                    {desktopMode ? 'Default Windows Printer' : 'Browser Print Dialog (Default)'}
+                  </option>
                   {detectedPrinters.map((pr) => (
                     <option key={pr.id} value={pr.id}>
-                      {pr.name} · Ready
+                      {pr.name}
+                      {pr.isDefault ? ' (Default)' : ''}
                     </option>
                   ))}
+                  <option value="pdf">Save as PDF</option>
                   {form.invoicePrinterId &&
+                    form.invoicePrinterId !== 'default' &&
                     form.invoicePrinterId !== 'pdf' &&
                     !detectedPrinters.some((p) => p.id === form.invoicePrinterId) && (
                       <option value={form.invoicePrinterId}>
-                        {form.invoicePrinterName || form.invoicePrinterId} (Saved)
+                        {form.invoicePrinterName ||
+                          normalizePrinterDeviceName(form.invoicePrinterId)}{' '}
+                        (Saved)
                       </option>
                     )}
                 </select>
@@ -630,81 +622,28 @@ export const SettingsModule: React.FC = () => {
                 />
                 <span>Auto-print receipt directly after checkout</span>
               </label>
-
-              <div className="flex items-center gap-2">
-                <label htmlFor="settings-bridge-url" className="text-[11px] text-slate-500">
-                  Bridge URL:
-                </label>
-                <input
-                  id="settings-bridge-url"
-                  type="text"
-                  value={form.printerBridgeUrl || DEFAULT_BRIDGE_URL}
-                  onChange={(e) => setForm({ ...form, printerBridgeUrl: e.target.value })}
-                  className="w-44 h-7 px-2 rounded-md bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-800"
-                />
-              </div>
             </div>
 
-            {bridgeConnected ? (
+            {desktopMode ? (
               <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 font-semibold">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    PC Driver Bridge Connected ({bridgePlatform || 'Local PC'}) ·{' '}
-                    {detectedPrinters.filter((p) => p.source === 'pc-bridge').length} Ready printer
-                    {detectedPrinters.filter((p) => p.source === 'pc-bridge').length === 1
-                      ? ''
-                      : 's'}{' '}
-                    available
+                    Windows Desktop Direct Print Ready · {detectedPrinters.length} installed printer
+                    {detectedPrinters.length === 1 ? '' : 's'} detected
                   </span>
                 </div>
-                <span className="text-[10px] text-emerald-700">Direct silent printing ready</span>
+                <span className="text-[10px] text-emerald-700">Zero-popup silent print</span>
               </div>
             ) : (
-              <div className="px-3 py-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    <strong className="text-slate-800">No PC Driver Printer Connected:</strong>{' '}
-                    Outputs default to direct <strong>Save as PDF</strong>.
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="settings-btn-toggle-bridge"
-                    onClick={() => setShowBridgeSetup((v) => !v)}
-                    className="font-bold text-[#2563EB] hover:text-[#1D4ED8] cursor-pointer"
-                  >
-                    {showBridgeSetup ? 'Hide PC Bridge Setup' : 'Connect PC Driver Bridge'}
-                  </button>
-                </div>
-
-                {showBridgeSetup && (
-                  <div className="p-2.5 rounded-lg bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[11px] text-slate-600 flex-1 min-w-[200px]">
-                      Download and run our zero-dependency local bridge on your Windows/macOS/Linux
-                      PC to auto-detect only <strong>Ready</strong> OS driver printers:
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        data-testid="settings-btn-download-bridge"
-                        onClick={() => {
-                          downloadPCPrinterBridgeScript();
-                          showToast(
-                            'success',
-                            'Downloaded pos-printer-bridge.mjs. Run "node pos-printer-bridge.mjs" on your PC then click Scan PC Printers.'
-                          );
-                        }}
-                        className="h-7 px-2.5 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Download pos-printer-bridge.mjs</span>
-                      </button>
-                      <code className="px-2 py-1 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] text-slate-800">
-                        node pos-printer-bridge.mjs
-                      </code>
-                    </div>
-                  </div>
-                )}
+              <div className="px-3 py-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-start gap-2">
+                <Monitor className="w-4 h-4 text-[#2563EB] shrink-0 mt-0.5" />
+                <span>
+                  <strong className="text-slate-800">Web Browser Mode:</strong> Receipts and barcode
+                  labels print cleanly via your browser print dialog. Use the{' '}
+                  <strong className="text-slate-800">Grafino POS Windows Desktop App (.exe)</strong>{' '}
+                  to assign thermal/A4 Windows printers and print silently with zero popups.
+                </span>
               </div>
             )}
           </div>
@@ -811,7 +750,7 @@ export const SettingsModule: React.FC = () => {
               </div>
               <div>
                 <label className="block text-slate-500 mb-1">
-                  Loyalty Earn (pts / {form.currencySymbol.trim()}1)
+                  Loyalty Earn (pts / {form.currencySymbol.trim() || 'Rs.'} 1)
                 </label>
                 <input
                   type="number"
@@ -829,7 +768,7 @@ export const SettingsModule: React.FC = () => {
               </div>
               <div>
                 <label className="block text-slate-500 mb-1">
-                  1 Point Value ({form.currencySymbol.trim()})
+                  1 Point Value ({form.currencySymbol.trim() || 'Rs.'})
                 </label>
                 <input
                   type="number"

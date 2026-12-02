@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, shell } = require('electron');
 const path = require('path');
 
 let mainWindow = null;
@@ -16,6 +16,7 @@ function createWindow() {
     autoHideMenuBar: true,
     backgroundColor: '#f8fafc',
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -39,17 +40,134 @@ function createWindow() {
     mainWindow.show();
   });
 
+  const LIVE_APP_URL = 'https://grafinopos.netlify.app';
+  const LOCAL_FALLBACK_FILE = path.join(__dirname, '..', 'dist', 'index.html');
+  let loadedLocalFallback = false;
+
+  const loadLocalFallback = () => {
+    if (loadedLocalFallback || !mainWindow || mainWindow.isDestroyed()) return;
+    loadedLocalFallback = true;
+    mainWindow.loadFile(LOCAL_FALLBACK_FILE).catch((err) => {
+      console.error('Failed to load local fallback dist/index.html:', err);
+    });
+  };
+
+  // Automatically fall back to bundled offline dist/index.html when the PC has no internet
+  mainWindow.webContents.on(
+    'did-fail-load',
+    (_event, errorCode, _errorDescription, validatedURL, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3) return;
+      if (typeof validatedURL === 'string' && validatedURL.startsWith('file://')) return;
+      loadLocalFallback();
+    }
+  );
+
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (!app.isPackaged && devServerUrl) {
-    mainWindow.loadURL(devServerUrl);
+    mainWindow.loadURL(devServerUrl).catch(() => loadLocalFallback());
   } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    mainWindow.loadURL(LIVE_APP_URL).catch(() => loadLocalFallback());
   }
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 }
+
+// List all OS-installed printers via Chromium/Electron native print API
+ipcMain.handle('pos:get-printers', async (event) => {
+  const targetWindow = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+  if (!targetWindow || targetWindow.isDestroyed()) {
+    return [];
+  }
+  return targetWindow.webContents.getPrintersAsync();
+});
+
+// Silently print standalone HTML on a hidden BrowserWindow with zero print dialogs
+ipcMain.handle('pos:print-silent', async (_event, payload = {}) => {
+  const { html, printerName, pageWidthMm, pageHeightMm } = payload || {};
+  if (typeof html !== 'string' || !html.trim()) {
+    return { ok: false, error: 'Print HTML payload is empty.' };
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const printWin = new BrowserWindow({
+      show: false,
+      width: 900,
+      height: 1200,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (!printWin.isDestroyed()) {
+        printWin.close();
+      }
+      resolve(result);
+    };
+
+    printWin.webContents.once('did-fail-load', (_e, _errorCode, errorDescription) => {
+      finish({
+        ok: false,
+        error: errorDescription || 'Failed to render print document.',
+      });
+    });
+
+    printWin.webContents.once('did-finish-load', () => {
+      const printOptions = {
+        silent: true,
+        printBackground: true,
+        deviceName: typeof printerName === 'string' ? printerName.trim() : '',
+        margins: { marginType: 'none' },
+      };
+
+      // Pass exact micron dimensions when both width and height are provided (e.g. labels / A4)
+      if (
+        typeof pageWidthMm === 'number' &&
+        pageWidthMm > 0 &&
+        typeof pageHeightMm === 'number' &&
+        pageHeightMm > 0
+      ) {
+        printOptions.pageSize = {
+          width: Math.max(1000, Math.round(pageWidthMm * 1000)),
+          height: Math.max(1000, Math.round(pageHeightMm * 1000)),
+        };
+      }
+
+      // Brief tick so inline SVG / images paint cleanly before spooling
+      setTimeout(() => {
+        if (printWin.isDestroyed()) {
+          finish({ ok: false, error: 'Print window was closed before printing.' });
+          return;
+        }
+        printWin.webContents.print(printOptions, (success, failureReason) => {
+          if (success) {
+            finish({ ok: true });
+          } else {
+            finish({
+              ok: false,
+              error: failureReason || 'Silent printing failed.',
+            });
+          }
+        });
+      }, 60);
+    });
+
+    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+    printWin.loadURL(dataUrl).catch((err) => {
+      finish({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to load print content.',
+      });
+    });
+  });
+});
 
 app.whenReady().then(() => {
   createWindow();

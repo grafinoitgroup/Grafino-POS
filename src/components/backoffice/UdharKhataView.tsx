@@ -375,7 +375,7 @@ export const UdharKhataView: React.FC = () => {
                     type="number"
                     min="0"
                     step="10"
-                    placeholder="Limit ($)"
+                    placeholder="Limit (PKR)"
                     value={newLimit}
                     onChange={(e) => setNewLimit(e.target.value)}
                     className="w-full h-8 px-2.5 rounded border border-slate-300 bg-white font-mono text-xs text-slate-900 focus:outline-none focus:border-[#2563EB]"
@@ -678,7 +678,7 @@ export const UdharKhataView: React.FC = () => {
                         htmlFor="udhar-pay-amount"
                         className="block text-[11px] font-semibold text-slate-700 mb-1"
                       >
-                        Amount Received ($) *
+                        Amount Received (PKR) *
                       </label>
                       <input
                         id="udhar-pay-amount"

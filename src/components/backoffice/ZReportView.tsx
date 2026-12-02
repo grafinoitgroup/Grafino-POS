@@ -218,7 +218,7 @@ export const ZReportView: React.FC = () => {
 
             <div>
               <label htmlFor="counted-cash-in" className="block text-xs text-slate-700 mb-1">
-                Actual Counted Drawer Cash ($)
+                Actual Counted Drawer Cash (PKR)
               </label>
               <input
                 id="counted-cash-in"
@@ -247,7 +247,7 @@ export const ZReportView: React.FC = () => {
 
             <div>
               <label htmlFor="next-float-in" className="block text-xs text-slate-700 mb-1">
-                Next Shift Opening Float ($)
+                Next Shift Opening Float (PKR)
               </label>
               <input
                 id="next-float-in"

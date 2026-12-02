@@ -9,7 +9,7 @@ import type {
   ZReportArchive,
 } from '../types/pos';
 import { formatPaymentTypeLabel, getDocumentPaidStatus } from './documentsEngine';
-import { getActiveCurrencySymbol, roundMoney, roundWeight } from './posEngine';
+import { formatMoney, roundMoney, roundWeight } from './posEngine';
 import { computeCustomerSaleUdharStatus } from './udharEngine';
 
 export type ReportSection = 'Sales' | 'Purchases & Khata' | 'Inventory & Shifts';
@@ -275,12 +275,7 @@ export interface ReportDataSources {
 }
 
 export function fmtReportMoney(n: number, symbol?: string): string {
-  const sym = symbol ?? getActiveCurrencySymbol();
-  const sign = n < 0 ? '-' : '';
-  return `${sign}${sym}${Math.abs(n).toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return formatMoney(n, symbol);
 }
 
 export function getMatchingCategoryIds(

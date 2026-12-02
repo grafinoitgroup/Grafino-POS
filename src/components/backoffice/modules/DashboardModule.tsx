@@ -10,7 +10,11 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { usePOS } from '../../../context/POSContext';
-import { classifyExpiringBatches, formatMoney } from '../../../utils/posEngine';
+import {
+  classifyExpiringBatches,
+  formatCompactMoney,
+  formatMoney,
+} from '../../../utils/posEngine';
 import {
   computeHeroSalesSeries,
   computePeriodicSummary,
@@ -25,19 +29,7 @@ import {
 } from '../../../utils/dashboardAnalytics';
 
 function formatDashMoney(amount: number): string {
-  const sign = amount < 0 ? '-' : '';
-  return `${sign}$${Math.abs(amount).toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function formatCompactMoney(amount: number): string {
-  const abs = Math.abs(amount);
-  const sign = amount < 0 ? '-' : '';
-  if (abs >= 10000) return `${sign}$${(abs / 1000).toFixed(1)}k`;
-  if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(2)}k`;
-  return `${sign}$${Math.round(abs)}`;
+  return formatMoney(amount);
 }
 
 interface BarOrLineChartProps {

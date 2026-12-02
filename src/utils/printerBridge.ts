@@ -1,374 +1,247 @@
 import { jsPDF } from 'jspdf';
 
-export interface DetectedPCPrinter {
-  id: string;
+export interface ElectronPrinterInfo {
   name: string;
-  driverName?: string;
-  portName?: string;
+  displayName?: string;
+  description?: string;
+  status?: number;
   isDefault?: boolean;
-  status: 'ready';
-  source: 'pc-bridge' | 'webusb';
+  options?: Record<string, string>;
 }
 
-export interface BridgeScanResult {
-  connected: boolean;
-  platform?: string;
-  printers: DetectedPCPrinter[];
+export interface ElectronSilentPrintPayload {
+  html: string;
+  printerName?: string;
+  pageWidthMm?: number;
+  pageHeightMm?: number;
+}
+
+export interface ElectronSilentPrintResult {
+  ok: boolean;
   error?: string;
 }
 
-export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:17890';
-
-interface WebUsbEndpointLike {
-  endpointNumber: number;
-  direction: 'in' | 'out';
-  type: string;
+export interface ElectronPOSBridge {
+  isDesktop: boolean;
+  getPrinters: () => Promise<ElectronPrinterInfo[]>;
+  printSilent: (payload: ElectronSilentPrintPayload) => Promise<ElectronSilentPrintResult>;
 }
 
-interface WebUsbAlternateLike {
-  interfaceClass: number;
-  endpoints: WebUsbEndpointLike[];
+declare global {
+  interface Window {
+    electronPOS?: ElectronPOSBridge;
+  }
 }
 
-interface WebUsbInterfaceLike {
-  interfaceNumber: number;
-  alternates: WebUsbAlternateLike[];
+export interface DetectedPCPrinter {
+  id: string;
+  name: string;
+  displayName?: string;
+  driverName?: string;
+  isDefault?: boolean;
+  status: 'ready';
+  source: 'electron';
 }
 
-interface WebUsbDeviceLike {
-  vendorId: number;
-  productId: number;
-  serialNumber?: string;
-  manufacturerName?: string;
-  productName?: string;
-  opened?: boolean;
-  configuration?: {
-    interfaces: WebUsbInterfaceLike[];
-  } | null;
-  open: () => Promise<void>;
-  close: () => Promise<void>;
-  selectConfiguration: (configurationValue: number) => Promise<void>;
-  claimInterface: (interfaceNumber: number) => Promise<void>;
-  releaseInterface: (interfaceNumber: number) => Promise<void>;
-  transferOut: (endpointNumber: number, data: BufferSource) => Promise<{ status: string }>;
+export function isElectronDesktop(): boolean {
+  return Boolean(typeof window !== 'undefined' && window.electronPOS?.isDesktop);
 }
 
-interface NavigatorWithUsb extends Navigator {
-  usb?: {
-    getDevices: () => Promise<WebUsbDeviceLike[]>;
-    requestDevice: (options: {
-      filters: Array<{ classCode?: number }>;
-    }) => Promise<WebUsbDeviceLike>;
-  };
+/**
+ * Strips any internal prefix (`win:`, `pc:`, `usb:`) and converts sentinel IDs
+ * (`default`, `pdf`, `browser`) to empty string so Electron uses the system default printer.
+ */
+export function normalizePrinterDeviceName(printerIdOrName?: string): string {
+  const raw = (printerIdOrName || '').trim();
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+  if (lower === 'default' || lower === 'pdf' || lower === 'browser' || lower === 'save as pdf' || lower === 'save as pdf (default)') {
+    return '';
+  }
+  return raw.replace(/^(win:|pc:|usb:)/i, '').trim();
 }
 
-export function isWebUsbSupported(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return Boolean((navigator as NavigatorWithUsb).usb);
-}
-
-function getUsbDeviceId(dev: WebUsbDeviceLike): string {
-  const hexVid = dev.vendorId.toString(16).padStart(4, '0');
-  const hexPid = dev.productId.toString(16).padStart(4, '0');
-  return `usb:${hexVid}:${hexPid}:${dev.serialNumber || '0'}`;
-}
-
-function mapUsbDeviceToPrinter(dev: WebUsbDeviceLike): DetectedPCPrinter {
-  const label = [dev.manufacturerName, dev.productName].filter(Boolean).join(' ').trim();
-  const hexVid = dev.vendorId.toString(16).padStart(4, '0');
-  const hexPid = dev.productId.toString(16).padStart(4, '0');
-  return {
-    id: getUsbDeviceId(dev),
-    name: label || `USB Printer (${hexVid}:${hexPid})`,
-    driverName: 'Direct WebUSB',
-    portName: `USB ${hexVid}:${hexPid}`,
-    status: 'ready',
-    source: 'webusb',
-  };
-}
-
-export async function getPairedWebUsbPrinters(): Promise<DetectedPCPrinter[]> {
-  const nav = typeof navigator !== 'undefined' ? (navigator as NavigatorWithUsb) : null;
-  if (!nav?.usb) return [];
+/**
+ * Loads all installed OS printers natively via Electron IPC (`window.electronPOS.getPrinters()`).
+ * Returns an empty list when opened in a standard web browser.
+ */
+export async function getDesktopPrinters(): Promise<DetectedPCPrinter[]> {
+  if (!isElectronDesktop() || !window.electronPOS?.getPrinters) {
+    return [];
+  }
   try {
-    const devices = await nav.usb.getDevices();
-    return devices.map(mapUsbDeviceToPrinter);
+    const list = await window.electronPOS.getPrinters();
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((p) => Boolean(p && typeof p.name === 'string' && p.name.trim()))
+      .map((p) => {
+        const cleanName = p.name.trim();
+        const driver =
+          p.description?.trim() ||
+          p.options?.['printer-make-and-model']?.trim() ||
+          'Windows Printer';
+        return {
+          id: `win:${cleanName}`,
+          name: cleanName,
+          displayName: p.displayName?.trim() || cleanName,
+          driverName: driver,
+          isDefault: Boolean(p.isDefault),
+          status: 'ready' as const,
+          source: 'electron' as const,
+        };
+      });
   } catch {
     return [];
   }
 }
 
-export async function requestWebUsbPrinter(): Promise<DetectedPCPrinter | null> {
-  const nav = typeof navigator !== 'undefined' ? (navigator as NavigatorWithUsb) : null;
-  if (!nav?.usb) return null;
+export function escapeHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function serializeSvgMarkup(svgEl: SVGSVGElement | null | undefined): string {
+  if (!svgEl || typeof XMLSerializer === 'undefined') return '';
   try {
-    const device = await nav.usb.requestDevice({
-      filters: [{ classCode: 7 }], // USB Printer Class (0x07)
-    });
-    return mapUsbDeviceToPrinter(device);
+    const clone = svgEl.cloneNode(true) as SVGSVGElement;
+    if (!clone.getAttribute('xmlns')) {
+      clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    }
+    const existingStyle = clone.getAttribute('style') || '';
+    clone.setAttribute(
+      'style',
+      `${existingStyle};width:100%;height:100%;max-width:100%;max-height:100%;display:block;`
+    );
+    return new XMLSerializer().serializeToString(clone);
   } catch {
-    return null;
+    return '';
   }
 }
 
 /**
- * Sends raw ESC/POS bytes directly to a paired WebUSB printer (zero print dialog).
+ * Cleanly prints standalone HTML in a standard web browser using a hidden iframe
+ * so the main POS screen layout is never disturbed.
  */
-export async function sendRawWebUsbBytes(
-  printerId: string,
-  payloadBytes: Uint8Array
-): Promise<{ ok: boolean; error?: string }> {
-  const nav = typeof navigator !== 'undefined' ? (navigator as NavigatorWithUsb) : null;
-  if (!nav?.usb) {
-    return { ok: false, error: 'WebUSB is not available in this browser' };
+export function printHtmlViaHiddenIframe(html: string): Promise<{ ok: boolean; error?: string }> {
+  if (typeof document === 'undefined') {
+    return Promise.resolve({ ok: false, error: 'Browser document is not available.' });
   }
 
-  let device: WebUsbDeviceLike | undefined;
-  let claimedInterface: number | null = null;
+  return new Promise((resolve) => {
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
 
-  try {
-    const devices = await nav.usb.getDevices();
-    device = devices.find((d) => getUsbDeviceId(d) === printerId);
-    if (!device) {
-      return { ok: false, error: 'USB printer is not connected' };
-    }
-
-    if (!device.opened) {
-      await device.open();
-    }
-    if (!device.configuration) {
-      await device.selectConfiguration(1);
-    }
-
-    const interfaces = device.configuration?.interfaces ?? [];
-    let outEndpoint: number | null = null;
-    for (const iface of interfaces) {
-      for (const alt of iface.alternates) {
-        const ep = alt.endpoints.find((e) => e.direction === 'out');
-        if (ep) {
-          claimedInterface = iface.interfaceNumber;
-          outEndpoint = ep.endpointNumber;
-          break;
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      try {
+        if (iframe.parentNode) {
+          iframe.parentNode.removeChild(iframe);
         }
+      } catch {
+        // ignore cleanup issues
       }
-      if (outEndpoint !== null) break;
-    }
-
-    if (claimedInterface === null || outEndpoint === null) {
-      return { ok: false, error: 'Could not locate USB printer output endpoint' };
-    }
-
-    await device.claimInterface(claimedInterface);
-    const bufferCopy = new Uint8Array(payloadBytes.byteLength);
-    bufferCopy.set(payloadBytes);
-    const result = await device.transferOut(outEndpoint, bufferCopy);
-    if (result.status !== 'ok') {
-      return { ok: false, error: `USB transfer returned status: ${result.status}` };
-    }
-    return { ok: true };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Direct USB print failed',
     };
-  } finally {
-    try {
-      if (device && claimedInterface !== null) {
-        await device.releaseInterface(claimedInterface);
-      }
-      if (device?.opened) {
-        await device.close();
-      }
-    } catch {
-      // ignore cleanup errors
+
+    document.body.appendChild(iframe);
+
+    const win = iframe.contentWindow;
+    const doc = iframe.contentDocument || win?.document;
+    if (!win || !doc) {
+      cleanup();
+      resolve({ ok: false, error: 'Unable to open browser print frame.' });
+      return;
     }
-  }
+
+    const triggerPrint = () => {
+      try {
+        win.focus();
+        const onAfterPrint = () => {
+          win.removeEventListener('afterprint', onAfterPrint);
+          cleanup();
+        };
+        win.addEventListener('afterprint', onAfterPrint);
+        win.print();
+        window.setTimeout(cleanup, 60000);
+        resolve({ ok: true });
+      } catch (err) {
+        cleanup();
+        resolve({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Browser print failed.',
+        });
+      }
+    };
+
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    // Allow inline SVG and embedded data-URL logos to settle before invoking print
+    window.setTimeout(triggerPrint, 120);
+  });
 }
 
 /**
- * Direct raw ESC/POS print over WebUSB (zero browser print dialog).
+ * Prints standalone HTML silently via Electron IPC when running inside the Windows Desktop `.exe`,
+ * or falls back cleanly to `window.print()` via a hidden iframe in normal web browsers.
  */
-export async function sendDirectWebUsbBarcodeJob(params: {
-  printerId: string;
-  barcodeValue: string;
-  isEan13: boolean;
-  companyName: string;
-  productName: string;
-  mrpText: string;
-  priceText: string;
-  batchText: string;
-  expiryText: string;
-  copies: number;
-  showStoreName: boolean;
-  showPrice: boolean;
-  showBatchExpiry: boolean;
-}): Promise<{ ok: boolean; error?: string }> {
-  const enc = new TextEncoder();
-  const chunks: number[] = [];
-  const pushBytes = (...bytes: number[]) => chunks.push(...bytes);
-  const pushTextLine = (txt: string) => {
-    const encoded = enc.encode(`${txt}\n`);
-    for (const b of encoded) chunks.push(b);
-  };
-
-  for (let i = 0; i < params.copies; i += 1) {
-    // ESC @ Initialize
-    pushBytes(0x1b, 0x40);
-    // ESC a 1 Center align
-    pushBytes(0x1b, 0x61, 0x01);
-
-    if (params.showStoreName && params.companyName) {
-      pushTextLine(params.companyName.toUpperCase().slice(0, 32));
-    }
-    // Bold on
-    pushBytes(0x1b, 0x45, 0x01);
-    pushTextLine(params.productName.slice(0, 32));
-    // Bold off
-    pushBytes(0x1b, 0x45, 0x00);
-
-    // GS H 2 (HRI below barcode), GS h 56 (height), GS w 2 (bar width)
-    pushBytes(0x1d, 0x48, 0x02, 0x1d, 0x68, 56, 0x1d, 0x77, 0x02);
-
-    if (params.isEan13 && /^\d{13}$/.test(params.barcodeValue)) {
-      // GS k 67 13 <digits> (EAN13)
-      const digits = enc.encode(params.barcodeValue);
-      pushBytes(0x1d, 0x6b, 67, digits.length);
-      for (const b of digits) chunks.push(b);
-    } else {
-      // GS k 73 <len> {B <data> (CODE128)
-      const payload = enc.encode(`{B${params.barcodeValue.slice(0, 24)}`);
-      pushBytes(0x1d, 0x6b, 73, payload.length);
-      for (const b of payload) chunks.push(b);
-    }
-    pushBytes(0x0a);
-
-    if (params.showPrice) {
-      pushTextLine(`${params.mrpText}  |  ${params.priceText}`);
-    }
-    if (params.showBatchExpiry && (params.batchText || params.expiryText)) {
-      pushTextLine([params.batchText, params.expiryText].filter(Boolean).join('  '));
-    }
-    // Feed 2 lines
-    pushBytes(0x0a, 0x0a);
-  }
-
-  return sendRawWebUsbBytes(params.printerId, new Uint8Array(chunks));
-}
-
-/**
- * Queries the local PC Printer Bridge (running on the user's Windows/macOS/Linux PC)
- * to retrieve ONLY real driver-installed printers whose status is Ready/Online.
- */
-export async function fetchReadyPCPrinters(
-  bridgeUrl: string = DEFAULT_BRIDGE_URL
-): Promise<BridgeScanResult> {
-  const cleanUrl = bridgeUrl.replace(/\/+$/, '');
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 1800);
-
-  try {
-    const res = await fetch(`${cleanUrl}/printers`, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: { Accept: 'application/json' },
-    });
-    window.clearTimeout(timeoutId);
-
-    if (!res.ok) {
-      return {
-        connected: false,
-        printers: [],
-        error: `Bridge responded with HTTP ${res.status}`,
-      };
-    }
-
-    const data = (await res.json()) as {
-      platform?: string;
-      printers?: Array<{
-        name?: string;
-        driverName?: string;
-        portName?: string;
-        isDefault?: boolean;
-        status?: string;
-      }>;
-    };
-
-    const rawList = Array.isArray(data.printers) ? data.printers : [];
-    const readyOnly: DetectedPCPrinter[] = rawList
-      .filter((p) => Boolean(p?.name && p.name.trim()) && (!p.status || p.status === 'ready'))
-      .map((p) => ({
-        id: `pc:${p.name!.trim()}`,
-        name: p.name!.trim(),
-        driverName: p.driverName,
-        portName: p.portName,
-        isDefault: Boolean(p.isDefault),
-        status: 'ready' as const,
-        source: 'pc-bridge' as const,
-      }));
-
-    return {
-      connected: true,
-      platform: data.platform,
-      printers: readyOnly,
-    };
-  } catch {
-    window.clearTimeout(timeoutId);
-    return {
-      connected: false,
-      printers: [],
-    };
-  }
-}
-
-/**
- * Sends a ready-to-print exact-millimeter PDF directly to the Local PC Printer Bridge
- * for silent direct printing (NO browser print dialog).
- */
-export async function sendPdfJobToPCBridge(params: {
-  bridgeUrl?: string;
+export async function printStandaloneHtml(params: {
+  html: string;
+  printerName?: string;
+  pageWidthMm?: number;
+  pageHeightMm?: number;
+}): Promise<{
+  ok: boolean;
+  mode: 'electron' | 'browser-print';
   printerName: string;
-  pdfBase64: string;
-  paperWidthMm: number;
-  isA4: boolean;
-  jobName: string;
-}): Promise<{ ok: boolean; error?: string }> {
-  const cleanUrl = (params.bridgeUrl || DEFAULT_BRIDGE_URL).replace(/\/+$/, '');
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 12000);
-
-  try {
-    const res = await fetch(`${cleanUrl}/print`, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        printerName: params.printerName,
-        pdfBase64: params.pdfBase64,
-        paperWidthMm: params.paperWidthMm,
-        isA4: params.isA4,
-        jobName: params.jobName,
-      }),
-    });
-    window.clearTimeout(timeoutId);
-
-    const payload = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-    if (!res.ok || !payload.ok) {
+  error?: string;
+}> {
+  if (isElectronDesktop() && window.electronPOS?.printSilent) {
+    const cleanDeviceName = normalizePrinterDeviceName(params.printerName);
+    try {
+      const res = await window.electronPOS.printSilent({
+        html: params.html,
+        printerName: cleanDeviceName,
+        pageWidthMm: params.pageWidthMm,
+        pageHeightMm: params.pageHeightMm,
+      });
+      return {
+        ok: Boolean(res?.ok),
+        mode: 'electron',
+        printerName: cleanDeviceName || 'Default Windows Printer',
+        error: res?.ok ? undefined : res?.error || 'Silent print failed.',
+      };
+    } catch (err) {
       return {
         ok: false,
-        error: payload.error || `Print bridge error (HTTP ${res.status})`,
+        mode: 'electron',
+        printerName: cleanDeviceName || 'Default Windows Printer',
+        error: err instanceof Error ? err.message : 'Desktop silent print failed.',
       };
     }
-    return { ok: true };
-  } catch (err) {
-    window.clearTimeout(timeoutId);
-    return {
-      ok: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Could not reach PC Printer Bridge on 127.0.0.1:17890',
-    };
   }
+
+  const browserRes = await printHtmlViaHiddenIframe(params.html);
+  return {
+    ok: browserRes.ok,
+    mode: 'browser-print',
+    printerName: 'Browser Print',
+    error: browserRes.error,
+  };
 }
 
 export interface BarcodePdfPayload {
@@ -503,6 +376,152 @@ export function extractJsBarcodeVectors(svgEl: SVGSVGElement | null): ParsedBarc
   walk(svgEl, 0, 0);
   if (rects.length === 0) return null;
   return { viewWidth, viewHeight, rects, texts };
+}
+
+/**
+ * Generates a complete standalone HTML document with exact millimeter `@page` CSS
+ * and crisp inline-SVG barcodes for direct Electron silent printing or browser iframe print.
+ */
+export function buildBarcodeLabelsHtml(p: BarcodePdfPayload): {
+  html: string;
+  pageWidthMm: number;
+  pageHeightMm: number;
+} {
+  const totalRows = Math.ceil(p.copies / p.perRow);
+  const pageWidthMm = p.paperWidthMm;
+  const pageHeightMm = p.isSheet
+    ? 297
+    : Math.max(
+        20,
+        Math.round(
+          (p.margins.top +
+            totalRows * p.labelHeightMm +
+            Math.max(0, totalRows - 1) * p.gapMm +
+            p.margins.bottom) *
+            10
+        ) / 10
+      );
+
+  const usableHeightMm = Math.max(
+    p.labelHeightMm,
+    pageHeightMm - p.margins.top - p.margins.bottom
+  );
+  const rowsPerPage = p.isSheet
+    ? Math.max(1, Math.floor((usableHeightMm + p.gapMm) / (p.labelHeightMm + p.gapMm)))
+    : totalRows;
+  const labelsPerPage = Math.max(1, rowsPerPage * p.perRow);
+
+  const storePt = Math.max(6, Math.min(14, p.martNameSizePt || 8));
+  const namePt = Math.max(7, Math.min(16, p.productNameSizePt || 10));
+  const pricePt = Math.max(7, Math.min(14, p.priceFontSizePt || 9));
+  const batchPt = Math.max(5.5, Math.min(10, Math.round((pricePt - 2) * 10) / 10));
+  const padX = Math.min(1.8, p.labelWidthMm * 0.04);
+  const padY = Math.min(1.4, p.labelHeightMm * 0.05);
+
+  const svgMarkup = serializeSvgMarkup(p.svgElement);
+  const barcodeBlock = svgMarkup
+    ? `<div style="flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;">${svgMarkup}</div>`
+    : `<div style="flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;font-family:monospace;font-weight:700;font-size:8pt;">${escapeHtml(
+        p.barcodeValue
+      )}</div>`;
+
+  const labelCardHtml = `
+    <div style="box-sizing:border-box;width:${p.labelWidthMm}mm;height:${p.labelHeightMm}mm;background:#ffffff;${
+      p.isSheet ? 'border:0.15mm solid #cbd5e1;' : ''
+    }padding:${padY}mm ${padX}mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;page-break-inside:avoid;break-inside:avoid;">
+      <div style="text-align:center;line-height:1.12;flex-shrink:0;">
+        ${
+          p.showStoreName && p.companyName
+            ? `<div style="font-family:Arial,Helvetica,sans-serif;font-weight:700;font-size:${storePt}pt;color:#334155;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(
+                p.companyName
+              )}</div>`
+            : ''
+        }
+        <div style="font-family:Arial,Helvetica,sans-serif;font-weight:700;font-size:${namePt}pt;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:0.4mm;">${escapeHtml(
+          p.productName
+        )}</div>
+      </div>
+      ${barcodeBlock}
+      <div style="flex-shrink:0;">
+        ${
+          p.showPrice
+            ? `<div style="display:flex;align-items:baseline;justify-content:space-between;gap:1mm;border-top:0.15mm solid #cbd5e1;padding-top:0.5mm;font-family:'Courier New',Courier,monospace;">
+                <span style="font-size:${pricePt}pt;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(
+                  p.mrpText
+                )}</span>
+                <span style="font-size:${pricePt + 0.4}pt;font-weight:700;color:#000000;white-space:nowrap;">${escapeHtml(
+                  p.priceText
+                )}</span>
+              </div>`
+            : ''
+        }
+        ${
+          p.showBatchExpiry && (p.batchText || p.expiryText)
+            ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:1mm;font-family:'Courier New',Courier,monospace;font-size:${batchPt}pt;color:#1e293b;margin-top:0.3mm;">
+                <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(
+                  p.batchText
+                )}</span>
+                <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(
+                  p.expiryText
+                )}</span>
+              </div>`
+            : ''
+        }
+      </div>
+    </div>
+  `;
+
+  const pagesHtml: string[] = [];
+  for (let start = 0; start < p.copies; start += labelsPerPage) {
+    const count = Math.min(labelsPerPage, p.copies - start);
+    const cards = Array.from({ length: count }, () => labelCardHtml).join('');
+    pagesHtml.push(`
+      <div style="box-sizing:border-box;width:${pageWidthMm}mm;min-height:${
+        p.isSheet ? `${pageHeightMm}mm` : 'auto'
+      };padding:${p.margins.top}mm ${p.margins.right}mm ${p.margins.bottom}mm ${
+        p.margins.left
+      }mm;background:#ffffff;page-break-after:${
+        start + labelsPerPage < p.copies ? 'always' : 'auto'
+      };">
+        <div style="display:grid;grid-template-columns:repeat(${p.perRow}, ${
+          p.labelWidthMm
+        }mm);gap:${p.gapMm}mm;align-content:start;justify-content:start;">
+          ${cards}
+        </div>
+      </div>
+    `);
+  }
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(p.filename)}</title>
+  <style>
+    @page {
+      size: ${pageWidthMm}mm ${pageHeightMm}mm;
+      margin: 0;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: ${pageWidthMm}mm;
+      background: #ffffff;
+      color: #000000;
+    }
+  </style>
+</head>
+<body>
+  ${pagesHtml.join('')}
+</body>
+</html>`;
+
+  return { html, pageWidthMm, pageHeightMm };
 }
 
 function fitTextToWidth(doc: jsPDF, text: string, maxWidthMm: number): string {
@@ -689,7 +708,6 @@ export function buildBarcodeLabelsPdf(p: BarcodePdfPayload): {
         doc.text(t.text, offX + t.x * scale, offY + t.y * scale, { align: t.align });
       }
     } else {
-      // Fallback text only if SVG ref was unavailable
       doc.setFont('courier', 'bold');
       doc.setFontSize(8);
       doc.setTextColor(0, 0, 0);
@@ -707,192 +725,4 @@ export function buildBarcodeLabelsPdf(p: BarcodePdfPayload): {
     filename: p.filename.endsWith('.pdf') ? p.filename : `${p.filename}.pdf`,
     base64Pdf,
   };
-}
-
-/**
- * Downloads a zero-dependency Node.js local PC Printer Bridge script (`pos-printer-bridge.mjs`).
- * When run on the store's Windows / macOS / Linux PC (`node pos-printer-bridge.mjs`),
- * the browser POS automatically lists ONLY real Ready driver printers connected to that PC
- * and prints received PDF label jobs silently & directly to the selected driver printer.
- */
-export function downloadPCPrinterBridgeScript(): void {
-  const scriptContent = `#!/usr/bin/env node
-/**
- * Grafino POS — Local PC Direct Printer Bridge (Zero Dependencies, Node 18+)
- *
- * Run on the Windows, macOS, or Linux PC connected to your thermal/office printers:
- *   node pos-printer-bridge.mjs
- *
- * Endpoints on http://127.0.0.1:17890:
- *   GET  /printers  -> Lists ONLY Ready / Online OS driver printers
- *   POST /print     -> Prints exact-millimeter PDF directly to the selected driver printer (no dialog)
- */
-import http from 'node:http';
-import os from 'node:os';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const execFileAsync = promisify(execFile);
-const PORT = 17890;
-const HOST = '127.0.0.1';
-
-async function listReadyPrinters() {
-  const platform = os.platform();
-  if (platform === 'win32') {
-    const psCmd = [
-      'Get-Printer |',
-      'Where-Object { $_.WorkOffline -eq $false -and ($_.PrinterStatus -eq "Normal" -or $_.PrinterStatus -eq 0 -or $_.PrinterStatus -eq "Idle") } |',
-      'Select-Object Name,DriverName,PortName,Default |',
-      'ConvertTo-Json -Compress',
-    ].join(' ');
-    const { stdout } = await execFileAsync('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      psCmd,
-    ]);
-    const trimmed = stdout.trim();
-    if (!trimmed) return [];
-    const parsed = JSON.parse(trimmed);
-    const items = Array.isArray(parsed) ? parsed : [parsed];
-    return items
-      .filter((p) => p && p.Name)
-      .map((p) => ({
-        name: String(p.Name),
-        driverName: p.DriverName ? String(p.DriverName) : undefined,
-        portName: p.PortName ? String(p.PortName) : undefined,
-        isDefault: Boolean(p.Default),
-        status: 'ready',
-      }));
-  }
-
-  let defaultPrinter = '';
-  try {
-    const defOut = await execFileAsync('lpstat', ['-d']);
-    const match = defOut.stdout.match(/destination:\\s*(.+)/i);
-    if (match) defaultPrinter = match[1].trim();
-  } catch {
-    // ignore if no default set
-  }
-
-  const { stdout } = await execFileAsync('lpstat', ['-p']);
-  const printers = [];
-  for (const line of stdout.split(/\\r?\\n/)) {
-    const match = line.match(/^printer\\s+(\\S+)\\s+(.+)$/i);
-    if (!match) continue;
-    const name = match[1];
-    const rest = match[2].toLowerCase();
-    const isReady =
-      (rest.includes('idle') || rest.includes('ready') || rest.includes('enabled')) &&
-      !rest.includes('disabled') &&
-      !rest.includes('offline');
-    if (isReady) {
-      printers.push({
-        name,
-        driverName: 'CUPS Driver',
-        isDefault: name === defaultPrinter,
-        status: 'ready',
-      });
-    }
-  }
-  return printers;
-}
-
-async function printPdfDirectly({ printerName, pdfBase64, jobName }) {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'grafino-pos-print-'));
-  const pdfPath = path.join(tmpDir, 'labels.pdf');
-  await fs.writeFile(pdfPath, Buffer.from(pdfBase64, 'base64'));
-
-  try {
-    if (os.platform() === 'win32') {
-      const safePrinter = printerName.replace(/'/g, "''");
-      const safePdf = pdfPath.replace(/'/g, "''");
-      await execFileAsync('powershell.exe', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        \`Start-Process -FilePath '\${safePdf}' -Verb PrintTo -ArgumentList '"\${safePrinter}"' -WindowStyle Hidden\`,
-      ]);
-    } else {
-      await execFileAsync('lp', ['-d', printerName, '-t', jobName || 'POS Labels', pdfPath]);
-    }
-  } finally {
-    setTimeout(() => {
-      fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    }, 15000);
-  }
-}
-
-function setCorsHeaders(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
-  res.setHeader('Access-Control-Allow-Private-Network', 'true');
-}
-
-const server = http.createServer(async (req, res) => {
-  setCorsHeaders(res);
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204);
-    res.end();
-    return;
-  }
-
-  if (req.method === 'GET' && req.url === '/printers') {
-    try {
-      const printers = await listReadyPrinters();
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, platform: os.platform(), printers }));
-    } catch (err) {
-      res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err), printers: [] }));
-    }
-    return;
-  }
-
-  if (req.method === 'POST' && req.url === '/print') {
-    let body = '';
-    req.on('data', (chunk) => {
-      body += chunk;
-    });
-    req.on('end', async () => {
-      try {
-        const payload = JSON.parse(body || '{}');
-        if (!payload.printerName || !payload.pdfBase64) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: 'printerName and pdfBase64 are required' }));
-          return;
-        }
-        await printPdfDirectly(payload);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true }));
-      } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
-      }
-    });
-    return;
-  }
-
-  res.writeHead(404, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ ok: false, error: 'Not found' }));
-});
-
-server.listen(PORT, HOST, () => {
-  console.log(\`Grafino POS Direct Printer Bridge running at http://\${HOST}:\${PORT}\`);
-  console.log('Keep this terminal open to auto-detect Ready PC printers and direct-print without print popups.');
-});
-`;
-
-  const blob = new Blob([scriptContent], { type: 'text/javascript;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'pos-printer-bridge.mjs';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
 }

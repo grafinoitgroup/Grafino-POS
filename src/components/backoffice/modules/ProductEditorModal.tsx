@@ -422,7 +422,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label htmlFor="pe-cost" className="block text-slate-700 mb-1">
-                  Purchase Cost Price ($)
+                  Purchase Cost Price (PKR)
                 </label>
                 <input
                   id="pe-cost"
@@ -451,7 +451,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({
 
               <div>
                 <label htmlFor="pe-retail" className="block text-slate-700 mb-1">
-                  Retail Sell Price ($)
+                  Retail Sell Price (PKR)
                 </label>
                 <input
                   id="pe-retail"
@@ -466,7 +466,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({
 
               <div>
                 <label htmlFor="pe-mrp" className="block text-slate-700 mb-1">
-                  MRP / List Price ($)
+                  MRP / List Price (PKR)
                 </label>
                 <input
                   id="pe-mrp"
@@ -483,7 +483,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({
 
               <div>
                 <label htmlFor="pe-wholesale" className="block text-slate-700 mb-1">
-                  Wholesale Tier Price ($)
+                  Wholesale Tier Price (PKR)
                 </label>
                 <input
                   id="pe-wholesale"
@@ -500,7 +500,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({
 
               <div>
                 <label htmlFor="pe-vip" className="block text-slate-700 mb-1">
-                  VIP Tier Price ($)
+                  VIP Tier Price (PKR)
                 </label>
                 <input
                   id="pe-vip"

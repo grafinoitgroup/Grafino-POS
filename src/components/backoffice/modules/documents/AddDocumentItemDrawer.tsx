@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Calendar, Check, Package, X } from 'lucide-react';
 import type { Discount, DocumentLineItem, Product } from '../../../../types/pos';
 import { computeDocumentLine } from '../../../../utils/documentsEngine';
-import { getActiveCurrencySymbol, roundMoney } from '../../../../utils/posEngine';
+import { formatMoney, roundMoney } from '../../../../utils/posEngine';
 
 interface AddDocumentItemDrawerProps {
   product: Product;
@@ -14,9 +14,7 @@ interface AddDocumentItemDrawerProps {
 }
 
 function formatCur(val: number): string {
-  const sym = getActiveCurrencySymbol();
-  const sign = val < 0 ? '-' : '';
-  return `${sign}${sym}${Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return formatMoney(val);
 }
 
 export const AddDocumentItemDrawer: React.FC<AddDocumentItemDrawerProps> = ({
@@ -262,7 +260,7 @@ export const AddDocumentItemDrawer: React.FC<AddDocumentItemDrawerProps> = ({
                 className="w-full h-10 px-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-900"
               >
                 <option value="percent">Percent (%)</option>
-                <option value="fixed">Fixed ($)</option>
+                <option value="fixed">Fixed (PKR)</option>
               </select>
             </div>
             <div className="col-span-7">

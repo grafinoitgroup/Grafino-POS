@@ -20,7 +20,8 @@
     },
     "files": [
       "dist/**/*",
-      "electron/**/*"
+      "electron/**/*",
+      "electron/preload.cjs"
     ],
     "win": {
       "target": "nsis"

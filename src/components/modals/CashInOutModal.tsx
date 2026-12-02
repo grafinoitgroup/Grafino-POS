@@ -96,7 +96,7 @@ export const CashInOutModal: React.FC<CashInOutModalProps> = ({ onClose }) => {
 
             <div>
               <label htmlFor="modal-cash-amt" className="block text-xs text-slate-700 mb-1">
-                Amount ($)
+                Amount (PKR)
               </label>
               <input
                 id="modal-cash-amt"

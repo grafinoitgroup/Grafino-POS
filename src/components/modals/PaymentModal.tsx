@@ -271,7 +271,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     setValidationError(null);
     const clean = roundMoney(amount);
     if (clean <= 0) {
-      setValidationError('Enter an amount greater than $0.00.');
+      setValidationError(`Enter an amount greater than ${formatMoney(0)}.`);
       return null;
     }
 
@@ -428,9 +428,16 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         ? 'A4'
         : '80 mm';
   const configuredPrinterLabel =
-    settings.receiptPrinterId && settings.receiptPrinterId !== 'pdf'
-      ? settings.receiptPrinterName || settings.receiptPrinterId.replace(/^(pc:|usb:)/, '')
-      : 'Save as PDF';
+    settings.receiptPrinterId &&
+    settings.receiptPrinterId !== 'pdf' &&
+    settings.receiptPrinterId !== 'default'
+      ? settings.receiptPrinterName ||
+        settings.receiptPrinterId.replace(/^(win:|pc:|usb:)/, '')
+      : typeof window !== 'undefined' && window.electronPOS?.isDesktop
+        ? settings.receiptPrinterId === 'pdf'
+          ? 'Save as PDF'
+          : 'Default Windows Printer'
+        : 'Browser Print';
 
   const handleDirectPrintReceipt = useCallback(async () => {
     if (!completedSale || printingReceipt) return;
@@ -445,16 +452,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         barcodeSvgEl: svgEl,
       });
 
-      if (result.mode === 'pc-bridge' || result.mode === 'webusb') {
+      if (!result.ok) {
+        showToast('error', result.error || 'Unable to print receipt.');
+      } else if (result.mode === 'electron') {
         showToast(
           'success',
-          `Receipt (${configuredPaperLabel}) sent directly to ${result.printerName}`
+          `Receipt (${configuredPaperLabel}) printed silently to ${result.printerName}`
         );
-      } else if (result.mode === 'pdf-fallback') {
-        showToast(
-          'warning',
-          `Printer "${result.printerName}" is not reachable. Saved receipt PDF (${result.filename}) instead.`
-        );
+      } else if (result.mode === 'browser-print') {
+        showToast('success', `Prepared ${configuredPaperLabel} receipt for browser printing`);
       } else {
         showToast(
           'success',
@@ -954,7 +960,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                           </div>
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                              Udhar Credit Limit ($)
+                              Udhar Credit Limit (PKR)
                             </label>
                             <input
                               type="number"
@@ -1079,7 +1085,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   htmlFor="payment-tender-input"
                   className="block text-xs font-semibold text-slate-700"
                 >
-                  Tender Amount ($) —{' '}
+                  Tender Amount (PKR) -{' '}
                   <span className="text-[#2563EB]">
                     {enabledMethods.find((m) => m.code === selectedMethod)?.name ?? selectedMethod}
                   </span>
@@ -1136,14 +1142,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 >
                   Exact {formatMoney(summary.remainingDue)}
                 </button>
-                {[5, 10, 20, 50, 100].map((bill) => (
+                {[100, 500, 1000, 2000, 5000].map((bill) => (
                   <button
                     key={bill}
                     type="button"
                     onClick={() => handleQuickCash(bill)}
-                    className="h-10 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 font-mono tabular-nums text-sm font-semibold text-slate-900 cursor-pointer"
+                    className="h-10 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 font-mono tabular-nums text-xs font-semibold text-slate-900 cursor-pointer"
                   >
-                    ${bill}
+                    Rs. {bill.toLocaleString('en-PK')}
                   </button>
                 ))}
               </div>

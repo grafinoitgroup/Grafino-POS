@@ -4,9 +4,9 @@ import {
   Check,
   CheckCircle2,
   Columns3,
-  Download,
   FileDown,
   Info,
+  Monitor,
   Printer,
   RefreshCw,
   RotateCcw,
@@ -14,21 +14,17 @@ import {
   Search,
   Tag,
   Type,
-  Usb,
   ZoomIn,
 } from 'lucide-react';
 import { usePOS } from '../../../context/POSContext';
 import { formatMoney, isValidEan13 } from '../../../utils/posEngine';
 import {
+  buildBarcodeLabelsHtml,
   buildBarcodeLabelsPdf,
-  DEFAULT_BRIDGE_URL,
-  downloadPCPrinterBridgeScript,
-  fetchReadyPCPrinters,
-  getPairedWebUsbPrinters,
-  isWebUsbSupported,
-  requestWebUsbPrinter,
-  sendDirectWebUsbBarcodeJob,
-  sendPdfJobToPCBridge,
+  getDesktopPrinters,
+  isElectronDesktop,
+  normalizePrinterDeviceName,
+  printStandaloneHtml,
   type DetectedPCPrinter,
 } from '../../../utils/printerBridge';
 import { BarcodeSvg, resolveBarcodeFormat } from '../../print/BarcodeSvg';
@@ -71,7 +67,6 @@ interface SavedBarcodePrintSettings {
   gapMm: number;
   margins: MarginSettings;
   printerId: string;
-  bridgeUrl: string;
   copies: number;
   showStoreName: boolean;
   showPrice: boolean;
@@ -169,8 +164,7 @@ const DEFAULT_SETTINGS: SavedBarcodePrintSettings = {
   perRow: 1,
   gapMm: 2,
   margins: { top: 2, right: 2, bottom: 2, left: 2 },
-  printerId: 'pdf',
-  bridgeUrl: DEFAULT_BRIDGE_URL,
+  printerId: 'default',
   copies: 6,
   showStoreName: true,
   showPrice: true,
@@ -206,11 +200,14 @@ function loadSavedSettings(): SavedBarcodePrintSettings {
 
     const savedPrinterId =
       typeof parsed.printerId === 'string' &&
-      (parsed.printerId === 'pdf' ||
-        parsed.printerId.startsWith('pc:') ||
-        parsed.printerId.startsWith('usb:'))
-        ? parsed.printerId
-        : 'pdf';
+      (parsed.printerId === 'default' ||
+        parsed.printerId === 'pdf' ||
+        parsed.printerId.startsWith('win:') ||
+        parsed.printerId.startsWith('pc:'))
+        ? parsed.printerId.startsWith('pc:')
+          ? `win:${parsed.printerId.slice(3)}`
+          : parsed.printerId
+        : 'default';
 
     return {
       paperId,
@@ -225,10 +222,6 @@ function loadSavedSettings(): SavedBarcodePrintSettings {
         left: sanitizeNumber(parsed.margins?.left, paper.defaultMargins.left, 0, 50),
       },
       printerId: savedPrinterId,
-      bridgeUrl:
-        typeof parsed.bridgeUrl === 'string' && parsed.bridgeUrl.trim()
-          ? parsed.bridgeUrl.trim()
-          : DEFAULT_BRIDGE_URL,
       copies: Math.round(sanitizeNumber(parsed.copies, DEFAULT_SETTINGS.copies, 1, 100)),
       showStoreName:
         typeof parsed.showStoreName === 'boolean'
@@ -281,80 +274,63 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
   const [autoSavedPulse, setAutoSavedPulse] = useState(false);
   const [previewZoom, setPreviewZoom] = useState<number>(100);
 
-  // Real detected PC/laptop printers (zero dummy printers)
+  // Native Electron Windows printers (when running inside Grafino POS Desktop .exe)
+  const desktopMode = isElectronDesktop();
   const [detectedPrinters, setDetectedPrinters] = useState<DetectedPCPrinter[]>([]);
-  const [bridgeConnected, setBridgeConnected] = useState<boolean>(false);
-  const [bridgePlatform, setBridgePlatform] = useState<string | undefined>(undefined);
   const [scanningPrinters, setScanningPrinters] = useState<boolean>(false);
-  const [showBridgeSetup, setShowBridgeSetup] = useState<boolean>(false);
   const [printingNow, setPrintingNow] = useState<boolean>(false);
 
   const sampleBarcodeRef = useRef<HTMLDivElement | null>(null);
 
   const scanRealPrinters = useCallback(
     async (silent = false) => {
+      if (!desktopMode) {
+        setDetectedPrinters([]);
+        if (!silent) {
+          showToast(
+            'info',
+            'Running in web browser mode. Printing uses your browser print dialog automatically.'
+          );
+        }
+        return;
+      }
+
       setScanningPrinters(true);
       try {
-        const [bridgeRes, usbPrinters] = await Promise.all([
-          fetchReadyPCPrinters(settings.bridgeUrl),
-          getPairedWebUsbPrinters(),
-        ]);
-
-        setBridgeConnected(bridgeRes.connected);
-        setBridgePlatform(bridgeRes.platform);
-
-        const combined: DetectedPCPrinter[] = [...bridgeRes.printers, ...usbPrinters];
-        setDetectedPrinters(combined);
+        const printers = await getDesktopPrinters();
+        setDetectedPrinters(printers);
 
         setSettings((prev) => {
           if (
+            prev.printerId !== 'default' &&
             prev.printerId !== 'pdf' &&
-            !combined.some((p) => p.id === prev.printerId)
+            !printers.some((p) => p.id === prev.printerId)
           ) {
-            return { ...prev, printerId: 'pdf' };
+            return { ...prev, printerId: 'default' };
           }
           return prev;
         });
 
         if (!silent) {
-          if (combined.length > 0) {
+          if (printers.length > 0) {
             showToast(
               'success',
-              `Found ${combined.length} Ready printer${combined.length === 1 ? '' : 's'} on this PC`
-            );
-          } else if (bridgeRes.connected) {
-            showToast(
-              'warning',
-              'PC Printer Bridge connected, but no Ready/Online printers were found in your OS'
+              `Loaded ${printers.length} installed Windows printer${printers.length === 1 ? '' : 's'}`
             );
           } else {
-            showToast(
-              'info',
-              'No PC Printer connected. Clicking Save as PDF will download your exact millimeter barcode PDF directly.'
-            );
+            showToast('info', 'No Windows printers were returned by the system.');
           }
         }
       } finally {
         setScanningPrinters(false);
       }
     },
-    [settings.bridgeUrl, showToast]
+    [desktopMode, showToast]
   );
 
   useEffect(() => {
     void scanRealPrinters(true);
   }, [scanRealPrinters]);
-
-  const handleConnectUsbPrinter = async () => {
-    const dev = await requestWebUsbPrinter();
-    if (!dev) return;
-    setDetectedPrinters((prev) => {
-      const exists = prev.some((p) => p.id === dev.id);
-      return exists ? prev : [...prev, dev];
-    });
-    setSettings((prev) => ({ ...prev, printerId: dev.id }));
-    showToast('success', `Connected USB printer: ${dev.name}`);
-  };
 
   useEffect(() => {
     if (initialProductId && products.some((p) => p.id === initialProductId)) {
@@ -596,13 +572,11 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
   const handleResetDefaults = () => {
     setSettings({
       ...DEFAULT_SETTINGS,
-      bridgeUrl: settings.bridgeUrl,
     });
   };
 
-  const handlePrint = async () => {
-    if (!activeProduct) return;
-
+  const buildCurrentBarcodePayload = () => {
+    if (!activeProduct) return null;
     const svgEl = sampleBarcodeRef.current?.querySelector('svg') ?? null;
     const safeSku = (activeProduct.sku || 'item').replace(/[^a-zA-Z0-9_-]/g, '');
     const jobTitle = `Barcode_${safeSku}_${paper.id}_${clampedLabelWidthMm}x${clampedLabelHeightMm}mm`;
@@ -612,7 +586,7 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
     const batchText = effectiveBatchNum ? `B:${effectiveBatchNum}` : '';
     const expiryText = effectiveExpiry ? `EXP:${effectiveExpiry}` : '';
 
-    const { doc, filename, base64Pdf } = buildBarcodeLabelsPdf({
+    return {
       filename: `${jobTitle}.pdf`,
       paperWidthMm: paper.widthMm,
       isSheet: paper.isSheet,
@@ -637,81 +611,69 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
       productNameSizePt: settings.productNameSize,
       priceFontSizePt: settings.priceFontSize,
       svgElement: svgEl,
-    });
+    };
+  };
 
-    // Mode 1: Direct silent print via Local PC Printer Bridge
-    if (selectedDetectedPrinter && selectedDetectedPrinter.source === 'pc-bridge') {
-      setPrintingNow(true);
-      try {
-        const res = await sendPdfJobToPCBridge({
-          bridgeUrl: settings.bridgeUrl,
-          printerName: selectedDetectedPrinter.name,
-          pdfBase64: base64Pdf,
-          paperWidthMm: paper.widthMm,
-          isA4: paper.isSheet,
-          jobName: jobTitle,
-        });
-        if (res.ok) {
-          showToast(
-            'success',
-            `Direct-printed ${settings.copies} label(s) to "${selectedDetectedPrinter.name}"`
-          );
-          return;
-        }
-        doc.save(filename);
-        showToast(
-          'warning',
-          `Printer "${selectedDetectedPrinter.name}" not reachable. Saved directly as PDF (${filename}).`
-        );
-        return;
-      } finally {
-        setPrintingNow(false);
-      }
-    }
-
-    // Mode 2: Direct raw ESC/POS print via WebUSB
-    if (selectedDetectedPrinter && selectedDetectedPrinter.source === 'webusb') {
-      setPrintingNow(true);
-      try {
-        const usbRes = await sendDirectWebUsbBarcodeJob({
-          printerId: selectedDetectedPrinter.id,
-          barcodeValue: effectiveBarcodeValue,
-          isEan13: isEan13Valid,
-          companyName: storeSettings.companyName,
-          productName: activeProduct.name,
-          mrpText,
-          priceText,
-          batchText,
-          expiryText,
-          copies: settings.copies,
-          showStoreName: settings.showStoreName,
-          showPrice: settings.showPrice,
-          showBatchExpiry: settings.showBatchExpiry && hasBatchOrExpiry,
-        });
-        if (usbRes.ok) {
-          showToast(
-            'success',
-            `Direct-printed ${settings.copies} label(s) to USB printer "${selectedDetectedPrinter.name}"`
-          );
-          return;
-        }
-        doc.save(filename);
-        showToast(
-          'warning',
-          `USB printer unavailable (${usbRes.error}). Saved directly as PDF (${filename}).`
-        );
-        return;
-      } finally {
-        setPrintingNow(false);
-      }
-    }
-
-    // Mode 3: Default / No Printer Connected -> Direct exact-millimeter PDF download
+  const handleDownloadPdf = () => {
+    const payload = buildCurrentBarcodePayload();
+    if (!payload) return;
+    const { doc, filename } = buildBarcodeLabelsPdf(payload);
     doc.save(filename);
     showToast(
       'success',
       `Saved ${settings.copies} barcode label(s) directly as PDF (${filename})`
     );
+  };
+
+  const handlePrint = async () => {
+    const payload = buildCurrentBarcodePayload();
+    if (!payload) return;
+
+    // Explicit Save as PDF selection
+    if (settings.printerId === 'pdf') {
+      handleDownloadPdf();
+      return;
+    }
+
+    const { html, pageWidthMm, pageHeightMm } = buildBarcodeLabelsHtml(payload);
+    const configuredId =
+      settings.printerId !== 'default'
+        ? settings.printerId
+        : storeSettings.barcodePrinterId || 'default';
+    const targetDeviceName =
+      selectedDetectedPrinter?.name ||
+      (configuredId.startsWith('win:')
+        ? configuredId.slice(4)
+        : normalizePrinterDeviceName(configuredId));
+
+    setPrintingNow(true);
+    try {
+      const res = await printStandaloneHtml({
+        html,
+        printerName: targetDeviceName,
+        pageWidthMm,
+        pageHeightMm,
+      });
+
+      if (!res.ok) {
+        showToast('error', res.error || 'Unable to print barcode labels.');
+        return;
+      }
+
+      if (res.mode === 'electron') {
+        showToast(
+          'success',
+          `Printed ${settings.copies} label(s) silently to "${res.printerName}"`
+        );
+      } else {
+        showToast(
+          'success',
+          `Prepared ${settings.copies} barcode label(s) for browser printing`
+        );
+      }
+    } finally {
+      setPrintingNow(false);
+    }
   };
 
   const totalRows = Math.ceil(settings.copies / effectivePerRow);
@@ -814,22 +776,35 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
           </button>
           <button
             type="button"
+            data-testid="btn-save-labels-pdf"
+            onClick={handleDownloadPdf}
+            className="h-8 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            <span>Save PDF</span>
+          </button>
+          <button
+            type="button"
             data-testid="btn-print-labels"
             disabled={printingNow}
             onClick={() => void handlePrint()}
             className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white font-display font-bold text-xs inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
           >
-            {selectedDetectedPrinter ? (
-              <Printer className="w-3.5 h-3.5" />
-            ) : (
+            {settings.printerId === 'pdf' ? (
               <FileDown className="w-3.5 h-3.5" />
+            ) : (
+              <Printer className="w-3.5 h-3.5" />
             )}
             <span>
               {printingNow
-                ? 'Direct Printing...'
-                : selectedDetectedPrinter
-                  ? `Direct Print (${selectedDetectedPrinter.name})`
-                  : `Save as PDF (${settings.copies} · ${paper.label})`}
+                ? 'Printing...'
+                : settings.printerId === 'pdf'
+                  ? `Save as PDF (${settings.copies} · ${paper.label})`
+                  : selectedDetectedPrinter
+                    ? `Print Silently (${selectedDetectedPrinter.name})`
+                    : desktopMode
+                      ? `Print Silently (${settings.copies} · ${paper.label})`
+                      : `Print Labels (${settings.copies} · ${paper.label})`}
             </span>
           </button>
         </div>
@@ -968,25 +943,14 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
           </div>
         </div>
 
-        {/* Component 2: PC / Laptop Printer Selection (Formatted Horizontally) */}
+        {/* Component 2: Desktop / Browser Printer Selection */}
         <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-3 shadow-xs flex flex-col justify-between gap-2">
           <div className="flex items-center justify-between gap-1.5">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
               <Printer className="w-3.5 h-3.5 text-[#2563EB]" />
               <span>Printer Selection</span>
             </div>
-            <div className="flex items-center gap-1">
-              {isWebUsbSupported() && (
-                <button
-                  type="button"
-                  data-testid="btn-connect-usb-printer"
-                  onClick={() => void handleConnectUsbPrinter()}
-                  className="px-2 py-0.5 rounded bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Usb className="w-3 h-3" />
-                  <span>USB</span>
-                </button>
-              )}
+            {desktopMode && (
               <button
                 type="button"
                 data-testid="btn-scan-pc-printers"
@@ -995,9 +959,9 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
                 className="px-2 py-0.5 rounded bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] border border-blue-200 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
               >
                 <RefreshCw className={`w-3 h-3 ${scanningPrinters ? 'animate-spin' : ''}`} />
-                <span>{scanningPrinters ? 'Scanning...' : 'Scan PC Printers'}</span>
+                <span>{scanningPrinters ? 'Refreshing...' : 'Refresh Printers'}</span>
               </button>
-            </div>
+            )}
           </div>
 
           <select
@@ -1009,64 +973,35 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
             }
             className="w-full h-8 px-2.5 rounded-lg bg-slate-50 border border-slate-300 text-slate-900 font-semibold text-xs"
           >
-            <option value="pdf">Save as PDF (Default · Direct Download)</option>
+            <option value="default">
+              {desktopMode ? 'Default Windows Printer (Silent)' : 'Browser Print Dialog (Default)'}
+            </option>
             {detectedPrinters.map((pr) => (
               <option key={pr.id} value={pr.id}>
-                {pr.name} · Ready ({pr.source === 'pc-bridge' ? pr.driverName || 'PC Driver' : 'USB'})
+                {pr.name}
+                {pr.isDefault ? ' (Default)' : ''}
               </option>
             ))}
+            <option value="pdf">Save as PDF (Direct Download)</option>
           </select>
 
-          {bridgeConnected ? (
+          {desktopMode ? (
             <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] text-emerald-800 flex items-center justify-between gap-2">
               <div className="font-semibold flex items-center gap-1.5 min-w-0 truncate">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
-                  PC Bridge Connected ({bridgePlatform || 'Local PC'}) ·{' '}
-                  {detectedPrinters.filter((p) => p.source === 'pc-bridge').length} Ready
+                  Windows Desktop Mode · {detectedPrinters.length} printer
+                  {detectedPrinters.length === 1 ? '' : 's'} ready
                 </span>
               </div>
-              <span className="text-emerald-700 shrink-0">Direct silent print</span>
+              <span className="text-emerald-700 shrink-0">Zero-popup silent print</span>
             </div>
           ) : (
-            <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[10px] text-slate-600 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <span>
-                  <strong className="text-slate-800">No PC Printer:</strong> Direct exact-mm{' '}
-                  <strong>.pdf</strong> download
-                </span>
-                <button
-                  type="button"
-                  data-testid="btn-toggle-bridge-setup"
-                  onClick={() => setShowBridgeSetup((v) => !v)}
-                  className="font-bold text-[#2563EB] hover:text-[#1D4ED8] cursor-pointer shrink-0"
-                >
-                  {showBridgeSetup ? 'Hide Setup' : 'Connect PC Driver Bridge'}
-                </button>
-              </div>
-
-              {showBridgeSetup && (
-                <div className="p-2 rounded-lg bg-white border border-slate-200 flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="btn-download-bridge"
-                    onClick={() => {
-                      downloadPCPrinterBridgeScript();
-                      showToast(
-                        'success',
-                        'Downloaded pos-printer-bridge.mjs. Run "node pos-printer-bridge.mjs" on your PC then click Scan PC Printers.'
-                      );
-                    }}
-                    className="h-7 px-2.5 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold text-[10px] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>Download pos-printer-bridge.mjs</span>
-                  </button>
-                  <code className="px-2 py-1 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] text-slate-800">
-                    node pos-printer-bridge.mjs
-                  </code>
-                </div>
-              )}
+            <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[10px] text-slate-600 flex items-center gap-1.5">
+              <Monitor className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+              <span>
+                Web Browser mode prints cleanly via browser dialog or <strong>Save PDF</strong>.
+              </span>
             </div>
           )}
         </div>

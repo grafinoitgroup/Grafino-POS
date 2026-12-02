@@ -274,6 +274,9 @@ test('generateBarcodePattern returns deterministic alternating bar widths', () =
 });
 
 test('multi-store auth authenticates Super Admin, Store Owners, and blocks suspended stores', () => {
+  assert.equal(SUPER_ADMIN_CREDENTIALS.email, 'fkid.hnd11@gmail.com');
+  assert.equal(SUPER_ADMIN_CREDENTIALS.password, '123456');
+  assert.equal(SUPER_ADMIN_CREDENTIALS.uid, 'vwd7oT32TndttcPEos5qasJP4cY2');
   const superRes = authenticateAccountByEmailPassword(
     SUPER_ADMIN_CREDENTIALS.email,
     SUPER_ADMIN_CREDENTIALS.password,
@@ -281,7 +284,11 @@ test('multi-store auth authenticates Super Admin, Store Owners, and blocks suspe
     SEED_STORES
   );
   assert.equal(superRes.ok, true);
-  if (superRes.ok) assert.equal(superRes.kind, 'super_admin');
+  if (superRes.ok && superRes.kind === 'super_admin') {
+    assert.equal(superRes.uid, 'vwd7oT32TndttcPEos5qasJP4cY2');
+  } else {
+    assert.fail('Expected super_admin auth result');
+  }
 
   const ownerRes = authenticateAccountByEmailPassword(
     'owner@grafinopos.com',
@@ -748,12 +755,12 @@ test('MAJOR_CURRENCIES includes Rs. (PKR), USD, INR, EUR, GBP, AED, SAR and sync
     assert.ok(codes.has(required), `Missing major currency ${required}`);
   }
   const pkr = MAJOR_CURRENCIES.find((c) => c.code === 'PKR')!;
-  assert.equal(pkr.symbol, 'Rs. ');
+  assert.equal(pkr.symbol, 'Rs.');
 
   const prev = getActiveCurrencySymbol();
   try {
     setActiveCurrencySymbol(pkr.symbol);
-    assert.equal(formatMoney(1250.5), 'Rs. 1250.50');
+    assert.equal(formatMoney(1250.5), 'Rs. 1,250.50');
     assert.equal(formatMoney(-45), '-Rs. 45.00');
     assert.equal(fmtReportMoney(1250.5), 'Rs. 1,250.50');
 

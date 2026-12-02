@@ -614,17 +614,17 @@ export const POSRegisterView: React.FC = () => {
               <div className="flex items-center justify-between text-sm text-slate-600">
                 <span>Subtotal</span>
                 <span className="font-medium tabular-nums">
-                  {cartTotals.subtotalAfterItemDiscounts.toFixed(2)}
+                  {formatMoney(cartTotals.subtotalAfterItemDiscounts)}
                 </span>
               </div>
               <div className="flex items-center justify-between text-sm text-slate-600">
                 <span>Tax</span>
-                <span className="font-medium tabular-nums">{cartTotals.taxTotal.toFixed(2)}</span>
+                <span className="font-medium tabular-nums">{formatMoney(cartTotals.taxTotal)}</span>
               </div>
               <div className="border-t border-dashed border-slate-300 pt-2 flex items-baseline justify-between">
                 <span className="font-display font-bold text-lg text-slate-900">Total</span>
                 <span className="font-display font-bold text-3xl text-slate-900 tabular-nums tracking-tight">
-                  {cartTotals.grandTotal.toFixed(2)}
+                  {formatMoney(cartTotals.grandTotal)}
                 </span>
               </div>
             </div>

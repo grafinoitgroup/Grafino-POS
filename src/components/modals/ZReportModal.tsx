@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, FileBarChart2, Printer, X } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
-import { formatMoney, getActiveCurrencySymbol, roundMoney } from '../../utils/posEngine';
+import { formatMoney, roundMoney } from '../../utils/posEngine';
 
 interface ZReportModalProps {
   onClose: () => void;
@@ -181,7 +181,7 @@ export const ZReportModal: React.FC<ZReportModalProps> = ({ onClose }) => {
 
             <div>
               <label htmlFor="zmodal-counted" className="block text-xs text-slate-700 mb-1">
-                Physical Cash Counted in Drawer ({getActiveCurrencySymbol().trim()})
+                Physical Cash Counted in Drawer (PKR)
               </label>
               <input
                 id="zmodal-counted"
@@ -211,7 +211,7 @@ export const ZReportModal: React.FC<ZReportModalProps> = ({ onClose }) => {
 
             <div>
               <label htmlFor="zmodal-next-float" className="block text-xs text-slate-700 mb-1">
-                Next Shift Opening Float ({getActiveCurrencySymbol().trim()})
+                Next Shift Opening Float (PKR)
               </label>
               <input
                 id="zmodal-next-float"

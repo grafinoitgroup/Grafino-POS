@@ -58,6 +58,8 @@ import type {
   ZReportArchive,
 } from '../types/pos';
 import {
+  DEFAULT_CURRENCY_CODE,
+  DEFAULT_CURRENCY_SYMBOL,
   SUPER_ADMIN_CREDENTIALS,
   authenticateAccountByEmailPassword,
   authenticateStaffByPin,
@@ -68,6 +70,7 @@ import {
   formatQuantity,
   getDefaultPermissionsForRole,
   getStoreQuotaUsage,
+  isAuthorizedSuperAdminUser,
   resolveScannedInput,
   roundMoney,
   roundWeight,
@@ -492,7 +495,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [allBranches, setAllBranches] = useState<Branch[]>(SEED_BRANCHES);
   const [settings, setSettings] = useState<StoreSettings>(SEED_SETTINGS);
   // Keep global money formatters synced synchronously with active store settings
-  setActiveCurrencySymbol(settings.currencySymbol || '$');
+  setActiveCurrencySymbol(settings.currencySymbol || DEFAULT_CURRENCY_SYMBOL);
 
   // Active Cart State
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
@@ -601,9 +604,9 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const unsub = subscribeMasterShops((items) => {
       if (items.length > 0) setStores(items);
-    }, isMasterFirebaseConfigured);
+    }, isMasterFirebaseConfigured && isSuperAdmin);
     return () => unsub();
-  }, []);
+  }, [isSuperAdmin]);
 
   useEffect(() => {
     const unsub = subscribeMasterLicenseLogs((items) => {
@@ -698,7 +701,37 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (items.length > 0) setAllBranches(items);
       }),
       provider.subscribe<StoreSettings>('settings', (items) => {
-        if (items[0]) setSettings(items[0]);
+        const loaded = items[0];
+        if (!loaded) return;
+        const migrationKey = 'grafino_pos_pkr_migrated_v1';
+        let alreadyMigrated = false;
+        try {
+          alreadyMigrated = window.localStorage.getItem(migrationKey) === '1';
+        } catch {
+          alreadyMigrated = false;
+        }
+        const isLegacyUsd =
+          loaded.currencyCode === 'USD' ||
+          loaded.currencySymbol === '$' ||
+          !loaded.currencySymbol?.trim();
+        if (!alreadyMigrated && isLegacyUsd) {
+          const upgraded: StoreSettings = {
+            ...loaded,
+            currencyCode: DEFAULT_CURRENCY_CODE,
+            currencySymbol: DEFAULT_CURRENCY_SYMBOL,
+          };
+          try {
+            window.localStorage.setItem(migrationKey, '1');
+          } catch {
+            // ignore storage errors
+          }
+          setActiveCurrencySymbol(DEFAULT_CURRENCY_SYMBOL);
+          setSettings(upgraded);
+          void provider.upsert('settings', upgraded);
+          return;
+        }
+        setActiveCurrencySymbol(loaded.currencySymbol || DEFAULT_CURRENCY_SYMBOL);
+        setSettings(loaded);
       }),
     ];
 
@@ -781,13 +814,17 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const loginWithFirebase = useCallback(
     async (email: string, password: string) => {
       const user = await signInAdminWithEmail(email, password);
+      if (!isAuthorizedSuperAdminUser(user.uid, user.email)) {
+        await signOutAdmin();
+        throw new Error('This account is not authorized as Platform Super Admin.');
+      }
       setIsSuperAdmin(true);
-      setAdminEmail(user.email ?? email);
+      setAdminEmail(user.email ?? SUPER_ADMIN_CREDENTIALS.email);
       setActiveCashier({
-        id: user.uid || 'super-admin-root',
+        id: user.uid || SUPER_ADMIN_CREDENTIALS.uid,
         storeId: activeStore.id,
-        name: user.displayName || 'Grafino Super Admin',
-        email: user.email ?? email,
+        name: user.displayName || SUPER_ADMIN_CREDENTIALS.name,
+        email: user.email ?? SUPER_ADMIN_CREDENTIALS.email,
         role: 'super_admin',
         pin: '0000',
         active: true,
@@ -909,9 +946,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const localAuth = authenticateAccountByEmailPassword(email, password, allStaff, stores);
       if (localAuth.ok) {
         if (localAuth.kind === 'super_admin') {
+          let resolvedUid = localAuth.uid;
           if (isMasterFirebaseConfigured) {
             try {
-              await signInAdminWithEmail(email, password);
+              const fbUser = await signInAdminWithEmail(email, password);
+              if (fbUser?.uid) resolvedUid = fbUser.uid;
             } catch {
               // Allow local Super Admin session if Firebase Auth user is not yet created or offline
             }
@@ -919,7 +958,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setIsSuperAdmin(true);
           setAdminEmail(localAuth.email);
           setActiveCashier({
-            id: 'super-admin-root',
+            id: resolvedUid,
             storeId: activeStore.id,
             name: localAuth.name,
             email: localAuth.email,
@@ -1024,7 +1063,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsSuperAdmin(true);
     setAdminEmail(SUPER_ADMIN_CREDENTIALS.email);
     setActiveCashier({
-      id: 'super-admin-root',
+      id: SUPER_ADMIN_CREDENTIALS.uid,
       storeId: activeStore.id,
       name: SUPER_ADMIN_CREDENTIALS.name,
       email: SUPER_ADMIN_CREDENTIALS.email,
@@ -2976,9 +3015,19 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const saveSettings = useCallback(
     async (nextSettings: StoreSettings) => {
-      setActiveCurrencySymbol(nextSettings.currencySymbol || '$');
-      await provider.upsert('settings', nextSettings);
-      setSettings(nextSettings);
+      const normalized: StoreSettings = {
+        ...nextSettings,
+        currencyCode: nextSettings.currencyCode || DEFAULT_CURRENCY_CODE,
+        currencySymbol: nextSettings.currencySymbol?.trim() || DEFAULT_CURRENCY_SYMBOL,
+      };
+      try {
+        window.localStorage.setItem('grafino_pos_pkr_migrated_v1', '1');
+      } catch {
+        // ignore
+      }
+      setActiveCurrencySymbol(normalized.currencySymbol);
+      await provider.upsert('settings', normalized);
+      setSettings(normalized);
       showToast('success', 'Store settings saved');
     },
     [provider, showToast]

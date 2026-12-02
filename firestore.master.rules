@@ -7,8 +7,8 @@ rules_version = '2';
 //   Firestore Database -> Rules -> Paste & Publish
 //
 // Setup once in Firebase Console -> Authentication:
-//   Enable Email/Password sign-in and create your SuperAdmin user
-//   (e.g., fkid.hnd11@gmail.com), or add their UID under `superadmins/{uid}`.
+//   SuperAdmin user: fkid.hnd11@gmail.com (UID: vwd7oT32TndttcPEos5qasJP4cY2)
+//   Or add additional UIDs under `superadmins/{uid}`.
 //
 // Strict Data Routing:
 //   - Master DB stores ONLY `shops/{shopCode}` and `licensing_logs/{logId}`.
@@ -24,6 +24,7 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return isSignedIn() && (
+        request.auth.uid == 'vwd7oT32TndttcPEos5qasJP4cY2' ||
         request.auth.token.superAdmin == true ||
         request.auth.token.email == 'fkid.hnd11@gmail.com' ||
         exists(/databases/$(database)/documents/superadmins/$(request.auth.uid))

@@ -8,7 +8,7 @@ import {
   type SupplierKhataSummary,
 } from '../../../../utils/documentsEngine';
 
-import { getActiveCurrencySymbol } from '../../../../utils/posEngine';
+import { formatMoney } from '../../../../utils/posEngine';
 
 interface DocumentPrintModalProps {
   mode: 'document' | 'khata';
@@ -21,9 +21,7 @@ interface DocumentPrintModalProps {
 }
 
 function fmtMoney(n: number): string {
-  const sym = getActiveCurrencySymbol();
-  const sign = n < 0 ? '-' : '';
-  return `${sign}${sym}${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return formatMoney(n);
 }
 
 export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({

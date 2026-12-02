@@ -327,7 +327,7 @@ export const EntitiesModule: React.FC = () => {
               </div>
               <div>
                 <label htmlFor="khata-amt" className="block text-slate-700 mb-1">
-                  Amount Received ($)
+                  Amount Received (PKR)
                 </label>
                 <input
                   id="khata-amt"
@@ -557,7 +557,7 @@ export const EntitiesModule: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-700 mb-1">Credit Limit ($)</label>
+                  <label className="block text-slate-700 mb-1">Credit Limit (PKR)</label>
                   <input
                     type="number"
                     min="0"
