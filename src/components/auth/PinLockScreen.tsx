@@ -9,7 +9,6 @@ export const PinLockScreen: React.FC = () => {
     staff,
     unlockWithPin,
     logoutCompletely,
-    isDemoMode,
   } = usePOS();
 
   const [pin, setPin] = useState('');
@@ -186,37 +185,19 @@ export const PinLockScreen: React.FC = () => {
                 <span>{activeStore.name} Staff</span>
               </h2>
               <p className="mt-1 text-xs text-slate-500">
-                {isDemoMode
-                  ? 'Click a staff member or enter their 4-digit PIN.'
-                  : 'Enter your assigned 4-digit staff PIN to start checkout.'}
+                Enter your assigned 4-digit staff PIN to start checkout.
               </p>
 
               <div className="mt-5 space-y-2.5 max-h-72 overflow-y-auto">
                 {staff
                   .filter((m) => m.active)
                   .map((member) => (
-                    <button
+                    <div
                       key={member.id}
-                      type="button"
-                      onClick={() => {
-                        if (isDemoMode) {
-                          attemptUnlock(member.pin);
-                        }
-                      }}
-                      disabled={!isDemoMode}
-                      className={`w-full p-3 rounded-lg border text-left transition-colors ${
-                        isDemoMode
-                          ? 'bg-white hover:bg-[#EFF6FF] border-slate-200 hover:border-[#2563EB]/40 cursor-pointer'
-                          : 'bg-white border-slate-200 cursor-default'
-                      }`}
+                      className="w-full p-3 rounded-lg border bg-white border-slate-200 text-left"
                     >
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-sm text-slate-900">{member.name}</span>
-                        {isDemoMode && (
-                          <span className="font-mono tabular-nums text-xs font-semibold text-[#2563EB]">
-                            PIN {member.pin}
-                          </span>
-                        )}
                       </div>
                       <div className="mt-0.5 text-xs text-slate-500 capitalize">
                         {member.role}
@@ -226,7 +207,7 @@ export const PinLockScreen: React.FC = () => {
                             ? ' · Back-Office & Approvals'
                             : ' · POS Main Screen Only'}
                       </div>
-                    </button>
+                    </div>
                   ))}
               </div>
             </div>

@@ -149,7 +149,7 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
     },
     demo: {
       icon: HardDrive,
-      label: 'Demo Local Sync',
+      label: 'Local Cache Sync',
       color: 'text-emerald-400',
     },
   }[syncStatus];

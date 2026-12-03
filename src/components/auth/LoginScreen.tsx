@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  CheckCircle2,
   Cloud,
   CloudOff,
   KeyRound,
@@ -13,46 +14,6 @@ import {
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import { isMasterFirebaseConfigured } from '../../lib/firebase';
-import { SUPER_ADMIN_CREDENTIALS } from '../../utils/posEngine';
-
-interface QuickRolePreset {
-  label: string;
-  subtitle: string;
-  email: string;
-  password: string;
-  accent: string;
-}
-
-const ROLE_PRESETS: QuickRolePreset[] = [
-  {
-    label: 'Super Admin Panel',
-    subtitle: 'Manage licenses, Shop Codes & Client Firebase',
-    email: SUPER_ADMIN_CREDENTIALS.email,
-    password: SUPER_ADMIN_CREDENTIALS.password,
-    accent: 'text-[#2563EB]',
-  },
-  {
-    label: 'Store Owner',
-    subtitle: 'Full store access + staff management',
-    email: 'owner@grafinopos.com',
-    password: 'owner123',
-    accent: 'text-emerald-700',
-  },
-  {
-    label: 'Store Admin',
-    subtitle: 'Equal full access to Store Owner',
-    email: 'admin@grafinopos.com',
-    password: 'admin123',
-    accent: 'text-indigo-700',
-  },
-  {
-    label: 'Cashier',
-    subtitle: 'POS main screen only (Back-Office restricted)',
-    email: 'cashier@grafinopos.com',
-    password: 'cashier123',
-    accent: 'text-slate-700',
-  },
-];
 
 export const LoginScreen: React.FC = () => {
   const {
@@ -133,24 +94,24 @@ export const LoginScreen: React.FC = () => {
       {/* Main Split Container */}
       <div className="flex-1 flex items-center justify-center p-6">
         <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xl">
-          {/* Left Panel: Shop Code Terminal Setup & Quick Demo Roles */}
+          {/* Left Panel: Shop Code Terminal Setup */}
           <section className="lg:col-span-5 bg-slate-50 p-7 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-slate-200">
             <div>
               <div className="w-10 h-10 rounded-lg bg-[#EFF6FF] border border-[#2563EB]/20 flex items-center justify-center text-[#2563EB] mb-4">
                 <Users className="w-5 h-5" />
               </div>
               <h1 className="font-display text-xl font-bold tracking-tight text-slate-900">
-                Hybrid Dual-Firebase POS
+                Firebase POS
               </h1>
               <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                Connect a shopkeeper terminal using only a Shop Code, or sign in directly with a
-                role account below.
+                Connect your shopkeeper terminal using your assigned Shop Code, or sign in with your
+                authorized account credentials.
               </p>
 
               <button
                 type="button"
                 onClick={openShopCodeSetup}
-                className="mt-4 w-full h-11 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-display font-semibold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                className="mt-5 w-full h-11 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-display font-semibold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
               >
                 <KeyRound className="w-4 h-4" />
                 <span>
@@ -160,34 +121,40 @@ export const LoginScreen: React.FC = () => {
                 </span>
               </button>
 
-              <div className="mt-4 space-y-2">
-                {ROLE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.email}
-                    type="button"
-                    disabled={loading}
-                    onClick={() => {
-                      setEmail(preset.email);
-                      setPassword(preset.password);
-                      void performSignIn(preset.email, preset.password);
-                    }}
-                    className="w-full p-3 rounded-lg bg-white hover:bg-[#EFF6FF] border border-slate-200 hover:border-[#2563EB]/40 text-left transition-all cursor-pointer shadow-2xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={`font-display font-bold text-xs ${preset.accent}`}>
-                        {preset.label}
-                      </span>
-                      <span className="font-mono text-[10px] text-slate-400">{preset.email}</span>
+              <div className="mt-6 space-y-3 text-xs text-slate-600">
+                <div className="flex items-start gap-2.5 p-3 rounded-lg bg-white border border-slate-200">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold text-slate-800">Shop Code Terminal Binding</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Link each checkout terminal to your branch, cash register, and shop database.
                     </div>
-                    <div className="mt-0.5 text-[11px] text-slate-500">{preset.subtitle}</div>
-                  </button>
-                ))}
+                  </div>
+                </div>
+                <div className="flex items-start gap-2.5 p-3 rounded-lg bg-white border border-slate-200">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold text-slate-800">Isolated Firebase Data</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Products, invoices, Udhar ledger, and logos stay securely in your Firebase
+                      project.
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-start gap-2.5 p-3 rounded-lg bg-white border border-slate-200">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold text-slate-800">Role-Based POS Security</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Separate permissions for Owners, Admins, Managers, and single-device Cashiers.
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
             <div className="mt-5 pt-4 border-t border-slate-200 text-[11px] text-slate-500">
-              Each shop&apos;s products, sales, Udhar ledger &amp; logos stay 100% inside their own
-              Firebase project.
+              Need a Shop Code or staff account? Contact your Grafino POS administrator.
             </div>
           </section>
 
@@ -222,7 +189,7 @@ export const LoginScreen: React.FC = () => {
                     autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="owner@grafinopos.com"
+                    placeholder="you@company.com"
                     className="w-full h-11 pl-10 pr-3.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15"
                   />
                 </div>

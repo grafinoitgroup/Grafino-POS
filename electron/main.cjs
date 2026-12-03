@@ -8,6 +8,7 @@ function createWindow() {
 
   mainWindow = new BrowserWindow({
     title: 'Grafino POS',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
     width: 1280,
     height: 800,
     minWidth: 1024,

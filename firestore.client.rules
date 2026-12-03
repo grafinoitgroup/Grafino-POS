@@ -5,7 +5,18 @@ rules_version = '2';
 // ============================================================================
 // Publish this file in EVERY shop's own Firebase project:
 //   1. Firebase Console -> Build -> Authentication -> Sign-in method -> Enable "Anonymous"
+//      (and "Email/Password" for Owner/Admin Firebase Auth accounts)
 //   2. Firebase Console -> Build -> Firestore Database -> Rules -> Paste & Publish
+//
+// Role-Based Access Setup (Owner / Admin privileges):
+//   Sensitive operations (deleting invoices/Z-reports, and creating/updating/deleting
+//   staff, branches, or store settings) require Owner/Admin authority via EITHER:
+//     Option A (Custom Claims): Set `role: "owner"` or `role: "admin"` on the user's
+//       Firebase Auth custom token claims.
+//     Option B (Firestore Lookup): In Firebase Console -> Firestore, create a document
+//       at `staff_auth/{firebaseAuthUid}` with `{ role: "owner", active: true }`
+//       (or `role: "admin"`). Clients cannot write to `staff_auth`, preventing privilege
+//       escalation.
 //
 // Strict Data Routing:
 //   100% of operational POS data (products + Base64 images, batches, categories,
@@ -23,51 +34,73 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Grants Owner/Admin authority via Firebase Auth custom claims OR console-managed
+    // `staff_auth/{uid}` lookup document.
+    function isOwnerOrAdmin() {
+      return isAuthenticatedTerminal() && (
+        request.auth.token.role in ['owner', 'admin'] ||
+        (
+          exists(/databases/$(database)/documents/staff_auth/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/staff_auth/$(request.auth.uid)).data.role in ['owner', 'admin'] &&
+          get(/databases/$(database)/documents/staff_auth/$(request.auth.uid)).data.active == true
+        )
+      );
+    }
+
     function isNonEmptyString(val, maxLen) {
       return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    // Console-managed role mapping (`staff_auth/{uid}`): read own record only, never client-writable
+    match /staff_auth/{uid} {
+      allow get: if isAuthenticatedTerminal() && request.auth.uid == uid;
+      allow list, write: if false;
     }
 
     match /products/{productId} {
       allow read: if isAuthenticatedTerminal();
       allow create, update: if isAuthenticatedTerminal()
         && isNonEmptyString(request.resource.data.name, 200);
-      allow delete: if isAuthenticatedTerminal();
+      allow delete: if isOwnerOrAdmin();
     }
 
     match /productBatches/{batchId} {
-      allow read, write: if isAuthenticatedTerminal();
+      allow read, create, update: if isAuthenticatedTerminal();
+      allow delete: if isOwnerOrAdmin();
     }
 
     match /categories/{categoryId} {
       allow read: if isAuthenticatedTerminal();
       allow create, update: if isAuthenticatedTerminal()
         && isNonEmptyString(request.resource.data.name, 120);
-      allow delete: if isAuthenticatedTerminal();
+      allow delete: if isOwnerOrAdmin();
     }
 
     match /entities/{entityId} {
       allow read: if isAuthenticatedTerminal();
       allow create, update: if isAuthenticatedTerminal()
         && isNonEmptyString(request.resource.data.name, 200);
-      allow delete: if isAuthenticatedTerminal();
+      allow delete: if isOwnerOrAdmin();
     }
 
+    // Staff accounts: readable by signed-in terminals for checkout/PIN lock, writable ONLY by Owner/Admin
     match /staff/{staffId} {
       allow read: if isAuthenticatedTerminal();
-      allow create, update: if isAuthenticatedTerminal()
+      allow create, update: if isOwnerOrAdmin()
         && isNonEmptyString(request.resource.data.name, 150);
-      allow delete: if isAuthenticatedTerminal();
+      allow delete: if isOwnerOrAdmin();
     }
 
     match /held_orders/{orderId} {
       allow read, write: if isAuthenticatedTerminal();
     }
 
+    // Financial documents (invoices, refunds, GRNs): terminals can create/update; ONLY Owner/Admin can delete
     match /documents/{docId} {
       allow read: if isAuthenticatedTerminal();
       allow create, update: if isAuthenticatedTerminal()
         && isNonEmptyString(request.resource.data.type, 20);
-      allow delete: if isAuthenticatedTerminal();
+      allow delete: if isOwnerOrAdmin();
     }
 
     match /counters/{counterId} {
@@ -79,26 +112,33 @@ service cloud.firestore {
     }
 
     match /cash_movements/{movementId} {
-      allow read, write: if isAuthenticatedTerminal();
+      allow read, create, update: if isAuthenticatedTerminal();
+      allow delete: if isOwnerOrAdmin();
     }
 
     match /promotions/{promoId} {
-      allow read, write: if isAuthenticatedTerminal();
+      allow read: if isAuthenticatedTerminal();
+      allow create, update, delete: if isOwnerOrAdmin();
     }
 
+    // Shift Z-Reports: terminals can archive shift close; ONLY Owner/Admin can delete
     match /z_reports/{reportId} {
-      allow read, write: if isAuthenticatedTerminal();
+      allow read, create, update: if isAuthenticatedTerminal();
+      allow delete: if isOwnerOrAdmin();
     }
 
+    // Branches & registers: writable ONLY by Owner/Admin
     match /branches/{branchId} {
       allow read: if isAuthenticatedTerminal();
-      allow create, update: if isAuthenticatedTerminal()
+      allow create, update: if isOwnerOrAdmin()
         && isNonEmptyString(request.resource.data.name, 150);
-      allow delete: if isAuthenticatedTerminal();
+      allow delete: if isOwnerOrAdmin();
     }
 
+    // Store settings & receipt config: writable ONLY by Owner/Admin
     match /settings/{settingId} {
-      allow read, write: if isAuthenticatedTerminal();
+      allow read: if isAuthenticatedTerminal();
+      allow create, update, delete: if isOwnerOrAdmin();
     }
 
     // Default deny any unknown collections

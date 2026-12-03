@@ -591,9 +591,17 @@ export function classifyExpiringBatches(batches: ProductBatch[], now: Date = new
   };
 }
 
+export function isDemoModeEnabled(): boolean {
+  try {
+    const env = (import.meta as { env?: Record<string, unknown> })?.env;
+    return env?.VITE_DEMO_MODE === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export const SUPER_ADMIN_CREDENTIALS = {
   email: 'fkid.hnd11@gmail.com',
-  password: '123456',
   uid: 'vwd7oT32TndttcPEos5qasJP4cY2',
   name: 'Platform Super Admin',
 } as const;
@@ -608,6 +616,83 @@ export function isAuthorizedSuperAdminUser(
     cleanUid === SUPER_ADMIN_CREDENTIALS.uid ||
     cleanEmail === SUPER_ADMIN_CREDENTIALS.email
   );
+}
+
+/**
+ * Hashes a credential (password or 4-digit PIN) with a per-account salt using Web Crypto SHA-256.
+ * Returns a `sha256:<hex>` digest. Idempotent if the input is already hashed.
+ */
+export async function hashCredential(plainText: string, salt: string): Promise<string> {
+  const normalized = plainText.trim();
+  if (!normalized) return '';
+  if (normalized.startsWith('sha256:')) return normalized;
+
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('Web Crypto API is required for secure credential hashing.');
+  }
+  const encoded = new TextEncoder().encode(`${salt.trim().toLowerCase()}:${normalized}`);
+  const digest = await subtle.digest('SHA-256', encoded);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `sha256:${hex}`;
+}
+
+export async function verifyHashedCredential(
+  plainText: string,
+  salt: string,
+  storedHash?: string,
+  legacyPlaintext?: string
+): Promise<boolean> {
+  const clean = plainText.trim();
+  if (!clean) return false;
+
+  if (storedHash && storedHash.startsWith('sha256:')) {
+    const candidateHash = await hashCredential(clean, salt);
+    return candidateHash === storedHash;
+  }
+
+  if (legacyPlaintext && legacyPlaintext.trim().length > 0) {
+    return legacyPlaintext.trim() === clean;
+  }
+
+  return false;
+}
+
+/**
+ * Prepares a StaffMember record for safe persistence:
+ * hashes any newly provided plaintext password/PIN into `passwordHash` / `pinHash`,
+ * preserves existing hashes when not changing credentials, and strips raw plaintext fields.
+ */
+export async function prepareStaffMemberForStorage(
+  member: StaffMember,
+  existing?: StaffMember
+): Promise<StaffMember> {
+  const salt = member.id || (member.email ?? 'staff').trim().toLowerCase();
+
+  let passwordHash = member.passwordHash ?? existing?.passwordHash;
+  if (member.password && member.password.trim().length > 0) {
+    passwordHash = await hashCredential(member.password.trim(), salt);
+  } else if (!passwordHash && existing?.password && existing.password.trim().length > 0) {
+    passwordHash = await hashCredential(existing.password.trim(), salt);
+  }
+
+  let pinHash = member.pinHash ?? existing?.pinHash;
+  if (member.pin && /^\d{4}$/.test(member.pin.trim())) {
+    pinHash = await hashCredential(member.pin.trim(), salt);
+  } else if (!pinHash && existing?.pin && /^\d{4}$/.test(existing.pin.trim())) {
+    pinHash = await hashCredential(existing.pin.trim(), salt);
+  }
+
+  const sanitized: StaffMember = {
+    ...member,
+    passwordHash,
+    pinHash,
+  };
+  delete sanitized.password;
+  delete sanitized.pin;
+  return sanitized;
 }
 
 export function getDefaultPermissionsForRole(role: StaffRole): StaffPermissions {
@@ -689,39 +774,54 @@ export type AccountAuthResult =
   | { ok: true; kind: 'store_user'; user: StaffMember; store: StoreTenant }
   | { ok: false; error: string };
 
-export function authenticateAccountByEmailPassword(
+export async function authenticateAccountByEmailPassword(
   rawEmail: string,
   rawPassword: string,
   staffList: StaffMember[],
-  stores: StoreTenant[]
-): AccountAuthResult {
+  stores: StoreTenant[],
+  options?: { allowDemoAccounts?: boolean }
+): Promise<AccountAuthResult> {
   const email = rawEmail.trim().toLowerCase();
   const password = rawPassword.trim();
   if (!email || !password) {
     return { ok: false, error: 'Enter both email address and password.' };
   }
 
-  if (
-    email === SUPER_ADMIN_CREDENTIALS.email &&
-    password === SUPER_ADMIN_CREDENTIALS.password
-  ) {
-    return {
-      ok: true,
-      kind: 'super_admin',
-      uid: SUPER_ADMIN_CREDENTIALS.uid,
-      email: SUPER_ADMIN_CREDENTIALS.email,
-      name: SUPER_ADMIN_CREDENTIALS.name,
-    };
-  }
+  const allowDemo = options?.allowDemoAccounts ?? isDemoModeEnabled();
 
-  const matchedUser = staffList.find(
-    (u) => u.email && u.email.trim().toLowerCase() === email && u.password === password
+  // Super Admin authentication is strictly handled via Firebase Auth (never plaintext local check)
+  const candidates = staffList.filter(
+    (u) => u.email && u.email.trim().toLowerCase() === email
   );
+
+  let matchedUser: StaffMember | undefined;
+  for (const candidate of candidates) {
+    if (candidate.isDemoAccount && !allowDemo) {
+      continue;
+    }
+    const saltById = candidate.id;
+    const saltByEmail = candidate.email?.trim().toLowerCase() || candidate.id;
+    const okById = await verifyHashedCredential(
+      password,
+      saltById,
+      candidate.passwordHash,
+      candidate.password
+    );
+    const okByEmail =
+      !okById && saltByEmail !== saltById && candidate.passwordHash
+        ? await verifyHashedCredential(password, saltByEmail, candidate.passwordHash)
+        : false;
+
+    if (okById || okByEmail) {
+      matchedUser = candidate;
+      break;
+    }
+  }
 
   if (!matchedUser) {
     return {
       ok: false,
-      error: 'Invalid email or password. Check your Super Admin, Owner, or Staff credentials.',
+      error: 'Invalid email or password. Check your account credentials.',
     };
   }
 
@@ -755,13 +855,27 @@ export function authenticateAccountByEmailPassword(
   };
 }
 
-export function authenticateStaffByPin(
+export async function authenticateStaffByPin(
   pin: string,
-  staffList: StaffMember[]
-): StaffMember | undefined {
+  staffList: StaffMember[],
+  options?: { allowDemoAccounts?: boolean }
+): Promise<StaffMember | undefined> {
   const cleaned = pin.trim();
   if (!/^\d{4}$/.test(cleaned)) return undefined;
-  return staffList.find((s) => s.active && s.pin === cleaned);
+  const allowDemo = options?.allowDemoAccounts ?? isDemoModeEnabled();
+
+  for (const member of staffList) {
+    if (!member.active) continue;
+    if (member.isDemoAccount && !allowDemo) continue;
+    const matched = await verifyHashedCredential(
+      cleaned,
+      member.id,
+      member.pinHash,
+      member.pin
+    );
+    if (matched) return member;
+  }
+  return undefined;
 }
 
 export interface StoreQuotaUsage {

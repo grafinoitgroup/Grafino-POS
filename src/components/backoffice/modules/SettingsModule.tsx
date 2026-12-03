@@ -10,12 +10,15 @@ import {
   Printer,
   Receipt,
   RefreshCw,
+  RotateCcw,
+  Ruler,
   Save,
   Trash2,
 } from 'lucide-react';
 import { usePOS } from '../../../context/POSContext';
 import type {
   CustomPaymentMethod,
+  ReceiptMargins,
   ReceiptPaperSize,
   StoreSettings,
 } from '../../../types/pos';
@@ -26,6 +29,10 @@ import {
   normalizePrinterDeviceName,
   type DetectedPCPrinter,
 } from '../../../utils/printerBridge';
+import {
+  getDefaultReceiptMargins,
+  resolveReceiptMargins,
+} from '../../../utils/receiptPrinter';
 import { BarcodeSvg } from '../../print/BarcodeSvg';
 
 const BARCODE_PRINT_STORAGE_KEY = 'grafino_pos_barcode_print_settings_v2';
@@ -106,11 +113,66 @@ export const SettingsModule: React.FC = () => {
   };
 
   const activeReceiptPaperSize: ReceiptPaperSize = form.receiptPaperSize || '80mm';
+  const activeReceiptMargins: ReceiptMargins = resolveReceiptMargins(
+    form,
+    activeReceiptPaperSize
+  );
+  const activePaperWidthMm =
+    activeReceiptPaperSize === 'a4' ? 210 : activeReceiptPaperSize === '58mm' ? 58 : 80;
+  const activePrintableWidthMm =
+    Math.round((activePaperWidthMm - activeReceiptMargins.left - activeReceiptMargins.right) * 10) /
+    10;
 
   const updateAndPersistReceiptSetting = (patch: Partial<StoreSettings>) => {
     const nextForm: StoreSettings = { ...form, ...patch };
     setForm(nextForm);
     void saveSettings(nextForm);
+  };
+
+  const handleReceiptPaperSizeChange = (nextSize: ReceiptPaperSize) => {
+    const prevDefaults = getDefaultReceiptMargins(activeReceiptPaperSize);
+    const current = activeReceiptMargins;
+    const isUsingPrevDefaults =
+      !form.receiptMargins ||
+      (current.top === prevDefaults.top &&
+        current.right === prevDefaults.right &&
+        current.bottom === prevDefaults.bottom &&
+        current.left === prevDefaults.left);
+
+    const nextMargins = isUsingPrevDefaults
+      ? getDefaultReceiptMargins(nextSize)
+      : resolveReceiptMargins({ receiptMargins: current }, nextSize);
+
+    updateAndPersistReceiptSetting({
+      receiptPaperSize: nextSize,
+      receiptMargins: nextMargins,
+    });
+  };
+
+  const handleReceiptMarginChange = (side: keyof ReceiptMargins, rawValue: string) => {
+    const parsed = Number.parseFloat(rawValue);
+    const clamped = Number.isFinite(parsed)
+      ? Math.round(Math.min(50, Math.max(0, parsed)) * 10) / 10
+      : 0;
+    const candidate: ReceiptMargins = {
+      ...activeReceiptMargins,
+      [side]: clamped,
+    };
+    const resolved = resolveReceiptMargins(
+      { receiptMargins: candidate },
+      activeReceiptPaperSize
+    );
+    setForm((prev) => ({
+      ...prev,
+      receiptMargins: resolved,
+    }));
+  };
+
+  const handleResetReceiptMargins = () => {
+    setForm((prev) => ({
+      ...prev,
+      receiptMargins: getDefaultReceiptMargins(activeReceiptPaperSize),
+    }));
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -174,7 +236,7 @@ export const SettingsModule: React.FC = () => {
             POS Settings, Receipt Designer &amp; Printers
           </h2>
           <p className="text-xs text-slate-500">
-            Configure receipt printers, paper sizes (58 mm, 80 mm, A4), payment tenders, scale prefixes, and Firestore seeding.
+            Configure receipt printers, paper sizes (58 mm, 80 mm, A4), page margins, payment tenders, scale prefixes, and Firestore seeding.
           </p>
         </div>
         <button
@@ -417,6 +479,196 @@ export const SettingsModule: React.FC = () => {
             </div>
           </div>
 
+          {/* Margins (mm) Section */}
+          <div
+            data-testid="settings-margins-section"
+            className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <Ruler className="w-4 h-4 text-[#2563EB]" />
+                <span>Margins (mm)</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-mono font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded tabular-nums">
+                  {activePaperWidthMm} mm · Printable {activePrintableWidthMm} mm
+                </span>
+                <button
+                  type="button"
+                  data-testid="settings-btn-reset-margins"
+                  onClick={handleResetReceiptMargins}
+                  className="h-7 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+              {/* Compact Cross Diagram matching Barcode Printing Studio */}
+              <div className="md:col-span-6 bg-slate-50 border border-slate-200 rounded-lg py-3 px-2">
+                <div className="grid grid-cols-3 items-center justify-items-center gap-x-1.5 gap-y-1.5 max-w-[230px] mx-auto">
+                  {/* Top */}
+                  <div />
+                  <div className="flex flex-col items-center">
+                    <label
+                      htmlFor="receipt-margin-top"
+                      className="text-[10px] font-semibold text-slate-600 mb-0.5"
+                    >
+                      Top
+                    </label>
+                    <input
+                      id="receipt-margin-top"
+                      data-testid="settings-input-margin-top"
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.5"
+                      value={activeReceiptMargins.top}
+                      onChange={(e) => handleReceiptMarginChange('top', e.target.value)}
+                      className="w-16 h-8 px-1.5 rounded-md bg-white border border-slate-300 text-center font-mono font-semibold text-slate-900 text-xs tabular-nums"
+                    />
+                  </div>
+                  <div />
+
+                  {/* Left | Center Page Icon | Right */}
+                  <div className="flex flex-col items-center">
+                    <label
+                      htmlFor="receipt-margin-left"
+                      className="text-[10px] font-semibold text-slate-600 mb-0.5"
+                    >
+                      Left
+                    </label>
+                    <input
+                      id="receipt-margin-left"
+                      data-testid="settings-input-margin-left"
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.5"
+                      value={activeReceiptMargins.left}
+                      onChange={(e) => handleReceiptMarginChange('left', e.target.value)}
+                      className="w-16 h-8 px-1.5 rounded-md bg-white border border-slate-300 text-center font-mono font-semibold text-slate-900 text-xs tabular-nums"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-center pt-3">
+                    <svg
+                      width="32"
+                      height="40"
+                      viewBox="0 0 34 44"
+                      fill="none"
+                      aria-hidden="true"
+                      className="text-slate-500"
+                    >
+                      <rect
+                        x="2"
+                        y="2"
+                        width="30"
+                        height="40"
+                        rx="1.5"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        fill="#ffffff"
+                      />
+                      <line x1="2" y1="8" x2="32" y2="8" stroke="currentColor" strokeWidth="1" />
+                      <line x1="2" y1="36" x2="32" y2="36" stroke="currentColor" strokeWidth="1" />
+                      <line x1="8" y1="2" x2="8" y2="42" stroke="currentColor" strokeWidth="1" />
+                      <line x1="26" y1="2" x2="26" y2="42" stroke="currentColor" strokeWidth="1" />
+                    </svg>
+                  </div>
+
+                  <div className="flex flex-col items-center">
+                    <label
+                      htmlFor="receipt-margin-right"
+                      className="text-[10px] font-semibold text-slate-600 mb-0.5"
+                    >
+                      Right
+                    </label>
+                    <input
+                      id="receipt-margin-right"
+                      data-testid="settings-input-margin-right"
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.5"
+                      value={activeReceiptMargins.right}
+                      onChange={(e) => handleReceiptMarginChange('right', e.target.value)}
+                      className="w-16 h-8 px-1.5 rounded-md bg-white border border-slate-300 text-center font-mono font-semibold text-slate-900 text-xs tabular-nums"
+                    />
+                  </div>
+
+                  {/* Bottom */}
+                  <div />
+                  <div className="flex flex-col items-center">
+                    <input
+                      id="receipt-margin-bottom"
+                      data-testid="settings-input-margin-bottom"
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.5"
+                      value={activeReceiptMargins.bottom}
+                      onChange={(e) => handleReceiptMarginChange('bottom', e.target.value)}
+                      className="w-16 h-8 px-1.5 rounded-md bg-white border border-slate-300 text-center font-mono font-semibold text-slate-900 text-xs tabular-nums"
+                    />
+                    <label
+                      htmlFor="receipt-margin-bottom"
+                      className="text-[10px] font-semibold text-slate-600 mt-0.5"
+                    >
+                      Bottom
+                    </label>
+                  </div>
+                  <div />
+                </div>
+              </div>
+
+              {/* Margin Summary & Guidance */}
+              <div className="md:col-span-6 space-y-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
+                    <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
+                      Paper Width
+                    </div>
+                    <div className="font-mono font-bold text-slate-900 text-sm tabular-nums mt-0.5">
+                      {activePaperWidthMm} mm
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
+                    <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
+                      Printable Width
+                    </div>
+                    <div className="font-mono font-bold text-[#2563EB] text-sm tabular-nums mt-0.5">
+                      {activePrintableWidthMm} mm
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
+                    <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
+                      Left + Right
+                    </div>
+                    <div className="font-mono font-semibold text-slate-800 text-xs tabular-nums mt-0.5">
+                      {activeReceiptMargins.left} + {activeReceiptMargins.right} mm
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
+                    <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
+                      Top + Bottom
+                    </div>
+                    <div className="font-mono font-semibold text-slate-800 text-xs tabular-nums mt-0.5">
+                      {activeReceiptMargins.top} + {activeReceiptMargins.bottom} mm
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Applies to thermal receipts (58 mm / 80 mm), A4 invoices, silent desktop printing,
+                  and PDF exports. Increase Left/Right to prevent edge clipping or Bottom for extra
+                  thermal paper feed before auto-cut.
+                </p>
+              </div>
+            </div>
+          </div>
+
           {/* Printer Selection Section */}
           <div
             data-testid="settings-printer-selection-section"
@@ -498,9 +750,7 @@ export const SettingsModule: React.FC = () => {
                           type="button"
                           data-testid={`settings-receipt-paper-${opt.id}`}
                           aria-pressed={active}
-                          onClick={() =>
-                            updateAndPersistReceiptSetting({ receiptPaperSize: opt.id })
-                          }
+                          onClick={() => handleReceiptPaperSizeChange(opt.id)}
                           className={`h-9 px-2 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-center justify-center leading-tight ${
                             active
                               ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-xs'

@@ -484,6 +484,20 @@ export async function signOutAdmin(): Promise<void> {
   }
 }
 
+/**
+ * Ensures the terminal has a signed-in Firebase Auth session on the Master project
+ * (anonymous auth when not already signed in as Super Admin) so tightened
+ * `isSignedIn()` Master Firestore rules succeed for Shop Code verification.
+ */
+async function ensureMasterAuthSession(): Promise<void> {
+  if (!masterAuth || masterAuth.currentUser) return;
+  try {
+    await signInAnonymously(masterAuth);
+  } catch {
+    // Non-fatal if Anonymous Auth is disabled on Master project
+  }
+}
+
 // ============================================================================
 // 4. MASTER FIREBASE DATA ROUTING (SHOPS / TENANTS & LICENSING LOGS ONLY)
 // ============================================================================
@@ -703,9 +717,10 @@ export async function logMasterLicenseEvent(
 
   if (masterDb) {
     try {
+      await ensureMasterAuthSession();
       await setDoc(doc(masterDb, MASTER_LOGS_COLLECTION, full.id), sanitizeForFirestore(full));
     } catch {
-      // Non-fatal if Master rules disallow anonymous log write
+      // Non-fatal if Master rules disallow log write
     }
   }
 }
@@ -756,6 +771,7 @@ export async function fetchShopByCodeFromMaster(shopCode: string): Promise<{
 
   if (masterDb && (typeof navigator === 'undefined' || navigator.onLine)) {
     try {
+      await ensureMasterAuthSession();
       const snap = await getDoc(doc(masterDb, MASTER_SHOPS_COLLECTION, code));
       if (snap.exists()) {
         const shop = normalizeStoreTenant({
@@ -881,6 +897,7 @@ export async function verifyAndRegisterTerminalDevice(
   // Persist device registration to Master DB (targeted merge on registeredDevices & updatedAt)
   if (masterDb && lookup.source === 'master') {
     try {
+      await ensureMasterAuthSession();
       await setDoc(
         doc(masterDb, MASTER_SHOPS_COLLECTION, code),
         sanitizeForFirestore({

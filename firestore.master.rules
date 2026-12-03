@@ -7,8 +7,9 @@ rules_version = '2';
 //   Firestore Database -> Rules -> Paste & Publish
 //
 // Setup once in Firebase Console -> Authentication:
-//   SuperAdmin user: fkid.hnd11@gmail.com (UID: vwd7oT32TndttcPEos5qasJP4cY2)
-//   Or add additional UIDs under `superadmins/{uid}`.
+//   1. Enable "Email/Password" (for SuperAdmin: fkid.hnd11@gmail.com, UID: vwd7oT32TndttcPEos5qasJP4cY2)
+//   2. Enable "Anonymous" (so POS terminals satisfy `isSignedIn()` when verifying their Shop Code)
+//   Or add additional SuperAdmin UIDs under `superadmins/{uid}`.
 //
 // Strict Data Routing:
 //   - Master DB stores ONLY `shops/{shopCode}` and `licensing_logs/{logId}`.
@@ -37,10 +38,19 @@ service cloud.firestore {
       let maxAllowed = resource.data.maxDevices is int && resource.data.maxDevices > 0
         ? resource.data.maxDevices
         : 1;
-      return resource.data.licenseStatus in ['active', 'trial']
+      let existingCount = resource.data.registeredDevices is list
+        ? resource.data.registeredDevices.size()
+        : 0;
+      let nextCount = request.resource.data.registeredDevices is list
+        ? request.resource.data.registeredDevices.size()
+        : -1;
+      // Require signed-in terminal, active/trial license, and never allow shrinking/wiping existing devices
+      return isSignedIn()
+        && resource.data.licenseStatus in ['active', 'trial']
         && changedKeys.hasOnly(allowedKeys)
         && request.resource.data.registeredDevices is list
-        && request.resource.data.registeredDevices.size() <= maxAllowed;
+        && nextCount >= existingCount
+        && nextCount <= maxAllowed;
     }
 
     // SuperAdmin UID allowlist (managed in Firebase Console)
@@ -50,11 +60,11 @@ service cloud.firestore {
     }
 
     // Shop Tenants & Licensing (`shops/{shopCode}`)
-    // - Terminals can `get` ONLY their exact Shop Code document (never `list` other shops)
-    // - Terminals can ONLY append/heartbeat `registeredDevices` within `maxDevices` quota
+    // - Signed-in terminals can `get` ONLY their exact Shop Code document (never `list` other shops)
+    // - Signed-in terminals can ONLY append/heartbeat `registeredDevices` within `maxDevices` quota
     // - SuperAdmin has full CRUD
     match /shops/{shopCode} {
-      allow get: if true;
+      allow get: if isSignedIn();
       allow list, create, delete: if isSuperAdmin();
       allow update: if isSuperAdmin() || isValidTerminalDeviceRegistration();
     }
@@ -63,6 +73,7 @@ service cloud.firestore {
     match /licensing_logs/{logId} {
       allow read, update, delete: if isSuperAdmin();
       allow create: if isSuperAdmin() || (
+        isSignedIn() &&
         request.resource.data.keys().hasAll(['shopCode', 'shopName', 'action', 'detail', 'createdAt']) &&
         request.resource.data.action == 'device_registered' &&
         request.resource.data.shopCode is string &&

@@ -2,9 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
-  Eye,
-  EyeOff,
   GitBranch,
+  KeyRound,
   Laptop,
   MapPin,
   Monitor,
@@ -35,6 +34,7 @@ export const BranchesCashiersModule: React.FC = () => {
     addCounterToBranch,
     removeCounterFromBranch,
     saveStaffMember,
+    resetStaffPassword,
     deleteStaffMember,
     resetCashierDeviceLock,
     showToast,
@@ -57,7 +57,13 @@ export const BranchesCashiersModule: React.FC = () => {
   const [cashierBranchId, setCashierBranchId] = useState<string>(branches[0]?.id ?? '');
   const [cashierRegisterId, setCashierRegisterId] = useState<string>('');
   const [creatingCashier, setCreatingCashier] = useState(false);
-  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+
+  // Reset Password Modal State
+  const [resetTarget, setResetTarget] = useState<StaffMember | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetNewPin, setResetNewPin] = useState('');
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resettingPassword, setResettingPassword] = useState(false);
 
   const storeCashiers = useMemo(
     () => staff.filter((member) => member.role === 'cashier'),
@@ -771,7 +777,7 @@ export const BranchesCashiersModule: React.FC = () => {
               className="md:col-span-2 h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
             />
             <input
-              type="text"
+              type="password"
               required
               disabled={!activeStoreQuota.canCreateCashier}
               value={cashierPassword}
@@ -877,7 +883,6 @@ export const BranchesCashiersModule: React.FC = () => {
                 </tr>
               ) : (
                 storeCashiers.map((cashier) => {
-                  const isRevealed = Boolean(revealedIds[cashier.id]);
                   const selectableCounters = allStoreCounters.filter(
                     (c) => !c.assignedCashier || c.assignedCashier.id === cashier.id
                   );
@@ -888,31 +893,24 @@ export const BranchesCashiersModule: React.FC = () => {
 
                       <td className="py-3 px-4">
                         <div className="font-mono text-[#2563EB]">{cashier.email ?? '—'}</div>
-                        {cashier.password && (
-                          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
-                            <span>Pass:</span>
-                            <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-800">
-                              {isRevealed ? cashier.password : '••••••••'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setRevealedIds((prev) => ({
-                                  ...prev,
-                                  [cashier.id]: !prev[cashier.id],
-                                }))
-                              }
-                              aria-label="Toggle cashier password"
-                              className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                            >
-                              {isRevealed ? (
-                                <EyeOff className="w-3.5 h-3.5" />
-                              ) : (
-                                <Eye className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
-                        )}
+                        <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500">
+                          <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-600">
+                            ••••••••
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetTarget(cashier);
+                              setResetNewPassword('');
+                              setResetNewPin('');
+                              setResetError(null);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-[11px] cursor-pointer"
+                          >
+                            <KeyRound className="w-3 h-3 text-[#2563EB]" />
+                            <span>Reset Password</span>
+                          </button>
+                        </div>
                       </td>
 
                       <td className="py-3 px-4">
@@ -956,8 +954,8 @@ export const BranchesCashiersModule: React.FC = () => {
                         )}
                       </td>
 
-                      <td className="py-3 px-3 font-mono font-semibold text-slate-800">
-                        {cashier.pin}
+                      <td className="py-3 px-3 font-mono font-semibold text-slate-500">
+                        ••••
                       </td>
 
                       <td className="py-3 px-4 text-right">
@@ -978,6 +976,109 @@ export const BranchesCashiersModule: React.FC = () => {
           </table>
         </div>
       </section>
+
+      {resetTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reset Cashier Password"
+        >
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div>
+                <h3 className="font-display font-bold text-sm text-slate-900">
+                  Reset Password — {resetTarget.name}
+                </h3>
+                <p className="text-xs text-slate-500 font-mono mt-0.5">{resetTarget.email}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetTarget(null)}
+                className="w-8 h-8 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setResetError(null);
+                setResettingPassword(true);
+                try {
+                  const res = await resetStaffPassword(
+                    resetTarget.id,
+                    resetNewPassword,
+                    resetNewPin || undefined
+                  );
+                  if (!res.ok) {
+                    setResetError(res.error ?? 'Failed to reset password.');
+                    return;
+                  }
+                  setResetTarget(null);
+                } finally {
+                  setResettingPassword(false);
+                }
+              }}
+              className="p-5 space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  New Password (min 6 chars) *
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={resetNewPassword}
+                  onChange={(e) => setResetNewPassword(e.target.value)}
+                  placeholder="Enter new password"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  New 4-Digit PIN (optional)
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={resetNewPin}
+                  onChange={(e) => setResetNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  placeholder="Leave blank to keep current PIN"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+
+              {resetError && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+                  {resetError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setResetTarget(null)}
+                  className="h-9 px-3.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={resettingPassword}
+                  className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {resettingPassword ? 'Saving...' : 'Save New Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

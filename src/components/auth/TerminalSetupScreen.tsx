@@ -23,7 +23,6 @@ export const TerminalSetupScreen: React.FC = () => {
     openingFloat,
     selectTerminal,
     logoutCompletely,
-    isDemoMode,
     adminEmail,
     boundShopCode,
     boundShop,
@@ -122,9 +121,7 @@ export const TerminalSetupScreen: React.FC = () => {
           <span>
             {boundShopCode
               ? `${boundShop?.name ?? boundShopCode} (${boundShopCode})`
-              : isDemoMode
-                ? 'Demo Workspace'
-                : adminEmail}
+              : adminEmail ?? 'Unbound Terminal'}
           </span>
           <button
             type="button"
@@ -178,16 +175,6 @@ export const TerminalSetupScreen: React.FC = () => {
                   className="w-full h-12 pl-10 pr-4 rounded-lg bg-white border border-slate-300 font-mono text-lg font-bold tracking-wider uppercase text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15"
                 />
               </div>
-              <p className="mt-1.5 text-[11px] text-slate-500">
-                Testing locally? Try demo code{' '}
-                <button
-                  type="button"
-                  onClick={() => setShopCodeInput('GRF-01')}
-                  className="font-mono font-bold text-[#2563EB] hover:underline cursor-pointer"
-                >
-                  GRF-01
-                </button>
-              </p>
             </div>
 
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between text-xs">
@@ -220,10 +207,10 @@ export const TerminalSetupScreen: React.FC = () => {
               ) : (
                 <button
                   type="button"
-                  onClick={() => setShowShopCodeStep(false)}
+                  onClick={() => void logoutCompletely()}
                   className="text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
                 >
-                  Continue in Offline Demo
+                  Back to Sign In
                 </button>
               )}
 
@@ -258,7 +245,7 @@ export const TerminalSetupScreen: React.FC = () => {
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-sm font-bold text-slate-900">
-                      {boundShop?.name ?? 'Grafino Demo Market'}
+                      {boundShop?.name ?? 'Connected Shop'}
                     </span>
                     {boundShopCode && (
                       <span className="px-2 py-0.5 rounded bg-white border border-emerald-200 font-mono text-[11px] font-bold text-emerald-800">

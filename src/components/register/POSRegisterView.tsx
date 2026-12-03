@@ -1015,7 +1015,11 @@ export const POSRegisterView: React.FC = () => {
       {voidModalOpen && (
         <SupervisorPinModal
           actionTitle="Authorize Order Void"
-          actionDescription="Voiding an active basket requires an Owner (1234), Admin (1000), or Manager (2222) supervisor PIN."
+          actionDescription={
+            import.meta.env.VITE_DEMO_MODE === 'true'
+              ? 'Voiding an active basket requires an Owner (1234), Admin (1000), or Manager (2222) supervisor PIN.'
+              : 'Voiding an active basket requires an authorized Owner, Admin, or Manager supervisor PIN.'
+          }
           confirmLabel="Void Order"
           onAuthorized={async (supervisor, reason) => {
             await voidCurrentOrder(supervisor, reason);

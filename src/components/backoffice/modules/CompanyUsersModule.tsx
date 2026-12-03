@@ -559,7 +559,7 @@ export const CompanyUsersModule: React.FC = () => {
               className="md:col-span-3 h-9 px-3 rounded-lg bg-white border border-slate-300 text-slate-900 focus:outline-none focus:border-[#2563EB]"
             />
             <input
-              type="text"
+              type="password"
               required
               value={staffPassword}
               onChange={(e) => setStaffPassword(e.target.value)}
@@ -668,7 +668,7 @@ export const CompanyUsersModule: React.FC = () => {
                             <option value="cashier">CASHIER</option>
                           </select>
                         )}
-                        <span className="font-mono text-slate-500">PIN {m.pin}</span>
+                        <span className="font-mono text-slate-500">PIN ••••</span>
                       </div>
                     </td>
 

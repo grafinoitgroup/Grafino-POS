@@ -2486,6 +2486,8 @@ export const SEED_SETTINGS: StoreSettings = {
   receiptFooter: 'Exchange or return within 7 days with original receipt barcode.\nPowered by Grafino POS',
   showMrpSavings: true,
   showReceiptBarcode: true,
+  receiptPaperSize: '80mm',
+  receiptMargins: { top: 5, right: 3.5, bottom: 4, left: 3.5 },
   weightBarcodePrefixWeight: '20',
   weightBarcodePrefixPrice: '21',
   customPaymentMethods: [

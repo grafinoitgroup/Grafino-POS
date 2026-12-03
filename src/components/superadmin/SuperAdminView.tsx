@@ -356,8 +356,8 @@ export const SuperAdminView: React.FC = () => {
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Hybrid Dual-Firebase Control Plane · Master DB stores licensing only, each shop owns
-              its operational Firebase
+              Firebase POS Control Plane · Master DB stores licensing only, each shop owns its
+              operational Firebase
             </p>
           </div>
         </div>

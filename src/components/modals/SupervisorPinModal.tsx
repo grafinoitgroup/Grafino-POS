@@ -43,7 +43,7 @@ export const SupervisorPinModal: React.FC<SupervisorPinModalProps> = ({
 
     if (!canAuthorizeSupervisorAction(matched)) {
       setError(
-        `${matched.name} (${matched.role}) does not have Supervisor authority. Enter Owner (1234), Admin (1000), or Manager (2222) PIN.`
+        `${matched.name} (${matched.role}) does not have Supervisor authority. Enter an Owner, Admin, or Manager PIN.`
       );
       setPin('');
       return;

@@ -92,7 +92,7 @@ export const QuickReturnModal: React.FC<QuickReturnModalProps> = ({ onClose }) =
 
     const supervisor: StaffMember | undefined = authenticateStaffByPin(supervisorPin, staff);
     if (!supervisor) {
-      setError('Invalid 4-digit PIN. Enter Manager (2222) or Admin (1234) PIN.');
+      setError('Invalid 4-digit PIN. Enter an authorized Manager, Admin, or Owner PIN.');
       return;
     }
     if (!canAuthorizeRefund(supervisor)) {
@@ -397,7 +397,7 @@ export const QuickReturnModal: React.FC<QuickReturnModalProps> = ({ onClose }) =
                     htmlFor="refund-supervisor-pin"
                     className="block text-xs text-amber-700 font-semibold mb-1"
                   >
-                    Supervisor PIN (2222 / 1234)
+                    Supervisor 4-Digit PIN
                   </label>
                   <input
                     id="refund-supervisor-pin"

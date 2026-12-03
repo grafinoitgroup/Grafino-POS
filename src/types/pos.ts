@@ -487,6 +487,13 @@ export interface CustomPaymentMethod {
 
 export type ReceiptPaperSize = '58mm' | '80mm' | 'a4';
 
+export interface ReceiptMargins {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
 export interface StoreSettings {
   id: string;
   companyName: string;
@@ -511,6 +518,7 @@ export interface StoreSettings {
   receiptPrinterId?: string;
   receiptPrinterName?: string;
   receiptPaperSize?: ReceiptPaperSize;
+  receiptMargins?: ReceiptMargins;
   barcodePrinterId?: string;
   barcodePrinterName?: string;
   invoicePrinterId?: string;

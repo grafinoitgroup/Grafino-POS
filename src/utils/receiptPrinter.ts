@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import type {
   AroniumDocument,
   Branch,
+  ReceiptMargins,
   ReceiptPaperSize,
   StoreSettings,
 } from '../types/pos';
@@ -158,6 +159,47 @@ export interface BuiltReceiptPdf {
   isA4: boolean;
 }
 
+export const DEFAULT_RECEIPT_MARGINS: Record<ReceiptPaperSize, ReceiptMargins> = {
+  '58mm': { top: 4, right: 2.5, bottom: 3, left: 2.5 },
+  '80mm': { top: 5, right: 3.5, bottom: 4, left: 3.5 },
+  a4: { top: 12, right: 12, bottom: 12, left: 12 },
+};
+
+export function getDefaultReceiptMargins(paperSize: ReceiptPaperSize): ReceiptMargins {
+  return { ...DEFAULT_RECEIPT_MARGINS[paperSize] };
+}
+
+function clampMarginValue(val: unknown, fallback: number, max = 50): number {
+  const num = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  const clamped = Math.min(max, Math.max(0, num));
+  return Math.round(clamped * 10) / 10;
+}
+
+export function resolveReceiptMargins(
+  settings: Pick<StoreSettings, 'receiptMargins'>,
+  paperSize: ReceiptPaperSize
+): ReceiptMargins {
+  const defaults = DEFAULT_RECEIPT_MARGINS[paperSize];
+  const raw = settings.receiptMargins;
+  const top = clampMarginValue(raw?.top, defaults.top);
+  const bottom = clampMarginValue(raw?.bottom, defaults.bottom);
+  let left = clampMarginValue(raw?.left, defaults.left);
+  let right = clampMarginValue(raw?.right, defaults.right);
+
+  const paperWidthMm = paperSize === 'a4' ? 210 : paperSize === '58mm' ? 58 : 80;
+  const minUsableW = paperSize === 'a4' ? 90 : paperSize === '58mm' ? 24 : 32;
+  const maxHorizontalTotal = Math.max(0, paperWidthMm - minUsableW);
+
+  if (left + right > maxHorizontalTotal && left + right > 0) {
+    const scale = maxHorizontalTotal / (left + right);
+    left = Math.round(left * scale * 10) / 10;
+    right = Math.round(right * scale * 10) / 10;
+  }
+
+  return { top, right, bottom, left };
+}
+
 /**
  * Renders a 58mm or 80mm thermal receipt on a jsPDF instance and returns the final Y cursor.
  */
@@ -169,23 +211,26 @@ function renderThermalContent(
   const { document, branch, settings, barcodeSvgEl } = input;
   const is58 = paperWidthMm <= 60;
   const sym = settings.currencySymbol || 'Rs.';
-  const marginX = is58 ? 2.5 : 3.5;
-  const usableW = paperWidthMm - marginX * 2;
-  const centerX = paperWidthMm / 2;
+  const margins = resolveReceiptMargins(settings, is58 ? '58mm' : '80mm');
+  const marginLeft = margins.left;
+  const marginRight = margins.right;
+  const rightEdge = paperWidthMm - marginRight;
+  const usableW = Math.max(24, paperWidthMm - marginLeft - marginRight);
+  const centerX = marginLeft + usableW / 2;
 
   const titlePt = is58 ? 9.5 : 11.5;
   const bodyPt = is58 ? 6.8 : 7.8;
   const smallPt = is58 ? 6 : 6.9;
   const lineH = is58 ? 3.1 : 3.6;
 
-  let y = is58 ? 4 : 5;
+  let y = Math.max(2, margins.top);
 
   const drawDashedRule = () => {
     doc.setDrawColor(148, 163, 184);
     doc.setLineWidth(0.2);
     const step = 1.6;
-    for (let x = marginX; x < paperWidthMm - marginX; x += step * 2) {
-      doc.line(x, y, Math.min(x + step, paperWidthMm - marginX), y);
+    for (let x = marginLeft; x < rightEdge; x += step * 2) {
+      doc.line(x, y, Math.min(x + step, rightEdge), y);
     }
     y += is58 ? 2.2 : 2.6;
   };
@@ -203,8 +248,8 @@ function renderThermalContent(
     const rightW = doc.getTextWidth(safeRight);
     const maxLeftW = Math.max(10, usableW - rightW - 2);
     const safeLeft = fitSingleLine(doc, left, maxLeftW);
-    doc.text(safeLeft, marginX, y, { align: 'left' });
-    doc.text(safeRight, paperWidthMm - marginX, y, { align: 'right' });
+    doc.text(safeLeft, marginLeft, y, { align: 'left' });
+    doc.text(safeRight, rightEdge, y, { align: 'right' });
     y += lineH;
   };
 
@@ -302,16 +347,16 @@ function renderThermalContent(
   doc.setFont('courier', 'bold');
   doc.setFontSize(smallPt);
   doc.setTextColor(51, 65, 85);
-  doc.text('ITEM', marginX, y);
+  doc.text('ITEM', marginLeft, y);
   if (!is58) {
-    doc.text('MRP', paperWidthMm - marginX - 18, y, { align: 'right' });
+    doc.text('MRP', rightEdge - 18, y, { align: 'right' });
   }
-  doc.text('NET', paperWidthMm - marginX, y, { align: 'right' });
+  doc.text('NET', rightEdge, y, { align: 'right' });
   y += is58 ? 2.8 : 3.2;
 
   doc.setDrawColor(203, 213, 225);
   doc.setLineWidth(0.15);
-  doc.line(marginX, y - 1.4, paperWidthMm - marginX, y - 1.4);
+  doc.line(marginLeft, y - 1.4, rightEdge, y - 1.4);
 
   // Item lines
   for (const line of document.items) {
@@ -324,20 +369,20 @@ function renderThermalContent(
 
     if (is58) {
       const maxItemW = Math.max(14, usableW - doc.getTextWidth(netStr) - 1.5);
-      doc.text(fitSingleLine(doc, line.name, maxItemW), marginX, y);
-      doc.text(netStr, paperWidthMm - marginX, y, { align: 'right' });
+      doc.text(fitSingleLine(doc, line.name, maxItemW), marginLeft, y);
+      doc.text(netStr, rightEdge, y, { align: 'right' });
       y += lineH;
     } else {
       const maxItemW = Math.max(18, usableW - 34);
-      doc.text(fitSingleLine(doc, line.name, maxItemW), marginX, y);
+      doc.text(fitSingleLine(doc, line.name, maxItemW), marginLeft, y);
       doc.setFont('courier', 'normal');
       doc.setFontSize(smallPt);
       doc.setTextColor(100, 116, 139);
-      doc.text(mrpStr, paperWidthMm - marginX - 18, y, { align: 'right' });
+      doc.text(mrpStr, rightEdge - 18, y, { align: 'right' });
       doc.setFont('courier', 'bold');
       doc.setFontSize(bodyPt);
       doc.setTextColor(0, 0, 0);
-      doc.text(netStr, paperWidthMm - marginX, y, { align: 'right' });
+      doc.text(netStr, rightEdge, y, { align: 'right' });
       y += lineH;
     }
 
@@ -348,12 +393,12 @@ function renderThermalContent(
       line.unitPrice,
       sym
     )}${line.packLabel ? ` [${line.packLabel}]` : ''}`;
-    doc.text(fitSingleLine(doc, qtyDetail, usableW), marginX, y);
+    doc.text(fitSingleLine(doc, qtyDetail, usableW), marginLeft, y);
     y += is58 ? 2.9 : 3.3;
 
     if (line.promoLabel) {
       doc.setTextColor(4, 120, 87);
-      doc.text(fitSingleLine(doc, line.promoLabel, usableW), marginX, y);
+      doc.text(fitSingleLine(doc, line.promoLabel, usableW), marginLeft, y);
       y += is58 ? 2.6 : 3.0;
     }
   }
@@ -381,7 +426,7 @@ function renderThermalContent(
 
   doc.setDrawColor(148, 163, 184);
   doc.setLineWidth(0.25);
-  doc.line(marginX, y - 1.2, paperWidthMm - marginX, y - 1.2);
+  doc.line(marginLeft, y - 1.2, rightEdge, y - 1.2);
   y += 1.2;
 
   drawKeyValue(
@@ -395,7 +440,7 @@ function renderThermalContent(
     y += 0.6;
     doc.setFillColor(241, 245, 249);
     doc.setDrawColor(203, 213, 225);
-    doc.rect(marginX, y - 2.6, usableW, is58 ? 4.8 : 5.4, 'FD');
+    doc.rect(marginLeft, y - 2.6, usableW, is58 ? 4.8 : 5.4, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(smallPt);
     doc.setTextColor(15, 23, 42);
@@ -420,7 +465,7 @@ function renderThermalContent(
   doc.setFont('courier', 'bold');
   doc.setFontSize(smallPt);
   doc.setTextColor(30, 41, 59);
-  doc.text('Tax Breakdown', marginX, y);
+  doc.text('Tax Breakdown', marginLeft, y);
   y += is58 ? 2.8 : 3.2;
   for (const bucket of taxBuckets) {
     drawKeyValue(
@@ -438,7 +483,7 @@ function renderThermalContent(
   doc.setFont('courier', 'bold');
   doc.setFontSize(smallPt);
   doc.setTextColor(15, 23, 42);
-  doc.text('Payment Split', marginX, y);
+  doc.text('Payment Split', marginLeft, y);
   y += is58 ? 2.8 : 3.2;
   for (const p of document.payments) {
     drawKeyValue(
@@ -485,7 +530,7 @@ function renderThermalContent(
     }
   }
 
-  return y + (is58 ? 3 : 4);
+  return y + Math.max(1, margins.bottom);
 }
 
 /**
@@ -496,8 +541,14 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
   const sym = settings.currencySymbol || 'Rs.';
   const pageW = 210;
   const pageH = 297;
-  const margin = 14;
-  const usableW = pageW - margin * 2;
+  const margins = resolveReceiptMargins(settings, 'a4');
+  const marginLeft = margins.left;
+  const marginRight = margins.right;
+  const marginTop = margins.top;
+  const marginBottom = margins.bottom;
+  const rightEdge = pageW - marginRight;
+  const usableW = Math.max(90, pageW - marginLeft - marginRight);
+  const centerX = marginLeft + usableW / 2;
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -506,7 +557,7 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
     compress: true,
   });
 
-  let y = margin;
+  let y = marginTop;
 
   // Header Left: Logo + Company Details
   let leftY = y;
@@ -515,7 +566,7 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
       doc.addImage(
         settings.logoDataUrl,
         getLogoFormat(settings.logoDataUrl),
-        margin,
+        marginLeft,
         leftY,
         28,
         12,
@@ -531,14 +582,14 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor(15, 23, 42);
-  doc.text(toPdfSafeText(settings.companyName || 'Grafino POS'), margin, leftY + 4);
+  doc.text(toPdfSafeText(settings.companyName || 'Grafino POS'), marginLeft, leftY + 4);
   leftY += 8;
 
   if (settings.tagline) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(100, 116, 139);
-    doc.text(toPdfSafeText(settings.tagline), margin, leftY);
+    doc.text(toPdfSafeText(settings.tagline), marginLeft, leftY);
     leftY += 4.5;
   }
 
@@ -553,9 +604,9 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
   ].filter(Boolean);
 
   for (const ln of storeMetaLines) {
-    const wrapped = doc.splitTextToSize(toPdfSafeText(ln), 105) as string[];
+    const wrapped = doc.splitTextToSize(toPdfSafeText(ln), Math.min(105, usableW * 0.56)) as string[];
     for (const part of wrapped) {
-      doc.text(part, margin, leftY);
+      doc.text(part, marginLeft, leftY);
       leftY += 4;
     }
   }
@@ -565,7 +616,7 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.setTextColor(15, 23, 42);
-  doc.text(DOC_TYPE_LABELS[document.type] || 'TAX INVOICE', pageW - margin, rightY, {
+  doc.text(DOC_TYPE_LABELS[document.type] || 'TAX INVOICE', rightEdge, rightY, {
     align: 'right',
   });
   rightY += 6;
@@ -573,7 +624,7 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
   doc.setFont('courier', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(4, 120, 87);
-  doc.text(`#${toPdfSafeText(document.documentNumber)}`, pageW - margin, rightY, {
+  doc.text(`#${toPdfSafeText(document.documentNumber)}`, rightEdge, rightY, {
     align: 'right',
   });
   rightY += 5;
@@ -583,14 +634,14 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
   doc.setTextColor(71, 85, 105);
   doc.text(
     `Issued: ${toPdfSafeText(new Date(document.createdAt).toLocaleString())}`,
-    pageW - margin,
+    rightEdge,
     rightY,
     { align: 'right' }
   );
   rightY += 4.2;
   doc.text(
     toPdfSafeText(`Register: ${document.registerName} | Cashier: ${document.cashierName}`),
-    pageW - margin,
+    rightEdge,
     rightY,
     { align: 'right' }
   );
@@ -601,7 +652,7 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
       doc,
       barcodeSvgEl,
       document.documentNumber,
-      pageW - margin - 48,
+      rightEdge - 48,
       rightY,
       48,
       11
@@ -614,20 +665,20 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
   // Heavy divider
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.6);
-  doc.line(margin, y, pageW - margin, y);
+  doc.line(marginLeft, y, rightEdge, y);
   y += 6;
 
   // Bill To & Settlement Summary Card
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
   doc.setLineWidth(0.25);
-  doc.roundedRect(margin, y, usableW, 20, 2, 2, 'FD');
+  doc.roundedRect(marginLeft, y, usableW, 20, 2, 2, 'FD');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
-  doc.text(document.type === '100' ? 'SUPPLIER' : 'BILL TO', margin + 4, y + 5.5);
-  doc.text('SETTLEMENT SUMMARY', pageW - margin - 4, y + 5.5, { align: 'right' });
+  doc.text(document.type === '100' ? 'SUPPLIER' : 'BILL TO', marginLeft + 4, y + 5.5);
+  doc.text('SETTLEMENT SUMMARY', rightEdge - 4, y + 5.5, { align: 'right' });
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
@@ -636,15 +687,15 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
     fitSingleLine(
       doc,
       document.entityName || document.customerName || 'Walk-In Retail Customer',
-      100
+      Math.min(100, usableW * 0.55)
     ),
-    margin + 4,
+    marginLeft + 4,
     y + 11.5
   );
 
   doc.setFont('courier', 'bold');
   doc.setFontSize(12);
-  doc.text(pdfMoney(document.grandTotal, sym), pageW - margin - 4, y + 11.5, {
+  doc.text(pdfMoney(document.grandTotal, sym), rightEdge - 4, y + 11.5, {
     align: 'right',
   });
 
@@ -657,30 +708,32 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
         document.taxExempt ? ' | Tax Exempt Applied' : ''
       }`
     ),
-    margin + 4,
+    marginLeft + 4,
     y + 16.5
   );
   doc.text(
     toPdfSafeText(`Status: ${document.status}`),
-    pageW - margin - 4,
+    rightEdge - 4,
     y + 16.5,
     { align: 'right' }
   );
 
   y += 26;
 
-  // Itemized Table Columns
-  const colSku = margin + 2;
-  const colDesc = margin + 28;
-  const colQty = margin + 106;
-  const colMrp = margin + 126;
-  const colPrice = margin + 146;
-  const colTax = margin + 163;
-  const colTotal = pageW - margin - 2;
+  // Itemized Table Columns (proportionally mapped inside usableW)
+  const colSku = marginLeft + 2;
+  const colDesc = marginLeft + usableW * 0.145;
+  const colQty = marginLeft + usableW * 0.58;
+  const colMrp = marginLeft + usableW * 0.69;
+  const colPrice = marginLeft + usableW * 0.8;
+  const colTax = marginLeft + usableW * 0.89;
+  const colTotal = rightEdge - 2;
+  const descMaxW = Math.max(24, colQty - colDesc - 8);
+  const skuMaxW = Math.max(12, colDesc - colSku - 2);
 
   const drawTableHeader = () => {
     doc.setFillColor(15, 23, 42);
-    doc.rect(margin, y, usableW, 7.5, 'F');
+    doc.rect(marginLeft, y, usableW, 7.5, 'F');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(255, 255, 255);
@@ -700,21 +753,21 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
     const hasSubNote = Boolean(line.packLabel || line.promoLabel);
     const rowH = hasSubNote ? 9.5 : 6.8;
 
-    if (y + rowH > pageH - 42) {
+    if (y + rowH > pageH - marginBottom - 28) {
       doc.addPage('a4', 'portrait');
-      y = margin;
+      y = marginTop;
       drawTableHeader();
     }
 
     doc.setFont('courier', 'normal');
     doc.setFontSize(7.8);
     doc.setTextColor(100, 116, 139);
-    doc.text(fitSingleLine(doc, line.sku, 24), colSku, y + 2.5);
+    doc.text(fitSingleLine(doc, line.sku, skuMaxW), colSku, y + 2.5);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.2);
     doc.setTextColor(15, 23, 42);
-    doc.text(fitSingleLine(doc, line.name, 66), colDesc, y + 2.5);
+    doc.text(fitSingleLine(doc, line.name, descMaxW), colDesc, y + 2.5);
 
     if (hasSubNote) {
       doc.setFont('helvetica', 'normal');
@@ -724,7 +777,7 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
         fitSingleLine(
           doc,
           [line.packLabel, line.promoLabel].filter(Boolean).join(' | '),
-          66
+          descMaxW
         ),
         colDesc,
         y + 6.2
@@ -755,39 +808,39 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
     y += rowH;
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.18);
-    doc.line(margin, y - 1.5, pageW - margin, y - 1.5);
+    doc.line(marginLeft, y - 1.5, rightEdge, y - 1.5);
   }
 
   y += 5;
-  if (y > pageH - 60) {
+  if (y > pageH - marginBottom - 48) {
     doc.addPage('a4', 'portrait');
-    y = margin;
+    y = marginTop;
   }
 
   // Bottom 2-column summary: Payment Breakdown (Left) + Totals (Right)
   const colGap = 10;
   const halfW = (usableW - colGap) / 2;
-  const rightColX = margin + halfW + colGap;
+  const rightColX = marginLeft + halfW + colGap;
 
   // Left box: Payment Breakdown
   let payY = y;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(15, 23, 42);
-  doc.text('Payment Breakdown', margin, payY);
+  doc.text('Payment Breakdown', marginLeft, payY);
   payY += 3;
 
   const payBoxHeight = Math.max(18, document.payments.length * 5.2 + 12);
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(226, 232, 240);
-  doc.roundedRect(margin, payY, halfW, payBoxHeight, 1.5, 1.5, 'FD');
+  doc.roundedRect(marginLeft, payY, halfW, payBoxHeight, 1.5, 1.5, 'FD');
 
   let py = payY + 5.5;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
   if (document.payments.length === 0) {
     doc.setTextColor(100, 116, 139);
-    doc.text('No direct tenders recorded.', margin + 3, py);
+    doc.text('No direct tenders recorded.', marginLeft + 3, py);
     py += 5;
   } else {
     for (const p of document.payments) {
@@ -795,26 +848,26 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
       const label = `${p.label || METHOD_LABELS[p.method] || p.method}${
         p.reference ? ` (${p.reference})` : ''
       }`;
-      doc.text(fitSingleLine(doc, label, halfW - 28), margin + 3, py);
+      doc.text(fitSingleLine(doc, label, Math.max(16, halfW - 28)), marginLeft + 3, py);
       doc.setFont('courier', 'bold');
       doc.setTextColor(15, 23, 42);
-      doc.text(pdfMoney(p.amount, sym), margin + halfW - 3, py, { align: 'right' });
+      doc.text(pdfMoney(p.amount, sym), marginLeft + halfW - 3, py, { align: 'right' });
       doc.setFont('helvetica', 'normal');
       py += 5.2;
     }
   }
 
   doc.setDrawColor(226, 232, 240);
-  doc.line(margin + 3, py - 1.5, margin + halfW - 3, py - 1.5);
+  doc.line(marginLeft + 3, py - 1.5, marginLeft + halfW - 3, py - 1.5);
   py += 2.5;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.2);
   doc.setTextColor(15, 23, 42);
-  doc.text('Total Paid / Change Due', margin + 3, py);
+  doc.text('Total Paid / Change Due', marginLeft + 3, py);
   doc.setFont('courier', 'bold');
   doc.text(
     `${pdfMoney(document.totalPaid, sym)} / ${pdfMoney(document.changeDue, sym)}`,
-    margin + halfW - 3,
+    marginLeft + halfW - 3,
     py,
     { align: 'right' }
   );
@@ -838,7 +891,7 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
     doc.setTextColor(r, g, b);
     doc.text(toPdfSafeText(label), rightColX, totY);
     doc.setFont('courier', opts?.bold ? 'bold' : 'normal');
-    doc.text(val, pageW - margin, totY, { align: 'right' });
+    doc.text(val, rightEdge, totY, { align: 'right' });
     totY += opts?.size && opts.size > 10 ? 7 : 5.2;
   };
 
@@ -861,7 +914,7 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
 
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.5);
-  doc.line(rightColX, totY - 1.5, pageW - margin, totY - 1.5);
+  doc.line(rightColX, totY - 1.5, rightEdge, totY - 1.5);
   totY += 3.5;
 
   drawTotalRow(
@@ -871,11 +924,11 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
   );
 
   // Footer
-  const footerY = Math.min(pageH - 12, Math.max(payY + payBoxHeight, totY) + 12);
+  const footerY = Math.min(pageH - marginBottom, Math.max(payY + payBoxHeight, totY) + 12);
   if (settings.receiptFooter) {
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.2);
-    doc.line(margin, footerY - 5, pageW - margin, footerY - 5);
+    doc.line(marginLeft, footerY - 5, rightEdge, footerY - 5);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
@@ -885,7 +938,7 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
     ) as string[];
     let fy = footerY;
     for (const ln of footerLines) {
-      doc.text(ln, pageW / 2, fy, { align: 'center' });
+      doc.text(ln, centerX, fy, { align: 'center' });
       fy += 3.8;
     }
   }
@@ -975,6 +1028,8 @@ export function buildReceiptStandaloneHtml(input: ReceiptPdfInput): {
       : '';
 
   if (paperSize === 'a4') {
+    const margins = resolveReceiptMargins(settings, 'a4');
+    const a4ContentMaxW = Math.max(90, 210 - margins.left - margins.right);
     const rowsHtml = document.items
       .map((line) => {
         const subNote = [line.packLabel, line.promoLabel].filter(Boolean).join(' | ');
@@ -1035,13 +1090,13 @@ export function buildReceiptStandaloneHtml(input: ReceiptPdfInput): {
   <meta charset="utf-8" />
   <title>Invoice #${escapeHtml(document.documentNumber)}</title>
   <style>
-    @page { size: 210mm 297mm; margin: 12mm; }
+    @page { size: 210mm 297mm; margin: ${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     html, body { margin: 0; padding: 0; background: #ffffff; color: #0f172a; font-family: Arial, Helvetica, sans-serif; }
   </style>
 </head>
 <body>
-  <div style="width:100%;max-width:186mm;margin:0 auto;">
+  <div style="width:100%;max-width:${a4ContentMaxW}mm;margin:0 auto;">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8mm;padding-bottom:4mm;border-bottom:0.6mm solid #0f172a;">
       <div>
         ${logoHtml}
@@ -1198,7 +1253,8 @@ export function buildReceiptStandaloneHtml(input: ReceiptPdfInput): {
   // Thermal Receipt (58mm or 80mm)
   const paperWidthMm = paperSize === '58mm' ? 58 : 80;
   const is58 = paperWidthMm <= 60;
-  const padMm = is58 ? 2.5 : 3.5;
+  const margins = resolveReceiptMargins(settings, is58 ? '58mm' : '80mm');
+  const usableWidthMm = Math.max(24, paperWidthMm - margins.left - margins.right);
   const baseFontPt = is58 ? 7.5 : 8.5;
   const smallFontPt = is58 ? 6.8 : 7.6;
 
@@ -1285,7 +1341,7 @@ export function buildReceiptStandaloneHtml(input: ReceiptPdfInput): {
   </style>
 </head>
 <body>
-  <div style="width:${paperWidthMm}mm;padding:${padMm}mm;">
+  <div style="width:${paperWidthMm}mm;padding:${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm;">
     <div style="text-align:center;">
       ${logoHtml}
       <div style="font-family:Arial,Helvetica,sans-serif;font-weight:700;font-size:${
@@ -1416,8 +1472,9 @@ export function buildReceiptStandaloneHtml(input: ReceiptPdfInput): {
 
     ${
       barcodeMarkup
-        ? `<div style="width:${Math.round(
-            (paperWidthMm - padMm * 2) * 0.9
+        ? `<div style="width:${Math.max(
+            20,
+            Math.round(usableWidthMm * 0.9)
           )}mm;height:${is58 ? 11 : 13}mm;margin:1.5mm auto;">${barcodeMarkup}</div>`
         : ''
     }

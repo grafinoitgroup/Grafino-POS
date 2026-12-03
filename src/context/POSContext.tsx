@@ -1657,7 +1657,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!matched) {
         return {
           ok: false,
-          error: 'Invalid 4-digit PIN for this store. Try Owner (1234), Admin (1000), Manager (2222), or Cashier (1111).',
+          error: 'Invalid 4-digit staff PIN for this store. Please try again.',
         };
       }
       if (matched.role === 'cashier') {
