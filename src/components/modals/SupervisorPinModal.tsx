@@ -34,7 +34,7 @@ export const SupervisorPinModal: React.FC<SupervisorPinModalProps> = ({
     e?.preventDefault();
     setError(null);
 
-    const matched = authenticateStaffByPin(pin, staff);
+    const matched = await authenticateStaffByPin(pin, staff);
     if (!matched) {
       setError('Invalid 4-digit PIN.');
       setPin('');

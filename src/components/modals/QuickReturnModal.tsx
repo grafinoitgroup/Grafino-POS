@@ -90,7 +90,7 @@ export const QuickReturnModal: React.FC<QuickReturnModalProps> = ({ onClose }) =
       return;
     }
 
-    const supervisor: StaffMember | undefined = authenticateStaffByPin(supervisorPin, staff);
+    const supervisor: StaffMember | undefined = await authenticateStaffByPin(supervisorPin, staff);
     if (!supervisor) {
       setError('Invalid 4-digit PIN. Enter an authorized Manager, Admin, or Owner PIN.');
       return;

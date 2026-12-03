@@ -226,10 +226,10 @@ test('calculatePaymentSummary handles multi-tender splits across cash, card, kha
   assert.equal(summary.isSettled, true);
 });
 
-test('staff PIN authentication and supervisor RBAC enforce permissions', () => {
-  const admin = authenticateStaffByPin('1234', SEED_STAFF);
-  const manager = authenticateStaffByPin('2222', SEED_STAFF);
-  const cashier = authenticateStaffByPin('1111', SEED_STAFF);
+test('staff PIN authentication and supervisor RBAC enforce permissions', async () => {
+  const admin = await authenticateStaffByPin('1234', SEED_STAFF, { allowDemoAccounts: true });
+  const manager = await authenticateStaffByPin('2222', SEED_STAFF, { allowDemoAccounts: true });
+  const cashier = await authenticateStaffByPin('1111', SEED_STAFF, { allowDemoAccounts: true });
 
   assert.equal(canAuthorizeSupervisorAction(admin), true);
   assert.equal(canAuthorizeSupervisorAction(manager), true);
@@ -273,28 +273,16 @@ test('generateBarcodePattern returns deterministic alternating bar widths', () =
   assert.ok(pattern.every((w) => w >= 1 && w <= 4));
 });
 
-test('multi-store auth authenticates Super Admin, Store Owners, and blocks suspended stores', () => {
+test('multi-store auth authenticates Store Owners and blocks suspended stores', async () => {
   assert.equal(SUPER_ADMIN_CREDENTIALS.email, 'fkid.hnd11@gmail.com');
-  assert.equal(SUPER_ADMIN_CREDENTIALS.password, '123456');
   assert.equal(SUPER_ADMIN_CREDENTIALS.uid, 'vwd7oT32TndttcPEos5qasJP4cY2');
-  const superRes = authenticateAccountByEmailPassword(
-    SUPER_ADMIN_CREDENTIALS.email,
-    SUPER_ADMIN_CREDENTIALS.password,
-    SEED_STAFF,
-    SEED_STORES
-  );
-  assert.equal(superRes.ok, true);
-  if (superRes.ok && superRes.kind === 'super_admin') {
-    assert.equal(superRes.uid, 'vwd7oT32TndttcPEos5qasJP4cY2');
-  } else {
-    assert.fail('Expected super_admin auth result');
-  }
 
-  const ownerRes = authenticateAccountByEmailPassword(
+  const ownerRes = await authenticateAccountByEmailPassword(
     'owner@grafinopos.com',
     'owner123',
     SEED_STAFF,
-    SEED_STORES
+    SEED_STORES,
+    { allowDemoAccounts: true }
   );
   assert.equal(ownerRes.ok, true);
   if (ownerRes.ok && ownerRes.kind === 'store_user') {
@@ -305,11 +293,12 @@ test('multi-store auth authenticates Super Admin, Store Owners, and blocks suspe
   const suspendedStores = SEED_STORES.map((s) =>
     s.id === 'store-metro' ? { ...s, status: 'suspended' as const } : s
   );
-  const blockedRes = authenticateAccountByEmailPassword(
+  const blockedRes = await authenticateAccountByEmailPassword(
     'metro@grafinopos.com',
     'metro123',
     SEED_STAFF,
-    suspendedStores
+    suspendedStores,
+    { allowDemoAccounts: true }
   );
   assert.equal(blockedRes.ok, false);
 });

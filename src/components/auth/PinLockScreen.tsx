@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Delete, KeyRound, LogOut, Store, UserCheck } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 
@@ -13,13 +13,23 @@ export const PinLockScreen: React.FC = () => {
 
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
+  const unlockingRef = useRef(false);
 
   const attemptUnlock = useCallback(
-    (code: string) => {
-      const result = unlockWithPin(code);
-      if (!result.ok) {
-        setError(result.error ?? 'Incorrect PIN');
-        setPin('');
+    async (code: string) => {
+      if (unlockingRef.current) return;
+      unlockingRef.current = true;
+      setUnlocking(true);
+      try {
+        const result = await unlockWithPin(code);
+        if (!result.ok) {
+          setError(result.error ?? 'Incorrect PIN');
+          setPin('');
+        }
+      } finally {
+        unlockingRef.current = false;
+        setUnlocking(false);
       }
     },
     [unlockWithPin]
@@ -27,12 +37,15 @@ export const PinLockScreen: React.FC = () => {
 
   const handleDigit = useCallback(
     (digit: string) => {
+      if (unlockingRef.current) return;
       setError(null);
       setPin((prev) => {
         if (prev.length >= 4) return prev;
         const next = prev + digit;
         if (next.length === 4) {
-          window.setTimeout(() => attemptUnlock(next), 90);
+          window.setTimeout(() => {
+            void attemptUnlock(next);
+          }, 90);
         }
         return next;
       });
@@ -41,17 +54,20 @@ export const PinLockScreen: React.FC = () => {
   );
 
   const handleBackspace = useCallback(() => {
+    if (unlockingRef.current) return;
     setError(null);
     setPin((prev) => prev.slice(0, -1));
   }, []);
 
   const handleClear = useCallback(() => {
+    if (unlockingRef.current) return;
     setError(null);
     setPin('');
   }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (unlockingRef.current) return;
       if (e.key >= '0' && e.key <= '9') {
         e.preventDefault();
         handleDigit(e.key);
@@ -143,34 +159,38 @@ export const PinLockScreen: React.FC = () => {
                 <button
                   key={digit}
                   type="button"
+                  disabled={unlocking}
                   onClick={() => handleDigit(digit)}
                   aria-label={`PIN digit ${digit}`}
-                  className="h-14 rounded-lg bg-slate-50 hover:bg-[#EFF6FF] active:bg-[#2563EB] active:text-white border border-slate-200 font-mono tabular-nums text-xl font-semibold text-slate-900 transition-colors cursor-pointer"
+                  className="h-14 rounded-lg bg-slate-50 hover:bg-[#EFF6FF] active:bg-[#2563EB] active:text-white disabled:opacity-50 border border-slate-200 font-mono tabular-nums text-xl font-semibold text-slate-900 transition-colors cursor-pointer"
                 >
                   {digit}
                 </button>
               ))}
               <button
                 type="button"
+                disabled={unlocking}
                 onClick={handleClear}
                 aria-label="Clear PIN"
-                className="h-14 rounded-lg bg-slate-50 hover:bg-red-50 border border-slate-200 text-xs font-semibold text-slate-600 hover:text-red-700 transition-colors cursor-pointer"
+                className="h-14 rounded-lg bg-slate-50 hover:bg-red-50 disabled:opacity-50 border border-slate-200 text-xs font-semibold text-slate-600 hover:text-red-700 transition-colors cursor-pointer"
               >
                 Clear
               </button>
               <button
                 type="button"
+                disabled={unlocking}
                 onClick={() => handleDigit('0')}
                 aria-label="PIN digit 0"
-                className="h-14 rounded-lg bg-slate-50 hover:bg-[#EFF6FF] active:bg-[#2563EB] active:text-white border border-slate-200 font-mono tabular-nums text-xl font-semibold text-slate-900 transition-colors cursor-pointer"
+                className="h-14 rounded-lg bg-slate-50 hover:bg-[#EFF6FF] active:bg-[#2563EB] active:text-white disabled:opacity-50 border border-slate-200 font-mono tabular-nums text-xl font-semibold text-slate-900 transition-colors cursor-pointer"
               >
                 0
               </button>
               <button
                 type="button"
+                disabled={unlocking}
                 onClick={handleBackspace}
                 aria-label="Backspace PIN"
-                className="h-14 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+                className="h-14 rounded-lg bg-slate-50 hover:bg-slate-100 disabled:opacity-50 border border-slate-200 flex items-center justify-center text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
               >
                 <Delete className="w-5 h-5" />
               </button>

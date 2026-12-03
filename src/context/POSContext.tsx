@@ -71,6 +71,7 @@ import {
   getDefaultPermissionsForRole,
   getStoreQuotaUsage,
   isAuthorizedSuperAdminUser,
+  prepareStaffMemberForStorage,
   resolveScannedInput,
   roundMoney,
   roundWeight,
@@ -258,7 +259,7 @@ interface POSContextValue {
   resetCashierDeviceLock: (staffId: string) => Promise<void>;
   enterStoreAsSuperAdmin: (storeId: string) => Promise<void>;
   selectTerminal: (branchId: string, registerId: string, openingFloatAmount: number) => void;
-  unlockWithPin: (pin: string) => { ok: boolean; error?: string; staff?: StaffMember };
+  unlockWithPin: (pin: string) => Promise<{ ok: boolean; error?: string; staff?: StaffMember }>;
   lockTerminal: () => void;
   logoutCompletely: () => Promise<void>;
 
@@ -394,6 +395,11 @@ interface POSContextValue {
   savePromotion: (promo: Promotion) => Promise<void>;
   deletePromotion: (id: string) => Promise<void>;
   saveStaffMember: (member: StaffMember) => Promise<{ ok: boolean; error?: string }>;
+  resetStaffPassword: (
+    staffId: string,
+    newPassword: string,
+    newPin?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   deleteStaffMember: (id: string) => Promise<void>;
   saveBranch: (branch: Branch) => Promise<void>;
   saveSettings: (settings: StoreSettings) => Promise<void>;
@@ -549,8 +555,14 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setClientDbVersion((v) => v + 1);
         }
         if (saved.shopMeta) {
-          setBoundShop(saved.shopMeta);
-          setActiveStoreId(saved.shopMeta.id);
+          const meta = saved.shopMeta;
+          setBoundShop(meta);
+          setActiveStoreId(meta.id);
+          setStores((prev) =>
+            prev.some((s) => s.id === meta.id)
+              ? prev.map((s) => (s.id === meta.id ? meta : s))
+              : [meta, ...prev]
+          );
         }
         if (!autostart) {
           setAuthStage((prev) => (prev === 'login' ? 'terminal-setup' : prev));
@@ -568,9 +580,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         if (verify.ok && verify.shop) {
+          const verifiedShop = verify.shop;
           setLicenseLockReason(null);
-          setBoundShop(verify.shop);
-          setActiveStoreId(verify.shop.id);
+          setBoundShop(verifiedShop);
+          setActiveStoreId(verifiedShop.id);
+          setStores((prev) =>
+            prev.some((s) => s.id === verifiedShop.id)
+              ? prev.map((s) => (s.id === verifiedShop.id ? verifiedShop : s))
+              : [verifiedShop, ...prev]
+          );
           const remoteCfg = verify.shop.clientFirebaseConfig ?? null;
           if (
             remoteCfg &&
@@ -741,15 +759,22 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [provider, autostart]);
 
   const activeStore = useMemo(
-    () => stores.find((s) => s.id === activeStoreId) ?? stores[0] ?? SEED_STORES[0],
-    [stores, activeStoreId]
+    () =>
+      (boundShop && boundShop.id === activeStoreId ? boundShop : undefined) ??
+      stores.find((s) => s.id === activeStoreId) ??
+      boundShop ??
+      stores[0] ??
+      SEED_STORES[0],
+    [boundShop, stores, activeStoreId]
   );
 
-  // Staff list scoped to the active store tenant
-  const staff = useMemo(
-    () => allStaff.filter((s) => !s.storeId || s.storeId === activeStore.id),
-    [allStaff, activeStore.id]
-  );
+  // Staff list scoped to the active store tenant (with isolated client-DB fallback for bound shops)
+  const staff = useMemo(() => {
+    const scoped = allStaff.filter((s) => !s.storeId || s.storeId === activeStore.id);
+    if (scoped.length > 0) return scoped;
+    if (boundShop && allStaff.length > 0) return allStaff;
+    return scoped;
+  }, [allStaff, activeStore.id, boundShop]);
 
   const customers = useMemo(() => entities.filter((e) => e.isCustomer), [entities]);
   const suppliers = useMemo(() => entities.filter((e) => e.isSupplier), [entities]);
@@ -866,6 +891,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         setBoundShopCode(code);
         setBoundShop(shop);
+        setStores((prev) =>
+          prev.some((s) => s.id === shop.id)
+            ? prev.map((s) => (s.id === shop.id ? shop : s))
+            : [shop, ...prev]
+        );
         setActiveStoreId(shop.id);
         setLicenseLockReason(null);
         setClientDbVersion((v) => v + 1);
@@ -943,7 +973,16 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const loginWithCredentials = useCallback(
     async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
-      const localAuth = authenticateAccountByEmailPassword(email, password, allStaff, stores);
+      const candidateStores =
+        boundShop && !stores.some((s) => s.id === boundShop.id)
+          ? [boundShop, ...stores]
+          : stores;
+      const localAuth = await authenticateAccountByEmailPassword(
+        email,
+        password,
+        allStaff,
+        candidateStores
+      );
       if (localAuth.ok) {
         if (localAuth.kind === 'super_admin') {
           let resolvedUid = localAuth.uid;
@@ -1047,7 +1086,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       return { ok: false, error: localAuth.error };
     },
-    [allStaff, stores, allBranches, activeStore.id, loginWithFirebase, provider, showToast]
+    [allStaff, stores, boundShop, allBranches, activeStore.id, loginWithFirebase, provider, showToast]
   );
 
   const enterDemoMode = useCallback(() => {
@@ -1170,7 +1209,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         registers: defaultRegisters,
       };
 
-      const ownerAccount: StaffMember = {
+      const ownerAccount: StaffMember = await prepareStaffMemberForStorage({
         id: makeId('owner'),
         storeId,
         branchId: primaryBranch.id,
@@ -1181,7 +1220,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pin: ownerPin && /^\d{4}$/.test(ownerPin) ? ownerPin : '1234',
         active: true,
         permissions: getDefaultPermissionsForRole('owner'),
-      };
+      });
 
       // 1. Save Shop Tenant & Licensing strictly to MASTER Firebase (`shops/{shopCode}`)
       await upsertMasterShop(newStore);
@@ -1272,12 +1311,16 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const ownerRecord = allStaff.find((s) => s.storeId === storeId && s.role === 'owner');
       if (ownerRecord && !targetStore.clientFirebaseConfig) {
-        await provider.upsert('staff', {
-          ...ownerRecord,
-          name: ownerName.trim(),
-          email: cleanEmail,
-          password: ownerPassword.trim() || ownerRecord.password,
-        });
+        const preparedOwner = await prepareStaffMemberForStorage(
+          {
+            ...ownerRecord,
+            name: ownerName.trim(),
+            email: cleanEmail,
+            ...(ownerPassword.trim() ? { password: ownerPassword.trim() } : {}),
+          },
+          ownerRecord
+        );
+        await provider.upsert('staff', preparedOwner);
       }
       showToast('success', `Updated owner credentials for "${targetStore.name}"`);
     },
@@ -1652,8 +1695,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const unlockWithPin = useCallback(
-    (pin: string) => {
-      const matched = authenticateStaffByPin(pin, staff);
+    async (pin: string) => {
+      const matched = await authenticateStaffByPin(pin, staff);
       if (!matched) {
         return {
           ok: false,
@@ -2985,16 +3028,54 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      await provider.upsert('staff', {
-        ...member,
-        storeId: targetStore.id,
-        branchId: resolvedBranchId,
-        registerId: member.role === 'cashier' ? resolvedRegisterId : undefined,
-      });
+      const prepared = await prepareStaffMemberForStorage(
+        {
+          ...member,
+          storeId: targetStore.id,
+          branchId: resolvedBranchId,
+          registerId: member.role === 'cashier' ? resolvedRegisterId : undefined,
+        },
+        existing
+      );
+
+      await provider.upsert('staff', prepared);
       showToast('success', `Saved staff account "${member.name}"`);
       return { ok: true };
     },
     [allStaff, allBranches, stores, activeStore, provider, showToast]
+  );
+
+  const resetStaffPassword: POSContextValue['resetStaffPassword'] = useCallback(
+    async (staffId: string, newPassword: string, newPin?: string) => {
+      const existing = allStaff.find((s) => s.id === staffId);
+      if (!existing) {
+        return { ok: false, error: 'Staff account not found.' };
+      }
+      const cleanPassword = newPassword.trim();
+      const cleanPin = newPin?.trim();
+      if (!cleanPassword && !cleanPin) {
+        return { ok: false, error: 'Enter a new password or a 4-digit PIN.' };
+      }
+      if (cleanPassword && cleanPassword.length < 6) {
+        return { ok: false, error: 'Password must be at least 6 characters.' };
+      }
+      if (cleanPin && !/^\d{4}$/.test(cleanPin)) {
+        return { ok: false, error: 'PIN must be exactly 4 digits.' };
+      }
+
+      const prepared = await prepareStaffMemberForStorage(
+        {
+          ...existing,
+          ...(cleanPassword ? { password: cleanPassword } : {}),
+          ...(cleanPin ? { pin: cleanPin } : {}),
+        },
+        existing
+      );
+      await provider.upsert('staff', prepared);
+      showToast('success', `Updated credentials for "${existing.name}"`);
+      return { ok: true };
+    },
+    [allStaff, provider, showToast]
   );
 
   const deleteStaffMember = useCallback(
@@ -3178,6 +3259,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     savePromotion,
     deletePromotion,
     saveStaffMember,
+    resetStaffPassword,
     deleteStaffMember,
     saveBranch,
     saveSettings,

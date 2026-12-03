@@ -204,8 +204,11 @@ export interface StaffMember {
   name: string;
   email?: string;
   password?: string;
+  passwordHash?: string;
   role: StaffRole;
-  pin: string; // 4-digit PIN
+  pin?: string; // 4-digit PIN (legacy/input only; hashed into pinHash on save)
+  pinHash?: string;
+  isDemoAccount?: boolean;
   active: boolean;
   permissions: StaffPermissions;
 }

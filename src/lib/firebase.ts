@@ -1241,16 +1241,24 @@ export function createPOSDataProvider(
   if (activeCloud && targetClientDb) {
     const firestore = targetClientDb;
 
-    const getNextDocNumberInTx = async (
+    const readNextDocNumberInTx = async (
       tx: Parameters<Parameters<typeof runTransaction>[1]>[0],
       type: DocumentType
-    ): Promise<string> => {
+    ): Promise<{ documentNumber: string; commitCounter: () => void }> => {
       const counterRef = doc(firestore, 'counters', `doc_${type}`);
       const snap = await tx.get(counterRef);
       const currentSeq = snap.exists() ? Number((snap.data() as { seq?: number }).seq ?? 0) : 0;
       const nextSeq = currentSeq + 1;
-      tx.set(counterRef, { seq: nextSeq, updatedAt: new Date().toISOString() }, { merge: true });
-      return formatDocumentNumber(type, nextSeq);
+      return {
+        documentNumber: formatDocumentNumber(type, nextSeq),
+        commitCounter: () => {
+          tx.set(
+            counterRef,
+            { seq: nextSeq, updatedAt: new Date().toISOString() },
+            { merge: true }
+          );
+        },
+      };
     };
 
     return {
@@ -1341,7 +1349,8 @@ export function createPOSDataProvider(
         }
 
         return runTransaction(firestore, async (tx) => {
-          const documentNumber = await getNextDocNumberInTx(tx, '200');
+          // 1. READ PHASE — Firestore requires all tx.get() calls before any tx.set()
+          const { documentNumber, commitCounter } = await readNextDocNumberInTx(tx, '200');
 
           const productSnaps = new Map<string, Product>();
           for (const productId of qtyByProduct.keys()) {
@@ -1351,13 +1360,15 @@ export function createPOSDataProvider(
             }
           }
 
-          const batchesList: ProductBatch[] = [];
+          const uniqueBatchIds = new Set<string>();
           for (const ids of batchIdsByProduct.values()) {
-            for (const bid of ids) {
-              const bSnap = await tx.get(doc(firestore, 'productBatches', bid));
-              if (bSnap.exists()) {
-                batchesList.push({ ...(bSnap.data() as ProductBatch), id: bSnap.id });
-              }
+            for (const bid of ids) uniqueBatchIds.add(bid);
+          }
+          const batchesList: ProductBatch[] = [];
+          for (const bid of uniqueBatchIds) {
+            const bSnap = await tx.get(doc(firestore, 'productBatches', bid));
+            if (bSnap.exists()) {
+              batchesList.push({ ...(bSnap.data() as ProductBatch), id: bSnap.id });
             }
           }
 
@@ -1368,6 +1379,9 @@ export function createPOSDataProvider(
               entityData = { ...(eSnap.data() as Entity), id: eSnap.id };
             }
           }
+
+          // 2. WRITE PHASE — All reads complete
+          commitCounter();
 
           const finalDoc: AroniumDocument = {
             ...payload.draftDocument,
@@ -1438,13 +1452,15 @@ export function createPOSDataProvider(
 
       async executeRefundTransaction(payload: RefundTransactionPayload): Promise<AroniumDocument> {
         return runTransaction(firestore, async (tx) => {
-          const documentNumber = await getNextDocNumberInTx(tx, '220');
+          // 1. READ PHASE
+          const { documentNumber, commitCounter } = await readNextDocNumberInTx(tx, '220');
 
           const prodSnaps = new Map<string, Product>();
-          for (const item of payload.restockItems) {
-            const pSnap = await tx.get(doc(firestore, 'products', item.productId));
+          const uniqueProductIds = new Set(payload.restockItems.map((i) => i.productId));
+          for (const productId of uniqueProductIds) {
+            const pSnap = await tx.get(doc(firestore, 'products', productId));
             if (pSnap.exists()) {
-              prodSnaps.set(item.productId, { ...(pSnap.data() as Product), id: pSnap.id });
+              prodSnaps.set(productId, { ...(pSnap.data() as Product), id: pSnap.id });
             }
           }
 
@@ -1455,6 +1471,9 @@ export function createPOSDataProvider(
               entityData = { ...(eSnap.data() as Entity), id: eSnap.id };
             }
           }
+
+          // 2. WRITE PHASE
+          commitCounter();
 
           const finalDoc: AroniumDocument = {
             ...payload.draftDocument,
@@ -1507,15 +1526,20 @@ export function createPOSDataProvider(
 
       async executePurchaseGRNTransaction(payload: PurchaseGRNPayload): Promise<AroniumDocument> {
         return runTransaction(firestore, async (tx) => {
-          const documentNumber = await getNextDocNumberInTx(tx, '100');
+          // 1. READ PHASE
+          const { documentNumber, commitCounter } = await readNextDocNumberInTx(tx, '100');
 
           const prodSnaps = new Map<string, Product>();
-          for (const line of payload.receivedLines) {
-            const pSnap = await tx.get(doc(firestore, 'products', line.productId));
+          const uniqueProductIds = new Set(payload.receivedLines.map((l) => l.productId));
+          for (const productId of uniqueProductIds) {
+            const pSnap = await tx.get(doc(firestore, 'products', productId));
             if (pSnap.exists()) {
-              prodSnaps.set(line.productId, { ...(pSnap.data() as Product), id: pSnap.id });
+              prodSnaps.set(productId, { ...(pSnap.data() as Product), id: pSnap.id });
             }
           }
+
+          // 2. WRITE PHASE
+          commitCounter();
 
           const finalDoc: AroniumDocument = {
             ...payload.draftDocument,
@@ -1561,14 +1585,19 @@ export function createPOSDataProvider(
         payload: InventoryCountPayload
       ): Promise<AroniumDocument> {
         return runTransaction(firestore, async (tx) => {
-          const documentNumber = await getNextDocNumberInTx(tx, '300');
+          // 1. READ PHASE
+          const { documentNumber, commitCounter } = await readNextDocNumberInTx(tx, '300');
           const prodSnaps = new Map<string, Product>();
-          for (const adj of payload.adjustments) {
-            const pSnap = await tx.get(doc(firestore, 'products', adj.productId));
+          const uniqueProductIds = new Set(payload.adjustments.map((a) => a.productId));
+          for (const productId of uniqueProductIds) {
+            const pSnap = await tx.get(doc(firestore, 'products', productId));
             if (pSnap.exists()) {
-              prodSnaps.set(adj.productId, { ...(pSnap.data() as Product), id: pSnap.id });
+              prodSnaps.set(productId, { ...(pSnap.data() as Product), id: pSnap.id });
             }
           }
+
+          // 2. WRITE PHASE
+          commitCounter();
 
           const finalDoc: AroniumDocument = {
             ...payload.draftDocument,
@@ -1594,14 +1623,19 @@ export function createPOSDataProvider(
 
       async executeLossDamageTransaction(payload: LossDamagePayload): Promise<AroniumDocument> {
         return runTransaction(firestore, async (tx) => {
-          const documentNumber = await getNextDocNumberInTx(tx, '400');
+          // 1. READ PHASE
+          const { documentNumber, commitCounter } = await readNextDocNumberInTx(tx, '400');
           const prodSnaps = new Map<string, Product>();
-          for (const ded of payload.deductions) {
-            const pSnap = await tx.get(doc(firestore, 'products', ded.productId));
+          const uniqueProductIds = new Set(payload.deductions.map((d) => d.productId));
+          for (const productId of uniqueProductIds) {
+            const pSnap = await tx.get(doc(firestore, 'products', productId));
             if (pSnap.exists()) {
-              prodSnaps.set(ded.productId, { ...(pSnap.data() as Product), id: pSnap.id });
+              prodSnaps.set(productId, { ...(pSnap.data() as Product), id: pSnap.id });
             }
           }
+
+          // 2. WRITE PHASE
+          commitCounter();
 
           const finalDoc: AroniumDocument = {
             ...payload.draftDocument,
