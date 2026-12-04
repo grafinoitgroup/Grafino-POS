@@ -24,22 +24,17 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "electron/preload.cjs",
-      "build/icon.ico",
-      "build/icon.png"
+      "electron/preload.cjs"
     ],
     "win": {
-      "target": "nsis",
-      "icon": "build/icon.ico"
+      "target": "nsis"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Grafino POS",
-      "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico"
+      "shortcutName": "Grafino POS"
     }
   },
   "dependencies": {
