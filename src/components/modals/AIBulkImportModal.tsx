@@ -385,11 +385,21 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
   const handleCommit = async () => {
     if (selectedCount === 0) return;
     setCommitting(true);
+    setExtractError(null);
     try {
       if (mode === 'products') {
         const defaultCategoryId = categories[0]?.id ?? 'cat-groceries';
         const checked = stagedProducts.filter((r) => r.selected);
-        const batchProducts: Product[] = checked.map((row, idx) => {
+        const existingBySku = new Map<string, Product>();
+        const existingByBarcode = new Map<string, Product>();
+        for (const p of products) {
+          if (p.sku.trim()) existingBySku.set(p.sku.trim().toLowerCase(), p);
+          for (const b of p.barcodes) {
+            if (b.code.trim()) existingByBarcode.set(b.code.trim(), p);
+          }
+        }
+        const batchById = new Map<string, Product>();
+        checked.forEach((row, idx) => {
           const matchedCat =
             categories.find(
               (c) => c.name.trim().toLowerCase() === row.category.trim().toLowerCase()
@@ -400,32 +410,39 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
           const wholesale = roundMoney(sale > 0 ? sale * 0.9 : 0);
           const vip = roundMoney(sale > 0 ? sale * 0.95 : 0);
           const cleanBc = row.barcode.trim() || generateInternalEan13();
+          const cleanSku = row.sku.trim() || `AI-${Date.now().toString().slice(-4)}-${idx + 1}`;
+          const cleanName = row.name.trim().slice(0, 195) || `Imported Product ${idx + 1}`;
           const stockVal = Math.max(0, Number(row.stock) || 0);
+          const existingMatch =
+            existingBySku.get(cleanSku.toLowerCase()) ?? existingByBarcode.get(cleanBc);
+          const targetId =
+            existingMatch?.id ??
+            `prod-ai-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
 
-          return {
-            id: `prod-ai-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-            sku: row.sku.trim() || `AI-${Date.now().toString().slice(-4)}-${idx + 1}`,
-            name: row.name.trim() || `Imported Product ${idx + 1}`,
+          batchById.set(targetId, {
+            id: targetId,
+            sku: cleanSku,
+            name: cleanName,
             categoryId: matchedCat,
             mrp,
             retailPrice: sale,
             wholesalePrice: wholesale,
             vipPrice: vip,
             costPrice: cost,
-            taxRate: 0,
+            taxRate: existingMatch?.taxRate ?? 0,
             stock: stockVal,
             stockQty: stockVal,
-            minStock: 5,
+            minStock: existingMatch?.minStock ?? 5,
             unit: row.unit,
             isWeighed: row.unit === 'kg',
             trackExpiry: Boolean(row.expiryDate),
             ...(row.expiryDate ? { expiryDate: row.expiryDate } : {}),
-            color: '#2563EB',
+            color: existingMatch?.color ?? '#2563EB',
             barcodes: [{ code: cleanBc, packMultiplier: 1, label: 'Single' }],
             active: true,
-          };
+          });
         });
-        const count = await bulkImportProducts(batchProducts);
+        const count = await bulkImportProducts(Array.from(batchById.values()));
         setCommittedCount(count);
         setStep(3);
       } else if (mode === 'entities') {
@@ -435,7 +452,7 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
           const bal = roundMoney(Math.max(0, Number(row.openingBalance) || 0));
           return {
             id: `ent-ai-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-            name: row.name.trim() || `Imported Party ${idx + 1}`,
+            name: row.name.trim().slice(0, 195) || `Imported Party ${idx + 1}`,
             code: `${isSup ? 'SUP' : 'CUS'}-${Math.floor(1000 + Math.random() * 8999)}`,
             phone: row.phone.trim(),
             email: '',
@@ -476,6 +493,13 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
         setCommittedCount(checked.length);
         setStep(3);
       }
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Unable to save imported records.';
+      setExtractError(
+        /permission-denied|Missing or insufficient permissions/i.test(rawMsg)
+          ? 'Could not save imported records: your Client Firebase Firestore rules denied the write. Publish firestore.client.rules and enable Anonymous Auth on your shop project.'
+          : `Could not save imported records: ${rawMsg}`
+      );
     } finally {
       setCommitting(false);
     }
@@ -719,12 +743,22 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setStep(1)}
+                  onClick={() => {
+                    setExtractError(null);
+                    setStep(1);
+                  }}
                   className="text-[#2563EB] hover:underline font-semibold cursor-pointer"
                 >
                   Back to Input
                 </button>
               </div>
+
+              {extractError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                  <span>{extractError}</span>
+                </div>
+              )}
 
               {/* Products Staging Table */}
               {mode === 'products' && (

@@ -271,6 +271,7 @@ function buildInstructionPrompt(
       'Extract all retail/supermarket products from the provided supplier bill, price list, CSV, or text.',
       'Return valid JSON matching the exact schema under {"items": [...]}.',
       'Rules:',
+      '- Extract ONLY the distinct products actually listed in the source. NEVER invent, repeat, or duplicate rows, and skip grand totals, subtotals, tax lines, invoice headers, and footers.',
       '- Prices are numeric values in PKR (strip "Rs.", "PKR", commas).',
       '- If only one price is shown on a wholesale bill, set costPrice to that price and estimate salePrice at ~15% markup; if only a retail price is shown, set salePrice to it and estimate costPrice at ~80% of salePrice.',
       '- unit must be one of "pcs", "kg", "L", "pack".',
@@ -479,7 +480,11 @@ function sanitizeProductRow(
   usedBarcodes: Set<string>,
   defaultCategory: string
 ): AIExtractedProductRow {
-  const name = String(raw.name ?? '').trim() || `Imported Item ${index + 1}`;
+  const name =
+    String(raw.name ?? '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, 195) || `Imported Item ${index + 1}`;
   const rawUnit = String(raw.unit ?? 'pcs').trim().toLowerCase();
   let unit: Product['unit'] = 'pcs';
   if (rawUnit === 'kg' || rawUnit === 'kilogram' || rawUnit === 'g') unit = 'kg';
@@ -529,6 +534,30 @@ function sanitizeProductRow(
     unit,
     expiryDate,
   };
+}
+
+const SUMMARY_LINE_PATTERN =
+  /^(?:(?:sub|grand|net|bill|invoice|gross)\s*total|total(?:\s+amount|\s+qty|\s+items)?|discount|gst|vat|tax|balance|cash\s*received|change\s*due|previous\s*balance)$/i;
+
+/**
+ * Filters out accidental invoice summary/total lines and removes duplicate rows
+ * extracted from overlapping chunks or repeated model output.
+ */
+function deduplicateExtractedProducts(rows: AIExtractedProductRow[]): AIExtractedProductRow[] {
+  const seenKeys = new Set<string>();
+  const unique: AIExtractedProductRow[] = [];
+
+  for (const row of rows) {
+    const cleanName = row.name.trim().replace(/\s+/g, ' ');
+    if (!cleanName || SUMMARY_LINE_PATTERN.test(cleanName)) continue;
+
+    const dedupKey = `${cleanName.toLowerCase()}|${row.costPrice.toFixed(2)}|${row.salePrice.toFixed(2)}|${row.unit}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+    unique.push({ ...row, name: cleanName.slice(0, 195) });
+  }
+
+  return unique;
 }
 
 function sanitizeEntityRow(raw: Record<string, unknown>, index: number): AIExtractedEntityRow {
@@ -699,9 +728,10 @@ export async function extractBulkImportWithAI(
   if (params.mode === 'products') {
     const usedBarcodes = new Set<string>(params.existingBarcodes ?? []);
     const defaultCategory = params.existingCategories?.[0] ?? 'Groceries';
-    const rows = rawItems.map((item, idx) =>
+    const sanitized = rawItems.map((item, idx) =>
       sanitizeProductRow(item, idx, usedBarcodes, defaultCategory)
     );
+    const rows = deduplicateExtractedProducts(sanitized);
     return { ok: true, rows, chunksProcessed };
   }
 
@@ -905,15 +935,22 @@ export async function analyzeProductImportChat(
 
   const usedBarcodes = new Set<string>(params.existingBarcodes ?? []);
   const defaultCategory = params.existingCategories?.[0] ?? 'Groceries';
-  const rows = rawItems.map((item, idx) =>
+  const sanitized = rawItems.map((item, idx) =>
     sanitizeProductRow(item, idx, usedBarcodes, defaultCategory)
   );
+  const rows = deduplicateExtractedProducts(sanitized);
 
-  const sanitizedSummary = assistantMessage
-    ? assistantMessage.replace(/gemini/gi, AI_DISPLAY_NAME)
-    : rows.length > 0
-      ? `Extracted ${rows.length} product${rows.length === 1 ? '' : 's'} with auto-generated barcodes where needed. Review or edit them in the staging list, then click Add Selected Products.`
+  const exactCountSummary =
+    rows.length > 0
+      ? `Extracted ${rows.length} distinct product${rows.length === 1 ? '' : 's'} with valid EAN-13 barcodes assigned where missing. Review or edit them in the staging list, then click Add Selected Products.`
       : 'No products were detected in that message. Try attaching a clearer bill photo, PDF, CSV file, or pasting item names with prices.';
+
+  const sanitizedSummary =
+    chunksProcessed > 1 || rows.length === 0
+      ? exactCountSummary
+      : assistantMessage
+        ? `${assistantMessage.replace(/gemini/gi, AI_DISPLAY_NAME)} (${rows.length} product${rows.length === 1 ? '' : 's'} staged)`
+        : exactCountSummary;
 
   return {
     ok: true,

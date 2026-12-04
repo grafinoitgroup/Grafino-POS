@@ -1584,15 +1584,32 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const code = normalizeShopCode(boundShopCode || activeStore?.shopCode || activeStore?.code || '');
       if (!code) return;
       const delta = Math.max(1, aiConfig.creditsPerAction || 5);
-      await deductShopAICreditsInMaster(code, delta);
-      const nextConfig: AIConfig = {
-        ...aiConfig,
-        usedCredits: Math.min(aiConfig.monthlyCredits, aiConfig.usedCredits + delta),
+      const nextUsed = await deductShopAICreditsInMaster(code, delta, aiConfig);
+      const applyDeduction = (existing?: AIConfig): AIConfig => {
+        const base = normalizeAIConfig(existing ?? aiConfig);
+        return {
+          ...base,
+          usedCredits: Math.min(base.monthlyCredits, Math.max(base.usedCredits + delta, nextUsed)),
+        };
       };
-      setBoundShop((prev) => (prev ? { ...prev, aiConfig: nextConfig } : prev));
+      setBoundShop((prev) => {
+        if (!prev) return prev;
+        const updatedShop: StoreTenant = { ...prev, aiConfig: applyDeduction(prev.aiConfig) };
+        const saved = getSavedClientBinding();
+        if (saved && normalizeShopCode(saved.shopCode) === code) {
+          saveClientBinding(
+            saved.shopCode,
+            updatedShop.clientFirebaseConfig ?? saved.clientConfig,
+            updatedShop
+          );
+        }
+        return updatedShop;
+      });
       setStores((prev) =>
         prev.map((s) =>
-          normalizeShopCode(s.shopCode || s.code) === code ? { ...s, aiConfig: nextConfig } : s
+          normalizeShopCode(s.shopCode || s.code) === code
+            ? { ...s, aiConfig: applyDeduction(s.aiConfig) }
+            : s
         )
       );
     },
@@ -3030,17 +3047,28 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const bulkImportProducts = useCallback(
     async (items: Product[]): Promise<number> => {
       if (items.length === 0) return 0;
-      const normalized = items.map((p) => {
+      const dedupById = new Map<string, Product>();
+      for (const p of items) {
         const safeStock = p.isWeighed
           ? roundWeight(Math.max(0, p.stockQty))
           : Math.max(0, Math.round(p.stockQty * 100) / 100);
-        return {
+        const safeName = (p.name ?? '').trim().slice(0, 195) || 'Imported Product';
+        dedupById.set(p.id, {
           ...p,
+          name: safeName,
           stock: safeStock,
           stockQty: safeStock,
-        };
-      });
+        });
+      }
+      const normalized = Array.from(dedupById.values());
       const count = await provider.bulkUpsert('products', normalized);
+      // Immediately reflect committed products in UI state so switching to Products shows them right away
+      setProducts((prev) => {
+        const merged = new Map<string, Product>();
+        for (const existing of prev) merged.set(existing.id, existing);
+        for (const added of normalized) merged.set(added.id, added);
+        return Array.from(merged.values());
+      });
       showToast('success', `${AI_DISPLAY_NAME} imported ${count} product(s)`);
       return count;
     },

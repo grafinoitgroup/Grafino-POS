@@ -504,6 +504,15 @@ async function ensureMasterAuthSession(): Promise<void> {
   }
 }
 
+async function ensureClientAuthSession(): Promise<void> {
+  if (!clientAuth || clientAuth.currentUser) return;
+  try {
+    await signInAnonymously(clientAuth);
+  } catch {
+    // Non-fatal if Anonymous Auth is disabled on Client project
+  }
+}
+
 // ============================================================================
 // 4. MASTER FIREBASE DATA ROUTING (SHOPS / TENANTS & LICENSING LOGS ONLY)
 // ============================================================================
@@ -710,9 +719,63 @@ export async function upsertMasterShop(shop: StoreTenant): Promise<StoreTenant> 
   return normalized;
 }
 
+const AI_USED_FLOOR_PREFIX = 'grafino_pos_ai_used_floor_v1_';
+
+function readLocalAIUsedFloor(shopCode: string, month: string): number {
+  try {
+    const raw = window.localStorage.getItem(`${AI_USED_FLOOR_PREFIX}${normalizeShopCode(shopCode)}`);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as { month?: string; usedCredits?: number };
+    if (parsed?.month === month && typeof parsed.usedCredits === 'number' && parsed.usedCredits > 0) {
+      return Math.floor(parsed.usedCredits);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 0;
+}
+
+function writeLocalAIUsedFloor(shopCode: string, month: string, usedCredits: number): void {
+  try {
+    const code = normalizeShopCode(shopCode);
+    const prev = readLocalAIUsedFloor(code, month);
+    const next = Math.max(prev, Math.max(0, Math.floor(usedCredits)));
+    window.localStorage.setItem(
+      `${AI_USED_FLOOR_PREFIX}${code}`,
+      JSON.stringify({ month, usedCredits: next })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearLocalAIUsedFloor(shopCode: string): void {
+  try {
+    window.localStorage.removeItem(`${AI_USED_FLOOR_PREFIX}${normalizeShopCode(shopCode)}`);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function applyLocalAIUsedFloor(shop: StoreTenant): StoreTenant {
+  if (!shop.aiConfig) return shop;
+  const cfg = normalizeAIConfig(shop.aiConfig);
+  const code = normalizeShopCode(shop.shopCode || shop.code || shop.id);
+  const floor = readLocalAIUsedFloor(code, cfg.quotaResetMonth);
+  if (floor <= cfg.usedCredits) return shop;
+  return {
+    ...shop,
+    aiConfig: {
+      ...cfg,
+      usedCredits: Math.min(cfg.monthlyCredits, floor),
+    },
+  };
+}
+
 function updateLocalMasterShopCache(
   shopCode: string,
-  updater: (shop: StoreTenant) => StoreTenant
+  updater: (shop: StoreTenant) => StoreTenant,
+  fallbackShop?: StoreTenant
 ): StoreTenant | null {
   const code = normalizeShopCode(shopCode);
   const current = readLocalMasterShops();
@@ -724,6 +787,15 @@ function updateLocalMasterShopCache(
     }
     return s;
   });
+  if (!updatedShop && fallbackShop) {
+    updatedShop = normalizeStoreTenant({
+      ...updater(fallbackShop),
+      code,
+      shopCode: code,
+      updatedAt: new Date().toISOString(),
+    });
+    next.unshift(updatedShop);
+  }
   if (updatedShop) {
     writeLocalMasterShops(next);
     notifyMasterShopListeners(next);
@@ -746,12 +818,12 @@ export function subscribeMasterShopByCode(
     (s) => normalizeShopCode(s.shopCode || s.code) === code
   );
   if (localMatch) {
-    onData(localMatch);
+    onData(applyLocalAIUsedFloor(localMatch));
   }
 
   const localListener = (shops: StoreTenant[]) => {
     const found = shops.find((s) => normalizeShopCode(s.shopCode || s.code) === code);
-    if (found) onData(found);
+    if (found) onData(applyLocalAIUsedFloor(found));
   };
   masterShopListeners.add(localListener);
 
@@ -767,12 +839,14 @@ export function subscribeMasterShopByCode(
           doc(firestore, MASTER_SHOPS_COLLECTION, code),
           (snap) => {
             if (!snap.exists()) return;
-            const shop = normalizeStoreTenant({
-              ...(snap.data() as StoreTenant),
-              code,
-              shopCode: code,
-            });
-            updateLocalMasterShopCache(code, () => shop);
+            const shop = applyLocalAIUsedFloor(
+              normalizeStoreTenant({
+                ...(snap.data() as StoreTenant),
+                code,
+                shopCode: code,
+              })
+            );
+            updateLocalMasterShopCache(code, () => shop, shop);
             onData(shop);
           },
           (err) => {
@@ -827,6 +901,10 @@ export async function increaseShopAIQuotaInMaster(
     quotaHistory: [...(baseConfig.quotaHistory ?? []), historyEntry],
   };
 
+  if (params.resetUsedCredits) {
+    clearLocalAIUsedFloor(code);
+  }
+
   updateLocalMasterShopCache(code, (shop) => ({
     ...shop,
     aiConfig: nextLocalConfig,
@@ -874,6 +952,12 @@ export async function updateShopAIConfigInMaster(
   const normalized = normalizeAIConfig(aiConfig);
   const nowIso = new Date().toISOString();
 
+  if (normalized.usedCredits === 0) {
+    clearLocalAIUsedFloor(code);
+  } else {
+    writeLocalAIUsedFloor(code, normalized.quotaResetMonth, normalized.usedCredits);
+  }
+
   updateLocalMasterShopCache(code, (shop) => ({
     ...shop,
     aiConfig: normalized,
@@ -896,38 +980,67 @@ export async function updateShopAIConfigInMaster(
 
 /**
  * Atomic credit deduction ONLY after a successful HTTP 200 response from Grafino AI 2.0.
- * Uses Firestore `updateDoc` with `increment(creditsPerAction)` so multiple terminals stay in sync.
+ * Uses Firestore `updateDoc` with `increment(creditsPerAction)` so multiple terminals stay in sync,
+ * and persists a monotonic local usage floor so credits never snap back to 100/100 if rules lag.
  */
 export async function deductShopAICreditsInMaster(
   shopCode: string,
-  creditsPerAction: number
-): Promise<void> {
+  creditsPerAction: number,
+  currentConfig?: AIConfig
+): Promise<number> {
   const code = normalizeShopCode(shopCode);
   const delta = Math.max(1, Math.floor(creditsPerAction));
   const nowIso = new Date().toISOString();
+  const baseCfg = normalizeAIConfig(currentConfig);
+  const currentFloor = readLocalAIUsedFloor(code, baseCfg.quotaResetMonth);
+  const effectivePrevUsed = Math.max(baseCfg.usedCredits, currentFloor);
+  const nextUsed = Math.min(baseCfg.monthlyCredits, effectivePrevUsed + delta);
+
+  writeLocalAIUsedFloor(code, baseCfg.quotaResetMonth, nextUsed);
 
   updateLocalMasterShopCache(code, (shop) => {
-    const cfg = normalizeAIConfig(shop.aiConfig);
+    const cfg = normalizeAIConfig(shop.aiConfig ?? baseCfg);
     return {
       ...shop,
       aiConfig: {
         ...cfg,
-        usedCredits: Math.min(cfg.monthlyCredits, cfg.usedCredits + delta),
+        usedCredits: Math.min(cfg.monthlyCredits, Math.max(cfg.usedCredits + delta, nextUsed)),
       },
     };
   });
 
   if (masterDb) {
+    const ref = doc(masterDb, MASTER_SHOPS_COLLECTION, code);
     try {
       await ensureMasterAuthSession();
-      await updateDoc(doc(masterDb, MASTER_SHOPS_COLLECTION, code), {
+      await updateDoc(ref, {
         'aiConfig.usedCredits': increment(delta),
         updatedAt: nowIso,
       });
     } catch (err) {
-      console.warn('Master Firestore deductShopAICredits warning (cached locally):', err);
+      try {
+        await setDoc(
+          ref,
+          {
+            aiConfig: sanitizeForFirestore({
+              ...baseCfg,
+              usedCredits: nextUsed,
+            }),
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
+      } catch (fallbackErr) {
+        console.warn(
+          'Master Firestore deductShopAICredits warning (tracked in local credit floor):',
+          err,
+          fallbackErr
+        );
+      }
     }
   }
+
+  return nextUsed;
 }
 
 /**
@@ -939,6 +1052,8 @@ export async function resetShopAIMonthlyQuotaInMaster(
 ): Promise<void> {
   const code = normalizeShopCode(shopCode);
   const nowIso = new Date().toISOString();
+
+  clearLocalAIUsedFloor(code);
 
   updateLocalMasterShopCache(code, (shop) => {
     const cfg = normalizeAIConfig(shop.aiConfig);
@@ -1618,16 +1733,29 @@ export function createPOSDataProvider(
         items: T[]
       ): Promise<number> {
         if (items.length === 0) return 0;
-        const current = readLocalCollection<T>(collectionName, ns);
-        const byId = new Map<string, T>();
-        for (const existing of current) byId.set(existing.id, existing);
-        for (const item of items) byId.set(item.id, item);
-        writeLocalCollection(collectionName, Array.from(byId.values()), ns);
+
+        // Deduplicate incoming batch by document ID and clamp product/entity names to <= 195 chars
+        // so client Firestore security rules (max 200 chars) never reject an entire writeBatch.
+        const uniqueMap = new Map<string, T>();
+        for (const rawItem of items) {
+          const itemCopy = sanitizeForFirestore(rawItem) as T & { name?: unknown };
+          if (
+            (collectionName === 'products' || collectionName === 'entities') &&
+            typeof itemCopy.name === 'string'
+          ) {
+            const cleanName = itemCopy.name.trim().slice(0, 195);
+            itemCopy.name = cleanName || 'Imported Item';
+          }
+          uniqueMap.set(itemCopy.id, itemCopy);
+        }
+        const uniqueItems = Array.from(uniqueMap.values());
+
+        await ensureClientAuthSession();
 
         // Firestore writeBatch supports up to 500 operations per commit; chunk safely at 450
         const BATCH_SIZE = 450;
-        for (let i = 0; i < items.length; i += BATCH_SIZE) {
-          const slice = items.slice(i, i + BATCH_SIZE);
+        for (let i = 0; i < uniqueItems.length; i += BATCH_SIZE) {
+          const slice = uniqueItems.slice(i, i + BATCH_SIZE);
           const batch = writeBatch(firestore);
           for (const item of slice) {
             batch.set(doc(firestore, collectionName, item.id), sanitizeForFirestore(item), {
@@ -1636,7 +1764,17 @@ export function createPOSDataProvider(
           }
           await batch.commit();
         }
-        return items.length;
+
+        // Persist to local cache after cloud commit succeeds and notify any local fallback listeners
+        const current = readLocalCollection<T>(collectionName, ns);
+        const byId = new Map<string, T>();
+        for (const existing of current) byId.set(existing.id, existing);
+        for (const item of uniqueItems) byId.set(item.id, item);
+        const nextAll = Array.from(byId.values());
+        writeLocalCollection(collectionName, nextAll, ns);
+        notifyLocalListeners(collectionName, nextAll, ns);
+
+        return uniqueItems.length;
       },
 
       async remove(collectionName: ClientCollectionName, id: string): Promise<void> {

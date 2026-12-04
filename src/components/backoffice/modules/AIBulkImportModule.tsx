@@ -142,8 +142,10 @@ export const AIBulkImportModule: React.FC = () => {
   const [batchMarkupPct, setBatchMarkupPct] = useState('15');
   const [lastCommittedCount, setLastCommittedCount] = useState<number | null>(null);
 
+  const [commitError, setCommitError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const stagingSectionRef = useRef<HTMLElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const createdObjectUrlsRef = useRef<string[]>([]);
 
@@ -179,7 +181,9 @@ export const AIBulkImportModule: React.FC = () => {
   }, [products]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
   }, [messages, analyzing]);
 
   useEffect(() => {
@@ -364,12 +368,25 @@ export const AIBulkImportModule: React.FC = () => {
       if (result.rows.length > 0) {
         await deductActiveShopAICredits();
         const now = Date.now();
-        const nextStaged: StagedChatProductRow[] = result.rows.map((row, idx) => ({
-          ...row,
-          rowId: `chat-prod-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-          selected: true,
-        }));
-        setStagedRows((prev) => [...prev, ...nextStaged]);
+        setCommitError(null);
+        setStagedRows((prev) => {
+          // Deduplicate against previously staged rows by normalized name so re-uploads never stack duplicates
+          const byKey = new Map<string, StagedChatProductRow>();
+          for (const existing of prev) {
+            const key = existing.name.trim().toLowerCase();
+            byKey.set(key, existing);
+          }
+          result.rows.forEach((row, idx) => {
+            const key = row.name.trim().toLowerCase();
+            const existing = byKey.get(key);
+            byKey.set(key, {
+              ...row,
+              rowId: existing?.rowId ?? `chat-prod-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+              selected: true,
+            });
+          });
+          return Array.from(byKey.values());
+        });
       }
 
       setMessages((prev) => [
@@ -452,9 +469,20 @@ export const AIBulkImportModule: React.FC = () => {
   const handleCommitSelected = async () => {
     if (selectedRows.length === 0 || committing) return;
     setCommitting(true);
+    setCommitError(null);
     try {
       const defaultCategoryId = categories[0]?.id ?? 'cat-groceries';
-      const batchProducts: Product[] = selectedRows.map((row, idx) => {
+      const existingBySku = new Map<string, Product>();
+      const existingByBarcode = new Map<string, Product>();
+      for (const p of products) {
+        if (p.sku.trim()) existingBySku.set(p.sku.trim().toLowerCase(), p);
+        for (const b of p.barcodes) {
+          if (b.code.trim()) existingByBarcode.set(b.code.trim(), p);
+        }
+      }
+
+      const batchById = new Map<string, Product>();
+      selectedRows.forEach((row, idx) => {
         const matchedCat =
           categories.find(
             (c) => c.name.trim().toLowerCase() === row.category.trim().toLowerCase()
@@ -465,32 +493,42 @@ export const AIBulkImportModule: React.FC = () => {
         const wholesale = roundMoney(sale > 0 ? sale * 0.9 : 0);
         const vip = roundMoney(sale > 0 ? sale * 0.95 : 0);
         const cleanBc = row.barcode.trim() || generateInternalEan13();
+        const cleanSku = row.sku.trim() || `AI-${Date.now().toString().slice(-4)}-${idx + 1}`;
+        const cleanName = row.name.trim().slice(0, 195) || `Imported Product ${idx + 1}`;
         const stockVal = Math.max(0, Number(row.stock) || 0);
 
-        return {
-          id: `prod-ai-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-          sku: row.sku.trim() || `AI-${Date.now().toString().slice(-4)}-${idx + 1}`,
-          name: row.name.trim() || `Imported Product ${idx + 1}`,
+        // Reuse existing catalog product ID when SKU or barcode already exists to prevent catalog duplicates
+        const existingMatch =
+          existingBySku.get(cleanSku.toLowerCase()) ?? existingByBarcode.get(cleanBc);
+        const targetId =
+          existingMatch?.id ??
+          `prod-ai-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+
+        batchById.set(targetId, {
+          id: targetId,
+          sku: cleanSku,
+          name: cleanName,
           categoryId: matchedCat,
           mrp,
           retailPrice: sale,
           wholesalePrice: wholesale,
           vipPrice: vip,
           costPrice: cost,
-          taxRate: 0,
+          taxRate: existingMatch?.taxRate ?? 0,
           stock: stockVal,
           stockQty: stockVal,
-          minStock: 5,
+          minStock: existingMatch?.minStock ?? 5,
           unit: row.unit,
           isWeighed: row.unit === 'kg',
           trackExpiry: Boolean(row.expiryDate),
           ...(row.expiryDate ? { expiryDate: row.expiryDate } : {}),
-          color: '#2563EB',
+          color: existingMatch?.color ?? '#2563EB',
           barcodes: [{ code: cleanBc, packMultiplier: 1, label: 'Single' }],
           active: true,
-        };
+        });
       });
 
+      const batchProducts = Array.from(batchById.values());
       const count = await bulkImportProducts(batchProducts);
       const selectedIds = new Set(selectedRows.map((r) => r.rowId));
       setStagedRows((prev) => prev.filter((r) => !selectedIds.has(r.rowId)));
@@ -500,9 +538,26 @@ export const AIBulkImportModule: React.FC = () => {
         {
           id: `msg-commit-${Date.now()}`,
           role: 'assistant',
-          text: `Added ${count} product${count === 1 ? '' : 's'} to your store catalog. You can continue uploading more supplier bills or open Products to inspect and print barcode labels.`,
+          text: `Saved ${count} product${count === 1 ? '' : 's'} to your Products catalog. Open Products to view them or continue uploading more supplier bills.`,
           timestamp: new Date().toISOString(),
           committedCount: count,
+        },
+      ]);
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Unable to save products to database.';
+      const friendly = /permission-denied|Missing or insufficient permissions/i.test(rawMsg)
+        ? 'Could not save products: your Client Firebase Firestore rules denied the write. Ensure Anonymous Auth is enabled and firestore.client.rules is published on your shop Firebase project.'
+        : `Could not save products: ${rawMsg}`;
+      setCommitError(friendly);
+      showToast('error', friendly);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg-commit-err-${Date.now()}`,
+          role: 'assistant',
+          text: friendly,
+          timestamp: new Date().toISOString(),
+          isError: true,
         },
       ]);
     } finally {
@@ -607,7 +662,7 @@ export const AIBulkImportModule: React.FC = () => {
       )}
 
       {/* Main Split Workspace: Left Chatbot + Media Upload | Right Editable Product Staging */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 xl:h-[calc(100vh-12rem)] xl:min-h-[560px]">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100vh-11.5rem)] lg:min-h-[540px]">
         {/* LEFT PANE: Interactive Chatbot & Media Upload */}
         <section
           aria-label={`${AI_DISPLAY_NAME} chat workspace`}
@@ -617,7 +672,7 @@ export const AIBulkImportModule: React.FC = () => {
           }}
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
-          className={`xl:col-span-5 bg-white border rounded-xl flex flex-col overflow-hidden min-h-[480px] xl:min-h-0 transition-colors ${
+          className={`lg:col-span-5 bg-white border rounded-xl flex flex-col overflow-hidden min-h-[460px] lg:min-h-0 transition-colors ${
             isDragging ? 'border-[#2563EB] bg-[#EFF6FF]/40' : 'border-slate-200'
           }`}
         >
@@ -630,7 +685,7 @@ export const AIBulkImportModule: React.FC = () => {
           </div>
 
           {/* Chat Thread */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
             {messages.map((msg) => {
               const isUser = msg.role === 'user';
               return (
@@ -697,9 +752,18 @@ export const AIBulkImportModule: React.FC = () => {
                       <div className="mt-2 pt-2 border-t border-slate-200 flex items-center justify-between gap-2 text-[11px] font-semibold text-emerald-700 tabular-nums">
                         <span className="flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          {msg.extractedCount} product{msg.extractedCount === 1 ? '' : 's'} added to staging list
+                          {msg.extractedCount} product{msg.extractedCount === 1 ? '' : 's'} staged
                         </span>
-                        <span className="text-slate-500">Review on right</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            stagingSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                          }
+                          className="text-[#2563EB] hover:underline font-bold flex items-center gap-0.5 cursor-pointer"
+                        >
+                          Review Table
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
                       </div>
                     )}
 
@@ -740,8 +804,6 @@ export const AIBulkImportModule: React.FC = () => {
                 </div>
               </div>
             )}
-
-            <div ref={chatEndRef} />
           </div>
 
           {/* Quick Starters (shown before first user turn) */}
@@ -864,9 +926,26 @@ export const AIBulkImportModule: React.FC = () => {
 
         {/* RIGHT PANE: Live Editable Staged Products Table & Batch Commit */}
         <section
+          ref={stagingSectionRef}
           aria-label="Staged products review table"
-          className="xl:col-span-7 bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden min-h-[460px] xl:min-h-0"
+          className="lg:col-span-7 bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden min-h-[460px] lg:min-h-0"
         >
+          {commitError && (
+            <div className="px-4 py-2.5 bg-red-50 border-b border-red-200 text-xs text-red-800 flex items-start justify-between gap-2 shrink-0">
+              <span className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <span>{commitError}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setCommitError(null)}
+                aria-label="Dismiss save error"
+                className="text-red-600 hover:text-red-800 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {/* Staging Header */}
           <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
             <div className="flex items-center gap-2 text-xs">

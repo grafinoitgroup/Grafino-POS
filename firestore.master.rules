@@ -58,19 +58,19 @@ service cloud.firestore {
       let prevAI = resource.data.aiConfig;
       let nextAI = request.resource.data.aiConfig;
       let changedAIKeys = nextAI.diff(prevAI).affectedKeys();
-      let prevUsed = prevAI.usedCredits is int ? prevAI.usedCredits : 0;
+      let prevUsed = prevAI.usedCredits is number ? prevAI.usedCredits : 0;
       return isSignedIn()
         && resource.data.licenseStatus in ['active', 'trial']
         && changedTopKeys.hasOnly(['aiConfig', 'updatedAt'])
         && prevAI is map
         && nextAI is map
         && prevAI.enabled == true
-        && prevAI.creditsPerAction is int
+        && prevAI.creditsPerAction is number
         && prevAI.creditsPerAction > 0
-        && prevAI.monthlyCredits is int
+        && prevAI.monthlyCredits is number
         && prevAI.monthlyCredits > 0
         && changedAIKeys.hasOnly(['usedCredits'])
-        && nextAI.usedCredits is int
+        && nextAI.usedCredits is number
         && nextAI.usedCredits == prevUsed + prevAI.creditsPerAction
         && nextAI.usedCredits <= prevAI.monthlyCredits;
     }

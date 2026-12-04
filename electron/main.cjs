@@ -6,6 +6,7 @@ let mainWindow = null;
 
 function resolveAppIconPath() {
   const candidates = [
+    path.join(__dirname, '..', 'build', 'icon.ico'),
     path.join(__dirname, '..', 'build', 'icon.png'),
     path.join(__dirname, '..', 'dist', 'favicon.png'),
     path.join(__dirname, '..', 'public', 'favicon.png'),
