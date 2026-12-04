@@ -5,12 +5,16 @@ const ALLOWED_MODELS = new Set([
   'gemini-3.8-flash',
   'gemini-3.1-flash-lite',
   'gemini-4-hydrogen',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
 ]);
 
-const MODEL_FALLBACK_MAP: Record<string, string> = {
-  'gemini-3.5-flash-lite': 'gemini-3.1-flash-lite',
-  'gemini-3.8-flash': 'gemini-4-hydrogen',
+const MODEL_FALLBACK_CHAINS: Record<string, string[]> = {
+  'gemini-3.5-flash-lite': ['gemini-3.1-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'],
+  'gemini-3.8-flash': ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-3.1-flash-lite'],
 };
+
+const PLACEHOLDER_KEY_PATTERN = /^(MY_GEMINI_API_KEY|YOUR_.*KEY|REPLACE_.*|CHANGE_ME)$/i;
 
 const ALLOWED_INLINE_MIME_TYPES = new Set([
   'image/jpeg',
@@ -26,13 +30,29 @@ const MAX_INLINE_DATA_CHARS = 22_000_000; // ~16 MB decoded
 let defaultClient: GoogleGenAI | null = null;
 let cachedEnvKey = '';
 
+function getEnvGeminiApiKey(): string {
+  const candidates = [process.env.GEMINI_API_KEY, process.env.GOOGLE_API_KEY];
+  for (const raw of candidates) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (trimmed && !PLACEHOLDER_KEY_PATTERN.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return '';
+}
+
 export function hasServerGeminiApiKey(): boolean {
-  return Boolean((process.env.GEMINI_API_KEY ?? '').trim());
+  return Boolean(getEnvGeminiApiKey());
 }
 
 export function getGeminiClient(overrideApiKey?: string): GoogleGenAI {
   const cleanOverride = typeof overrideApiKey === 'string' ? overrideApiKey.trim() : '';
-  if (cleanOverride) {
+  const isUsableOverride =
+    Boolean(cleanOverride) &&
+    !cleanOverride.includes('...') &&
+    !PLACEHOLDER_KEY_PATTERN.test(cleanOverride);
+
+  if (isUsableOverride) {
     return new GoogleGenAI({
       apiKey: cleanOverride,
       httpOptions: {
@@ -43,7 +63,7 @@ export function getGeminiClient(overrideApiKey?: string): GoogleGenAI {
     });
   }
 
-  const envKey = (process.env.GEMINI_API_KEY ?? '').trim();
+  const envKey = getEnvGeminiApiKey();
   if (!envKey) {
     const err = new Error('Server GEMINI_API_KEY is not configured.');
     (err as Error & { status?: number }).status = 503;
@@ -255,35 +275,28 @@ export async function generateWithServerGemini(
     });
   };
 
-  try {
-    const response = await runModel(payload.model);
-    const text = (response.text ?? '').trim();
-    if (!text) {
-      return { ok: false, status: 500, error: 'Empty response returned from AI model.' };
-    }
-    return { ok: true, text };
-  } catch (err) {
-    const status = extractUpstreamStatus(err);
-    const fallbackModel = MODEL_FALLBACK_MAP[payload.model];
+  const candidateModels = [payload.model, ...(MODEL_FALLBACK_CHAINS[payload.model] ?? [])];
+  let lastStatus = 500;
+  let lastMessage = 'AI generation request failed.';
 
-    // If a tenant model alias returns 404 NOT_FOUND on this key, retry once with the active equivalent model
-    if (status === 404 && fallbackModel) {
-      try {
-        const retryResponse = await runModel(fallbackModel);
-        const retryText = (retryResponse.text ?? '').trim();
-        if (!retryText) {
-          return { ok: false, status: 500, error: 'Empty response returned from AI model.' };
-        }
-        return { ok: true, text: retryText };
-      } catch (retryErr) {
-        const retryStatus = extractUpstreamStatus(retryErr);
-        const retryMessage =
-          retryErr instanceof Error ? retryErr.message : 'AI generation request failed.';
-        return { ok: false, status: retryStatus, error: sanitizeErrorMessage(retryMessage) };
+  for (let i = 0; i < candidateModels.length; i += 1) {
+    const candidate = candidateModels[i];
+    try {
+      const response = await runModel(candidate);
+      const text = (response.text ?? '').trim();
+      if (!text) {
+        return { ok: false, status: 500, error: 'Empty response returned from AI model.' };
+      }
+      return { ok: true, text };
+    } catch (err) {
+      lastStatus = extractUpstreamStatus(err);
+      lastMessage = err instanceof Error ? err.message : 'AI generation request failed.';
+      // Only fall back to the next equivalent model when this model alias is unavailable (404)
+      if (lastStatus !== 404 || i === candidateModels.length - 1) {
+        return { ok: false, status: lastStatus, error: sanitizeErrorMessage(lastMessage) };
       }
     }
-
-    const message = err instanceof Error ? err.message : 'AI generation request failed.';
-    return { ok: false, status, error: sanitizeErrorMessage(message) };
   }
+
+  return { ok: false, status: lastStatus, error: sanitizeErrorMessage(lastMessage) };
 }
