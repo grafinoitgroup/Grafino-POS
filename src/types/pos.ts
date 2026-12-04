@@ -27,6 +27,7 @@ export type ManagementModuleId =
   | 'dashboard'
   | 'documents'
   | 'products'
+  | 'ai-bulk-import'
   | 'barcode-labels'
   | 'stock-expiry'
   | 'entities'
@@ -74,6 +75,29 @@ export interface LicenseAuditLog {
   createdAt: string;
 }
 
+export type AIModelId = 'gemini-3.5-flash-lite' | 'gemini-3.8-flash';
+
+export interface AIQuotaHistoryEntry {
+  addedCredits: number;
+  newMonthlyLimit: number;
+  note?: string;
+  timestamp: string;
+  adminEmail: string;
+}
+
+export interface AIConfig {
+  enabled: boolean;
+  aiDisplayName: string;
+  apiKey: string;
+  model: AIModelId;
+  allowOwnerOverride: boolean;
+  monthlyCredits: number;
+  usedCredits: number;
+  creditsPerAction: number;
+  quotaResetMonth: string; // YYYY-MM e.g. "2026-12"
+  quotaHistory?: AIQuotaHistoryEntry[];
+}
+
 export interface StoreTenant {
   id: string;
   name: string;
@@ -91,6 +115,7 @@ export interface StoreTenant {
   licenseStatus?: LicenseStatus;
   registeredDevices?: RegisteredDevice[];
   clientFirebaseConfig?: ClientFirebaseConfig | null;
+  aiConfig?: AIConfig;
   createdAt: string;
   updatedAt?: string;
   registers: RegisterTerminal[];

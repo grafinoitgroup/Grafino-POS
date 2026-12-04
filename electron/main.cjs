@@ -1,14 +1,26 @@
 const { app, BrowserWindow, ipcMain, Menu, shell } = require('electron');
+const fs = require('fs');
 const path = require('path');
 
 let mainWindow = null;
 
+function resolveAppIconPath() {
+  const candidates = [
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(__dirname, '..', 'dist', 'favicon.png'),
+    path.join(__dirname, '..', 'public', 'favicon.png'),
+  ];
+  return candidates.find((candidate) => fs.existsSync(candidate));
+}
+
 function createWindow() {
   Menu.setApplicationMenu(null);
 
+  const resolvedIconPath = resolveAppIconPath();
+
   mainWindow = new BrowserWindow({
     title: 'Grafino POS',
-    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    ...(resolvedIconPath ? { icon: resolvedIconPath } : {}),
     width: 1280,
     height: 800,
     minWidth: 1024,
@@ -171,6 +183,7 @@ ipcMain.handle('pos:print-silent', async (_event, payload = {}) => {
 });
 
 app.whenReady().then(() => {
+  app.setAppUserModelId('com.grafinopos.desktop');
   createWindow();
 
   app.on('activate', () => {

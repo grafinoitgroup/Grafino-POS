@@ -8,12 +8,14 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
   getFirestore,
+  increment,
   initializeFirestore,
   limit,
   onSnapshot,
@@ -22,6 +24,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
   type Firestore,
@@ -43,6 +46,8 @@ import {
   SEED_Z_REPORTS,
 } from '../data/seedData';
 import type {
+  AIConfig,
+  AIQuotaHistoryEntry,
   AroniumDocument,
   Branch,
   CashMovement,
@@ -65,6 +70,7 @@ import type {
   StoreTenant,
   ZReportArchive,
 } from '../types/pos';
+import { normalizeAIConfig } from '../utils/aiImportEngine';
 import {
   deductBatchesFEFO,
   formatDocumentNumber,
@@ -544,6 +550,7 @@ function normalizeStoreTenant(raw: StoreTenant): StoreTenant {
     maxDevices: Math.max(1, Number(raw.maxDevices) || Math.max(1, Number(raw.maxCashiers) || 1)),
     registeredDevices: Array.isArray(raw.registeredDevices) ? raw.registeredDevices : [],
     clientFirebaseConfig: raw.clientFirebaseConfig ?? null,
+    aiConfig: raw.aiConfig ? normalizeAIConfig(raw.aiConfig) : undefined,
     registers: Array.isArray(raw.registers) ? raw.registers : [],
   };
 }
@@ -689,6 +696,7 @@ export async function upsertMasterShop(shop: StoreTenant): Promise<StoreTenant> 
         maxDevices: normalized.maxDevices,
         registeredDevices: normalized.registeredDevices ?? [],
         clientFirebaseConfig: normalized.clientFirebaseConfig ?? null,
+        ...(normalized.aiConfig ? { aiConfig: normalizeAIConfig(normalized.aiConfig) } : {}),
         registers: normalized.registers ?? [],
         createdAt: normalized.createdAt,
         updatedAt: normalized.updatedAt,
@@ -700,6 +708,293 @@ export async function upsertMasterShop(shop: StoreTenant): Promise<StoreTenant> 
   }
 
   return normalized;
+}
+
+function updateLocalMasterShopCache(
+  shopCode: string,
+  updater: (shop: StoreTenant) => StoreTenant
+): StoreTenant | null {
+  const code = normalizeShopCode(shopCode);
+  const current = readLocalMasterShops();
+  let updatedShop: StoreTenant | null = null;
+  const next = current.map((s) => {
+    if (normalizeShopCode(s.shopCode || s.code) === code) {
+      updatedShop = normalizeStoreTenant({ ...updater(s), updatedAt: new Date().toISOString() });
+      return updatedShop;
+    }
+    return s;
+  });
+  if (updatedShop) {
+    writeLocalMasterShops(next);
+    notifyMasterShopListeners(next);
+  }
+  return updatedShop;
+}
+
+/**
+ * Live listener on a single tenant's `shops/{shopCode}` document in Master DB so
+ * Super Admin quota top-ups and Grafino AI 2.0 config updates sync immediately without re-login.
+ */
+export function subscribeMasterShopByCode(
+  shopCode: string,
+  onData: (shop: StoreTenant) => void
+): Unsubscribe {
+  const code = normalizeShopCode(shopCode);
+  if (!code) return () => {};
+
+  const localMatch = readLocalMasterShops().find(
+    (s) => normalizeShopCode(s.shopCode || s.code) === code
+  );
+  if (localMatch) {
+    onData(localMatch);
+  }
+
+  const localListener = (shops: StoreTenant[]) => {
+    const found = shops.find((s) => normalizeShopCode(s.shopCode || s.code) === code);
+    if (found) onData(found);
+  };
+  masterShopListeners.add(localListener);
+
+  let active = true;
+  let cloudUnsub: Unsubscribe | null = null;
+
+  if (masterDb) {
+    const firestore = masterDb;
+    void ensureMasterAuthSession()
+      .then(() => {
+        if (!active) return;
+        cloudUnsub = onSnapshot(
+          doc(firestore, MASTER_SHOPS_COLLECTION, code),
+          (snap) => {
+            if (!snap.exists()) return;
+            const shop = normalizeStoreTenant({
+              ...(snap.data() as StoreTenant),
+              code,
+              shopCode: code,
+            });
+            updateLocalMasterShopCache(code, () => shop);
+            onData(shop);
+          },
+          (err) => {
+            console.warn('Master shop live listener warning:', err.message);
+          }
+        );
+      })
+      .catch(() => {
+        // Offline or auth unavailable; rely on local cache listener
+      });
+  }
+
+  return () => {
+    active = false;
+    masterShopListeners.delete(localListener);
+    if (cloudUnsub) cloudUnsub();
+  };
+}
+
+/**
+ * Super Admin atomic quota increase on `masterDb` `shops/{shopCode}` using
+ * `updateDoc` with `increment(creditsToAdd)` and `arrayUnion(historyEntry)`.
+ */
+export async function increaseShopAIQuotaInMaster(
+  shopCode: string,
+  params: {
+    creditsToAdd: number;
+    resetUsedCredits: boolean;
+    note?: string;
+    adminEmail: string;
+    currentConfig?: AIConfig;
+  }
+): Promise<AIConfig> {
+  const code = normalizeShopCode(shopCode);
+  const creditsToAdd = Math.max(1, Math.floor(params.creditsToAdd));
+  const baseConfig = normalizeAIConfig(params.currentConfig);
+  const newMonthlyLimit = baseConfig.monthlyCredits + creditsToAdd;
+  const nowIso = new Date().toISOString();
+
+  const historyEntry: AIQuotaHistoryEntry = {
+    addedCredits: creditsToAdd,
+    newMonthlyLimit,
+    ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+    timestamp: nowIso,
+    adminEmail: params.adminEmail || 'fkid.hnd11@gmail.com',
+  };
+
+  const nextLocalConfig: AIConfig = {
+    ...baseConfig,
+    monthlyCredits: newMonthlyLimit,
+    usedCredits: params.resetUsedCredits ? 0 : baseConfig.usedCredits,
+    quotaHistory: [...(baseConfig.quotaHistory ?? []), historyEntry],
+  };
+
+  updateLocalMasterShopCache(code, (shop) => ({
+    ...shop,
+    aiConfig: nextLocalConfig,
+  }));
+
+  if (masterDb) {
+    const shopRef = doc(masterDb, MASTER_SHOPS_COLLECTION, code);
+    try {
+      const snap = await getDoc(shopRef);
+      const existingData = snap.exists() ? (snap.data() as StoreTenant) : null;
+      if (!existingData?.aiConfig) {
+        // Ensure complete aiConfig map exists before atomic increment
+        await setDoc(
+          shopRef,
+          { aiConfig: sanitizeForFirestore(baseConfig), updatedAt: nowIso },
+          { merge: true }
+        );
+      }
+
+      const atomicUpdate: Record<string, unknown> = {
+        'aiConfig.monthlyCredits': increment(creditsToAdd),
+        'aiConfig.quotaHistory': arrayUnion(sanitizeForFirestore(historyEntry)),
+        updatedAt: nowIso,
+      };
+      if (params.resetUsedCredits) {
+        atomicUpdate['aiConfig.usedCredits'] = 0;
+      }
+      await updateDoc(shopRef, atomicUpdate);
+    } catch (err) {
+      console.warn('Master Firestore increaseShopAIQuota warning (cached locally):', err);
+    }
+  }
+
+  return nextLocalConfig;
+}
+
+/**
+ * Super Admin full Grafino AI 2.0 configuration save (including Reset Monthly Usage).
+ */
+export async function updateShopAIConfigInMaster(
+  shopCode: string,
+  aiConfig: AIConfig
+): Promise<AIConfig> {
+  const code = normalizeShopCode(shopCode);
+  const normalized = normalizeAIConfig(aiConfig);
+  const nowIso = new Date().toISOString();
+
+  updateLocalMasterShopCache(code, (shop) => ({
+    ...shop,
+    aiConfig: normalized,
+  }));
+
+  if (masterDb) {
+    try {
+      await setDoc(
+        doc(masterDb, MASTER_SHOPS_COLLECTION, code),
+        { aiConfig: sanitizeForFirestore(normalized), updatedAt: nowIso },
+        { merge: true }
+      );
+    } catch (err) {
+      console.warn('Master Firestore updateShopAIConfig warning (cached locally):', err);
+    }
+  }
+
+  return normalized;
+}
+
+/**
+ * Atomic credit deduction ONLY after a successful HTTP 200 response from Grafino AI 2.0.
+ * Uses Firestore `updateDoc` with `increment(creditsPerAction)` so multiple terminals stay in sync.
+ */
+export async function deductShopAICreditsInMaster(
+  shopCode: string,
+  creditsPerAction: number
+): Promise<void> {
+  const code = normalizeShopCode(shopCode);
+  const delta = Math.max(1, Math.floor(creditsPerAction));
+  const nowIso = new Date().toISOString();
+
+  updateLocalMasterShopCache(code, (shop) => {
+    const cfg = normalizeAIConfig(shop.aiConfig);
+    return {
+      ...shop,
+      aiConfig: {
+        ...cfg,
+        usedCredits: Math.min(cfg.monthlyCredits, cfg.usedCredits + delta),
+      },
+    };
+  });
+
+  if (masterDb) {
+    try {
+      await ensureMasterAuthSession();
+      await updateDoc(doc(masterDb, MASTER_SHOPS_COLLECTION, code), {
+        'aiConfig.usedCredits': increment(delta),
+        updatedAt: nowIso,
+      });
+    } catch (err) {
+      console.warn('Master Firestore deductShopAICredits warning (cached locally):', err);
+    }
+  }
+}
+
+/**
+ * Automatic monthly credit reset when a new calendar month (YYYY-MM) starts.
+ */
+export async function resetShopAIMonthlyQuotaInMaster(
+  shopCode: string,
+  currentMonth: string
+): Promise<void> {
+  const code = normalizeShopCode(shopCode);
+  const nowIso = new Date().toISOString();
+
+  updateLocalMasterShopCache(code, (shop) => {
+    const cfg = normalizeAIConfig(shop.aiConfig);
+    return {
+      ...shop,
+      aiConfig: {
+        ...cfg,
+        usedCredits: 0,
+        quotaResetMonth: currentMonth,
+      },
+    };
+  });
+
+  if (masterDb) {
+    try {
+      await ensureMasterAuthSession();
+      await updateDoc(doc(masterDb, MASTER_SHOPS_COLLECTION, code), {
+        'aiConfig.usedCredits': 0,
+        'aiConfig.quotaResetMonth': currentMonth,
+        updatedAt: nowIso,
+      });
+    } catch (err) {
+      console.warn('Master Firestore resetShopAIMonthlyQuota warning (cached locally):', err);
+    }
+  }
+}
+
+/**
+ * Terminal-side Owner API key override (allowed ONLY when aiConfig.allowOwnerOverride === true).
+ */
+export async function updateShopAIApiKeyOverrideInMaster(
+  shopCode: string,
+  newApiKey: string
+): Promise<void> {
+  const code = normalizeShopCode(shopCode);
+  const cleanKey = newApiKey.trim();
+  const nowIso = new Date().toISOString();
+
+  updateLocalMasterShopCache(code, (shop) => {
+    const cfg = normalizeAIConfig(shop.aiConfig);
+    return {
+      ...shop,
+      aiConfig: {
+        ...cfg,
+        apiKey: cleanKey,
+      },
+    };
+  });
+
+  if (masterDb) {
+    await ensureMasterAuthSession();
+    await updateDoc(doc(masterDb, MASTER_SHOPS_COLLECTION, code), {
+      'aiConfig.apiKey': cleanKey,
+      updatedAt: nowIso,
+    });
+  }
 }
 
 export async function logMasterLicenseEvent(
@@ -1208,6 +1503,10 @@ export interface POSDataProvider {
     onData: (items: T[], hasPendingWrites: boolean) => void
   ): Unsubscribe;
   upsert<T extends { id: string }>(collectionName: ClientCollectionName, item: T): Promise<void>;
+  bulkUpsert<T extends { id: string }>(
+    collectionName: ClientCollectionName,
+    items: T[]
+  ): Promise<number>;
   remove(collectionName: ClientCollectionName, id: string): Promise<void>;
   executeSaleTransaction(payload: SaleTransactionPayload): Promise<AroniumDocument>;
   executeRefundTransaction(payload: RefundTransactionPayload): Promise<AroniumDocument>;
@@ -1312,6 +1611,32 @@ export function createPOSDataProvider(
         await setDoc(doc(firestore, collectionName, item.id), sanitizeForFirestore(item), {
           merge: true,
         });
+      },
+
+      async bulkUpsert<T extends { id: string }>(
+        collectionName: ClientCollectionName,
+        items: T[]
+      ): Promise<number> {
+        if (items.length === 0) return 0;
+        const current = readLocalCollection<T>(collectionName, ns);
+        const byId = new Map<string, T>();
+        for (const existing of current) byId.set(existing.id, existing);
+        for (const item of items) byId.set(item.id, item);
+        writeLocalCollection(collectionName, Array.from(byId.values()), ns);
+
+        // Firestore writeBatch supports up to 500 operations per commit; chunk safely at 450
+        const BATCH_SIZE = 450;
+        for (let i = 0; i < items.length; i += BATCH_SIZE) {
+          const slice = items.slice(i, i + BATCH_SIZE);
+          const batch = writeBatch(firestore);
+          for (const item of slice) {
+            batch.set(doc(firestore, collectionName, item.id), sanitizeForFirestore(item), {
+              merge: true,
+            });
+          }
+          await batch.commit();
+        }
+        return items.length;
       },
 
       async remove(collectionName: ClientCollectionName, id: string): Promise<void> {
@@ -1717,6 +2042,21 @@ export function createPOSDataProvider(
         idx >= 0 ? current.map((x) => (x.id === item.id ? item : x)) : [item, ...current];
       writeLocalCollection(collectionName, next, ns);
       notifyLocalListeners(collectionName, next, ns);
+    },
+
+    async bulkUpsert<T extends { id: string }>(
+      collectionName: ClientCollectionName,
+      items: T[]
+    ): Promise<number> {
+      if (items.length === 0) return 0;
+      const current = readLocalCollection<T>(collectionName, ns);
+      const byId = new Map<string, T>();
+      for (const existing of current) byId.set(existing.id, existing);
+      for (const item of items) byId.set(item.id, item);
+      const next = Array.from(byId.values());
+      writeLocalCollection(collectionName, next, ns);
+      notifyLocalListeners(collectionName, next, ns);
+      return items.length;
     },
 
     async remove(collectionName: ClientCollectionName, id: string): Promise<void> {

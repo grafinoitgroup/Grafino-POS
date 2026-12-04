@@ -14,6 +14,7 @@ import {
   Store,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
+import { GrafinoAIStatusCard } from '../ai/GrafinoAIStatusCard';
 
 export const TerminalSetupScreen: React.FC = () => {
   const {
@@ -234,10 +235,11 @@ export const TerminalSetupScreen: React.FC = () => {
             </div>
           </form>
         ) : (
-          <form
-            onSubmit={handleContinue}
-            className="w-full max-w-2xl bg-white border border-slate-200 rounded-xl p-8 shadow-xl space-y-6"
-          >
+          <div className="w-full max-w-2xl space-y-4">
+            <form
+              onSubmit={handleContinue}
+              className="w-full bg-white border border-slate-200 rounded-xl p-8 shadow-xl space-y-6"
+            >
             {/* Connected Shop Summary Banner */}
             <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -395,7 +397,11 @@ export const TerminalSetupScreen: React.FC = () => {
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>
-          </form>
+            </form>
+
+            {/* Supervisor / Admin PIN-protected Grafino AI 2.0 Status Card */}
+            <GrafinoAIStatusCard compact />
+          </div>
         )}
       </div>
     </main>

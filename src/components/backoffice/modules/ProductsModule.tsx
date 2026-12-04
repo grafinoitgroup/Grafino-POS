@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Cpu,
   Download,
   Edit3,
   Folder,
@@ -14,11 +15,20 @@ import {
 import { usePOS } from '../../../context/POSContext';
 import type { Category, Product } from '../../../types/pos';
 import {
+  AI_DISPLAY_NAME,
+  getAIQuotaStatus,
+  isAIConfiguredAndEnabled,
+} from '../../../utils/aiImportEngine';
+import {
   computeMarkupPercent,
   formatMoney,
   generateInternalEan13,
   roundMoney,
 } from '../../../utils/posEngine';
+import {
+  AIBulkImportModal,
+  AIQuotaExceededModal,
+} from '../../modals/AIBulkImportModal';
 import { ProductEditorModal } from './ProductEditorModal';
 
 interface ProductsModuleProps {
@@ -64,6 +74,7 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
     categories,
     productBatches,
     activeCashier,
+    aiConfig,
     saveProduct,
     saveBatch,
     deleteProduct,
@@ -79,7 +90,12 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
   const [newCatName, setNewCatName] = useState('');
   const [newCatParent, setNewCatParent] = useState<string>('');
   const [newCatColor, setNewCatColor] = useState('#10B981');
+  const [aiImportOpen, setAiImportOpen] = useState(false);
+  const [aiQuotaModalOpen, setAiQuotaModalOpen] = useState(false);
   const csvInputRef = useRef<HTMLInputElement>(null);
+
+  const aiEnabled = isAIConfiguredAndEnabled(aiConfig);
+  const aiQuota = useMemo(() => getAIQuotaStatus(aiConfig), [aiConfig]);
 
   const canViewCost = activeCashier?.permissions?.canViewCostPrice ?? true;
 
@@ -307,6 +323,22 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
             <Download className="w-3.5 h-3.5" />
             Export CSV
           </button>
+          {aiEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!aiQuota.canRunAction) {
+                  setAiQuotaModalOpen(true);
+                } else {
+                  setAiImportOpen(true);
+                }
+              }}
+              className="h-9 px-3.5 rounded-lg bg-[#EFF6FF] hover:bg-blue-100 border border-blue-200 text-xs font-bold text-[#1D4ED8] flex items-center gap-1.5 cursor-pointer"
+            >
+              <Cpu className="w-3.5 h-3.5 text-[#2563EB]" />
+              <span>{AI_DISPLAY_NAME} Bulk Import</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -621,6 +653,20 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
             setEditingProduct(null);
           }}
           onClose={() => setEditingProduct(null)}
+        />
+      )}
+
+      {/* Grafino AI 2.0 Bulk Import Modal */}
+      {aiImportOpen && (
+        <AIBulkImportModal mode="products" onClose={() => setAiImportOpen(false)} />
+      )}
+
+      {aiQuotaModalOpen && (
+        <AIQuotaExceededModal
+          monthlyCredits={aiQuota.monthlyCredits}
+          usedCredits={aiQuota.usedCredits}
+          remainingCredits={aiQuota.remainingCredits}
+          onClose={() => setAiQuotaModalOpen(false)}
         />
       )}
     </div>

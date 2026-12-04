@@ -1,30 +1,45 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   bootstrapShopDataInClientDb,
   createPOSDataProvider,
+  deductShopAICreditsInMaster,
   disconnectClientFirebase,
   generateUniqueShopCode,
   getActiveClientProjectId,
   getClientDb,
   getSavedClientBinding,
+  increaseShopAIQuotaInMaster,
   initClientFirebase,
   isClientFirebaseConnected,
   isMasterFirebaseConfigured,
   logMasterLicenseEvent,
   masterFirebaseConfig,
   normalizeShopCode,
+  resetShopAIMonthlyQuotaInMaster,
   reverifySavedTerminalLicense,
   saveClientBinding,
   signInAdminWithEmail,
   signOutAdmin,
   subscribeMasterLicenseLogs,
+  subscribeMasterShopByCode,
   subscribeMasterShops,
+  updateShopAIApiKeyOverrideInMaster,
+  updateShopAIConfigInMaster,
   upsertMasterShop,
   verifyAndRegisterTerminalDevice,
   type POSDataProvider,
 } from '../lib/firebase';
 import { SEED_BRANCHES, SEED_SETTINGS, SEED_STORES } from '../data/seedData';
 import type {
+  AIConfig,
   ActiveView,
   AroniumDocument,
   Branch,
@@ -94,6 +109,11 @@ import {
   computeCustomerSaleUdharStatus,
   getTodayIsoDate,
 } from '../utils/udharEngine';
+import {
+  AI_DISPLAY_NAME,
+  getCurrentQuotaMonth,
+  normalizeAIConfig,
+} from '../utils/aiImportEngine';
 
 const DEVICE_STORAGE_KEY = 'grafino_pos_device_id';
 
@@ -231,8 +251,18 @@ interface POSContextValue {
       maxDevices?: number;
       licenseStatus?: LicenseStatus;
       clientFirebaseConfig?: ClientFirebaseConfig | null;
+      aiConfig?: AIConfig;
     }
   ) => Promise<void>;
+  aiConfig: AIConfig;
+  updateStoreAIConfig: (storeId: string, nextConfig: AIConfig) => Promise<void>;
+  resetStoreAIMonthlyUsage: (storeId: string) => Promise<void>;
+  increaseStoreAIQuota: (
+    storeId: string,
+    params: { creditsToAdd: number; resetUsedCredits: boolean; note?: string }
+  ) => Promise<{ ok: boolean; newMonthlyLimit?: number; error?: string }>;
+  deductActiveShopAICredits: () => Promise<void>;
+  updateTerminalAIApiKey: (newApiKey: string) => Promise<{ ok: boolean; error?: string }>;
   manageShopDevice: (
     storeId: string,
     deviceId: string,
@@ -372,12 +402,14 @@ interface POSContextValue {
 
   // Back-Office CRUD
   saveProduct: (product: Product) => Promise<void>;
+  bulkImportProducts: (items: Product[]) => Promise<number>;
   deleteProduct: (id: string) => Promise<void>;
   saveBatch: (batch: ProductBatch) => Promise<void>;
   applyBatchClearance: (batch: ProductBatch, discountPercent: number) => Promise<void>;
   saveCategory: (category: Category) => Promise<void>;
   deleteCategory: (id: string) => Promise<void>;
   saveEntity: (entity: Entity) => Promise<void>;
+  bulkImportEntities: (items: Entity[]) => Promise<number>;
   deleteEntity: (id: string) => Promise<void>;
   receiveCreditPayment: (
     entityId: string,
@@ -633,6 +665,25 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => unsub();
   }, [isSuperAdmin]);
 
+  // Live single-shop listener on Master DB (`shops/{boundShopCode}`) so Super Admin
+  // Grafino AI 2.0 quota top-ups and config updates unlock terminals immediately without re-login.
+  useEffect(() => {
+    if (!boundShopCode) return;
+    const unsub = subscribeMasterShopByCode(boundShopCode, (liveShop) => {
+      setBoundShop(liveShop);
+      setStores((prev) =>
+        prev.some((s) => s.id === liveShop.id)
+          ? prev.map((s) => (s.id === liveShop.id ? liveShop : s))
+          : [liveShop, ...prev]
+      );
+      const saved = getSavedClientBinding();
+      if (saved && normalizeShopCode(saved.shopCode) === normalizeShopCode(boundShopCode)) {
+        saveClientBinding(saved.shopCode, liveShop.clientFirebaseConfig ?? saved.clientConfig, liveShop);
+      }
+    });
+    return () => unsub();
+  }, [boundShopCode]);
+
   // Client POS Data Provider (100% of operational POS collections route strictly to Client Firebase or local cache)
   const provider: POSDataProvider = useMemo(
     () =>
@@ -767,6 +818,31 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       SEED_STORES[0],
     [boundShop, stores, activeStoreId]
   );
+
+  const aiConfig = useMemo<AIConfig>(
+    () => normalizeAIConfig(activeStore?.aiConfig),
+    [activeStore?.aiConfig]
+  );
+
+  // Automatic monthly quota reset helper: when a new YYYY-MM calendar month begins,
+  // reset usedCredits to 0 and update quotaResetMonth in Master DB.
+  const monthlyResetAttemptedRef = useRef<string>('');
+  useEffect(() => {
+    const shopCode = normalizeShopCode(boundShopCode || activeStore?.shopCode || activeStore?.code || '');
+    const rawAI = activeStore?.aiConfig;
+    if (!shopCode || !rawAI) return;
+    const currentMonth = getCurrentQuotaMonth();
+    const existingMonth = rawAI.quotaResetMonth || '';
+    if (existingMonth === currentMonth) return;
+    // Only reset forward into a newer month (avoid regressing if device clock is misconfigured)
+    if (existingMonth && /^\d{4}-\d{2}$/.test(existingMonth) && currentMonth <= existingMonth) {
+      return;
+    }
+    const guardKey = `${shopCode}:${currentMonth}`;
+    if (monthlyResetAttemptedRef.current === guardKey) return;
+    monthlyResetAttemptedRef.current = guardKey;
+    void resetShopAIMonthlyQuotaInMaster(shopCode, currentMonth);
+  }, [boundShopCode, activeStore?.shopCode, activeStore?.code, activeStore?.aiConfig]);
 
   // Staff list scoped to the active store tenant (with isolated client-DB fallback for bound shops)
   const staff = useMemo(() => {
@@ -1391,6 +1467,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updates.clientFirebaseConfig !== undefined
               ? updates.clientFirebaseConfig
               : targetStore.clientFirebaseConfig,
+          aiConfig:
+            updates.aiConfig !== undefined
+              ? normalizeAIConfig(updates.aiConfig)
+              : targetStore.aiConfig,
         };
 
         await upsertMasterShop(nextStore);
@@ -1428,6 +1508,131 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
       [stores, allStaff, provider, adminEmail, showToast]
     );
+
+  const updateStoreAIConfig: POSContextValue['updateStoreAIConfig'] = useCallback(
+    async (storeId, nextConfig) => {
+      const targetStore = stores.find((s) => s.id === storeId);
+      if (!targetStore) return;
+      const code = targetStore.shopCode || targetStore.code;
+      const saved = await updateShopAIConfigInMaster(code, nextConfig);
+      setStores((prev) =>
+        prev.map((s) => (s.id === storeId ? { ...s, aiConfig: saved } : s))
+      );
+      if (boundShop && boundShop.id === storeId) {
+        setBoundShop({ ...boundShop, aiConfig: saved });
+      }
+      showToast('success', `Saved ${AI_DISPLAY_NAME} configuration for ${targetStore.name}`);
+    },
+    [stores, boundShop, showToast]
+  );
+
+  const resetStoreAIMonthlyUsage: POSContextValue['resetStoreAIMonthlyUsage'] = useCallback(
+    async (storeId) => {
+      const targetStore = stores.find((s) => s.id === storeId);
+      if (!targetStore) return;
+      const code = targetStore.shopCode || targetStore.code;
+      const current = normalizeAIConfig(targetStore.aiConfig);
+      const next: AIConfig = {
+        ...current,
+        usedCredits: 0,
+        quotaResetMonth: getCurrentQuotaMonth(),
+      };
+      const saved = await updateShopAIConfigInMaster(code, next);
+      setStores((prev) =>
+        prev.map((s) => (s.id === storeId ? { ...s, aiConfig: saved } : s))
+      );
+      if (boundShop && boundShop.id === storeId) {
+        setBoundShop({ ...boundShop, aiConfig: saved });
+      }
+      showToast('success', `Reset ${AI_DISPLAY_NAME} monthly usage to 0 for ${targetStore.name}`);
+    },
+    [stores, boundShop, showToast]
+  );
+
+  const increaseStoreAIQuota: POSContextValue['increaseStoreAIQuota'] = useCallback(
+    async (storeId, params) => {
+      const targetStore = stores.find((s) => s.id === storeId);
+      if (!targetStore) {
+        return { ok: false, error: 'Shop not found.' };
+      }
+      const creditsToAdd = Math.floor(Number(params.creditsToAdd) || 0);
+      if (creditsToAdd <= 0) {
+        return { ok: false, error: 'Enter a positive integer credit amount.' };
+      }
+      const code = targetStore.shopCode || targetStore.code;
+      const updated = await increaseShopAIQuotaInMaster(code, {
+        creditsToAdd,
+        resetUsedCredits: Boolean(params.resetUsedCredits),
+        note: params.note,
+        adminEmail: adminEmail || SUPER_ADMIN_CREDENTIALS.email,
+        currentConfig: targetStore.aiConfig,
+      });
+      setStores((prev) =>
+        prev.map((s) => (s.id === storeId ? { ...s, aiConfig: updated } : s))
+      );
+      if (boundShop && boundShop.id === storeId) {
+        setBoundShop({ ...boundShop, aiConfig: updated });
+      }
+      showToast('success', `Added +${creditsToAdd} ${AI_DISPLAY_NAME} credits to ${targetStore.name}`);
+      return { ok: true, newMonthlyLimit: updated.monthlyCredits };
+    },
+    [stores, boundShop, adminEmail, showToast]
+  );
+
+  const deductActiveShopAICredits: POSContextValue['deductActiveShopAICredits'] = useCallback(
+    async () => {
+      const code = normalizeShopCode(boundShopCode || activeStore?.shopCode || activeStore?.code || '');
+      if (!code) return;
+      const delta = Math.max(1, aiConfig.creditsPerAction || 5);
+      await deductShopAICreditsInMaster(code, delta);
+      const nextConfig: AIConfig = {
+        ...aiConfig,
+        usedCredits: Math.min(aiConfig.monthlyCredits, aiConfig.usedCredits + delta),
+      };
+      setBoundShop((prev) => (prev ? { ...prev, aiConfig: nextConfig } : prev));
+      setStores((prev) =>
+        prev.map((s) =>
+          normalizeShopCode(s.shopCode || s.code) === code ? { ...s, aiConfig: nextConfig } : s
+        )
+      );
+    },
+    [boundShopCode, activeStore?.shopCode, activeStore?.code, aiConfig]
+  );
+
+  const updateTerminalAIApiKey: POSContextValue['updateTerminalAIApiKey'] = useCallback(
+    async (newApiKey) => {
+      if (!aiConfig.allowOwnerOverride) {
+        return {
+          ok: false,
+          error: 'API key override is disabled by your POS Administrator.',
+        };
+      }
+      const cleanKey = newApiKey.trim();
+      if (!cleanKey) {
+        return { ok: false, error: 'Please enter a valid API key.' };
+      }
+      const code = normalizeShopCode(boundShopCode || activeStore?.shopCode || activeStore?.code || '');
+      if (!code) {
+        return { ok: false, error: 'Terminal is not bound to a shop.' };
+      }
+      try {
+        await updateShopAIApiKeyOverrideInMaster(code, cleanKey);
+        const nextConfig: AIConfig = { ...aiConfig, apiKey: cleanKey };
+        setBoundShop((prev) => (prev ? { ...prev, aiConfig: nextConfig } : prev));
+        setStores((prev) =>
+          prev.map((s) =>
+            normalizeShopCode(s.shopCode || s.code) === code ? { ...s, aiConfig: nextConfig } : s
+          )
+        );
+        showToast('success', `${AI_DISPLAY_NAME} API key updated`);
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to update API key.';
+        return { ok: false, error: msg };
+      }
+    },
+    [aiConfig, boundShopCode, activeStore?.shopCode, activeStore?.code, showToast]
+  );
 
   const manageShopDevice: POSContextValue['manageShopDevice'] = useCallback(
     async (storeId, deviceId, action) => {
@@ -2822,10 +3027,40 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [provider, showToast]
   );
 
+  const bulkImportProducts = useCallback(
+    async (items: Product[]): Promise<number> => {
+      if (items.length === 0) return 0;
+      const normalized = items.map((p) => {
+        const safeStock = p.isWeighed
+          ? roundWeight(Math.max(0, p.stockQty))
+          : Math.max(0, Math.round(p.stockQty * 100) / 100);
+        return {
+          ...p,
+          stock: safeStock,
+          stockQty: safeStock,
+        };
+      });
+      const count = await provider.bulkUpsert('products', normalized);
+      showToast('success', `${AI_DISPLAY_NAME} imported ${count} product(s)`);
+      return count;
+    },
+    [provider, showToast]
+  );
+
   const saveEntity = useCallback(
     async (entity: Entity) => {
       await provider.upsert('entities', entity);
       showToast('success', `Saved "${entity.name}"`);
+    },
+    [provider, showToast]
+  );
+
+  const bulkImportEntities = useCallback(
+    async (items: Entity[]): Promise<number> => {
+      if (items.length === 0) return 0;
+      const count = await provider.bulkUpsert('entities', items);
+      showToast('success', `${AI_DISPLAY_NAME} imported ${count} entity record(s)`);
+      return count;
     },
     [provider, showToast]
   );
@@ -3184,6 +3419,12 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     updateStoreOwnerCredentials,
     updateStoreQuotas,
     updateStoreLicenseAndFirebase,
+    aiConfig,
+    updateStoreAIConfig,
+    resetStoreAIMonthlyUsage,
+    increaseStoreAIQuota,
+    deductActiveShopAICredits,
+    updateTerminalAIApiKey,
     manageShopDevice,
     createStoreBranch,
     deleteStoreBranch,
@@ -3246,12 +3487,14 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     zReport,
     closeShiftAndStartNew,
     saveProduct,
+    bulkImportProducts,
     deleteProduct,
     saveBatch,
     applyBatchClearance,
     saveCategory,
     deleteCategory,
     saveEntity,
+    bulkImportEntities,
     deleteEntity,
     receiveCreditPayment,
     saveCustomer,

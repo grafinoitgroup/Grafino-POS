@@ -53,6 +53,62 @@ service cloud.firestore {
         && nextCount <= maxAllowed;
     }
 
+    function isValidTerminalAIUsageUpdate() {
+      let changedTopKeys = request.resource.data.diff(resource.data).affectedKeys();
+      let prevAI = resource.data.aiConfig;
+      let nextAI = request.resource.data.aiConfig;
+      let changedAIKeys = nextAI.diff(prevAI).affectedKeys();
+      let prevUsed = prevAI.usedCredits is int ? prevAI.usedCredits : 0;
+      return isSignedIn()
+        && resource.data.licenseStatus in ['active', 'trial']
+        && changedTopKeys.hasOnly(['aiConfig', 'updatedAt'])
+        && prevAI is map
+        && nextAI is map
+        && prevAI.enabled == true
+        && prevAI.creditsPerAction is int
+        && prevAI.creditsPerAction > 0
+        && prevAI.monthlyCredits is int
+        && prevAI.monthlyCredits > 0
+        && changedAIKeys.hasOnly(['usedCredits'])
+        && nextAI.usedCredits is int
+        && nextAI.usedCredits == prevUsed + prevAI.creditsPerAction
+        && nextAI.usedCredits <= prevAI.monthlyCredits;
+    }
+
+    function isValidTerminalAIMonthlyReset() {
+      let changedTopKeys = request.resource.data.diff(resource.data).affectedKeys();
+      let prevAI = resource.data.aiConfig;
+      let nextAI = request.resource.data.aiConfig;
+      let changedAIKeys = nextAI.diff(prevAI).affectedKeys();
+      return isSignedIn()
+        && resource.data.licenseStatus in ['active', 'trial']
+        && changedTopKeys.hasOnly(['aiConfig', 'updatedAt'])
+        && prevAI is map
+        && nextAI is map
+        && changedAIKeys.hasOnly(['usedCredits', 'quotaResetMonth'])
+        && nextAI.usedCredits == 0
+        && nextAI.quotaResetMonth is string
+        && nextAI.quotaResetMonth.matches('^[0-9]{4}-[0-9]{2}$')
+        && (!(prevAI.quotaResetMonth is string) || nextAI.quotaResetMonth > prevAI.quotaResetMonth);
+    }
+
+    function isValidTerminalAIApiKeyOverride() {
+      let changedTopKeys = request.resource.data.diff(resource.data).affectedKeys();
+      let prevAI = resource.data.aiConfig;
+      let nextAI = request.resource.data.aiConfig;
+      let changedAIKeys = nextAI.diff(prevAI).affectedKeys();
+      return isSignedIn()
+        && resource.data.licenseStatus in ['active', 'trial']
+        && changedTopKeys.hasOnly(['aiConfig', 'updatedAt'])
+        && prevAI is map
+        && nextAI is map
+        && prevAI.allowOwnerOverride == true
+        && changedAIKeys.hasOnly(['apiKey'])
+        && nextAI.apiKey is string
+        && nextAI.apiKey.size() > 0
+        && nextAI.apiKey.size() <= 256;
+    }
+
     // SuperAdmin UID allowlist (managed in Firebase Console)
     match /superadmins/{uid} {
       allow get: if isSignedIn() && request.auth.uid == uid;
@@ -61,12 +117,21 @@ service cloud.firestore {
 
     // Shop Tenants & Licensing (`shops/{shopCode}`)
     // - Signed-in terminals can `get` ONLY their exact Shop Code document (never `list` other shops)
-    // - Signed-in terminals can ONLY append/heartbeat `registeredDevices` within `maxDevices` quota
-    // - SuperAdmin has full CRUD
+    // - Signed-in terminals can ONLY:
+    //     1. Append/heartbeat `registeredDevices` within `maxDevices` quota
+    //     2. Increment `aiConfig.usedCredits` by exact `+creditsPerAction` (never exceeding `monthlyCredits`)
+    //     3. Perform a valid forward monthly reset (`quotaResetMonth` > previous and `usedCredits == 0`)
+    //     4. Update `aiConfig.apiKey` ONLY when `aiConfig.allowOwnerOverride == true`
+    // - Changes to `monthlyCredits`, `creditsPerAction`, `enabled`, `model`, `allowOwnerOverride`,
+    //   and `quotaHistory` are strictly restricted to `isSuperAdmin()`
     match /shops/{shopCode} {
       allow get: if isSignedIn();
       allow list, create, delete: if isSuperAdmin();
-      allow update: if isSuperAdmin() || isValidTerminalDeviceRegistration();
+      allow update: if isSuperAdmin()
+        || isValidTerminalDeviceRegistration()
+        || isValidTerminalAIUsageUpdate()
+        || isValidTerminalAIMonthlyReset()
+        || isValidTerminalAIApiKeyOverride();
     }
 
     // Global Licensing Audit Logs (`licensing_logs/{logId}`)

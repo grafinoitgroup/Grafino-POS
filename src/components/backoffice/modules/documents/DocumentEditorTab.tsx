@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cpu,
   Download,
   Edit3,
   Eye,
@@ -30,6 +31,12 @@ import type {
   Product,
 } from '../../../../types/pos';
 import {
+  AI_DISPLAY_NAME,
+  getAIQuotaStatus,
+  isAIConfiguredAndEnabled,
+  type AIExtractedPurchaseItemRow,
+} from '../../../../utils/aiImportEngine';
+import {
   computeDocumentPaymentStatus,
   computeDocumentTotals,
   DOCUMENT_PAYMENT_TYPES,
@@ -37,6 +44,10 @@ import {
   formatPaymentTypeLabel,
 } from '../../../../utils/documentsEngine';
 import { formatMoney, roundMoney } from '../../../../utils/posEngine';
+import {
+  AIBulkImportModal,
+  AIQuotaExceededModal,
+} from '../../../modals/AIBulkImportModal';
 import { AddDocumentItemDrawer } from './AddDocumentItemDrawer';
 
 export interface DocumentEditorTabProps {
@@ -84,6 +95,7 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
     categories,
     entities,
     suppliers,
+    aiConfig,
     saveManagedDocument,
     deleteManagedDocument,
     saveEntity,
@@ -158,6 +170,11 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
   } | null>(null);
 
   const [saving, setSaving] = useState(false);
+  const [aiImportOpen, setAiImportOpen] = useState(false);
+  const [aiQuotaModalOpen, setAiQuotaModalOpen] = useState(false);
+
+  const aiEnabled = isAIConfiguredAndEnabled(aiConfig);
+  const aiQuota = useMemo(() => getAIQuotaStatus(aiConfig), [aiConfig]);
 
   const typeInfo = DOCUMENT_TYPE_CATALOG[initialDoc.type];
   const isSupplierDoc = typeInfo?.affectsSupplierKhata ?? false;
@@ -295,6 +312,61 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
     setItems((prev) => prev.filter((l) => l.lineId !== selectedLineId));
     setSelectedLineId(null);
     markDirty();
+  };
+
+  const handleCommitAIPurchaseItems = (extracted: AIExtractedPurchaseItemRow[]) => {
+    if (extracted.length === 0) return;
+    const newLines: DocumentLineItem[] = extracted.map((row, idx) => {
+      const normalizedName = row.productName.trim().toLowerCase();
+      const matched = products.find(
+        (p) =>
+          p.name.trim().toLowerCase() === normalizedName ||
+          p.name.trim().toLowerCase().includes(normalizedName) ||
+          normalizedName.includes(p.name.trim().toLowerCase())
+      );
+      const qty = Math.max(0.01, Number(row.quantity) || 1);
+      const unitCost = roundMoney(Math.max(0, Number(row.unitCost) || 0));
+      const lineTotal = roundMoney(
+        row.totalCost > 0 ? row.totalCost : qty * unitCost
+      );
+      const taxRate = matched?.taxRate ?? 0;
+      const netBeforeTax =
+        taxRate > 0 ? roundMoney(lineTotal / (1 + taxRate / 100)) : lineTotal;
+      const taxAmount = roundMoney(lineTotal - netBeforeTax);
+
+      return {
+        lineId: `ai-line-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        productId: matched?.id ?? `ai-item-${Date.now()}-${idx}`,
+        sku: matched?.sku ?? `AI-PUR-${idx + 1}`,
+        name: matched?.name ?? row.productName.trim(),
+        categoryId: matched?.categoryId,
+        unit: matched?.unit ?? 'pcs',
+        isWeighed: matched?.isWeighed ?? false,
+        quantity: qty,
+        mrp: matched?.mrp ?? unitCost,
+        retailPrice: matched?.retailPrice ?? roundMoney(unitCost * 1.15),
+        wholesalePrice: matched?.wholesalePrice ?? unitCost,
+        vipPrice: matched?.vipPrice ?? unitCost,
+        costPrice: unitCost,
+        unitPrice: unitCost,
+        priceBeforeTax: taxRate > 0 ? roundMoney(unitCost / (1 + taxRate / 100)) : unitCost,
+        taxRate,
+        discount: null,
+        grossSubtotal: lineTotal,
+        mrpSubtotal: roundMoney((matched?.mrp ?? unitCost) * qty),
+        promoDiscountAmount: 0,
+        discountAmount: 0,
+        netBeforeTax,
+        taxAmount,
+        lineTotal,
+        lineCost: lineTotal,
+      };
+    });
+
+    setItems((prev) => [...prev, ...newLines]);
+    if (newLines[0]) setSelectedLineId(newLines[0].lineId);
+    markDirty();
+    showToast('success', `${AI_DISPLAY_NAME} added ${newLines.length} item(s) to document`);
   };
 
   // Payment handlers
@@ -792,8 +864,8 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
           {/* Right Pane: Line Items Grid + Totals + Notes */}
           <div className="lg:col-span-9 flex flex-col">
             {/* Grid Toolbar */}
-            <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+            <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={!selectedLineId}
@@ -812,6 +884,22 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Delete</span>
                 </button>
+                {aiEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!aiQuota.canRunAction) {
+                        setAiQuotaModalOpen(true);
+                      } else {
+                        setAiImportOpen(true);
+                      }
+                    }}
+                    className="h-8 px-3 rounded-md bg-[#EFF6FF] hover:bg-blue-100 border border-blue-200 text-xs font-bold text-[#1D4ED8] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Cpu className="w-3.5 h-3.5 text-[#2563EB]" />
+                    <span>{AI_DISPLAY_NAME} Bulk Import</span>
+                  </button>
+                )}
               </div>
               <span className="text-[11px] text-slate-500">
                 Click any product on the left to add stock to this document
@@ -1293,6 +1381,24 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
           stockDirection={typeInfo.stockDirection}
           onConfirm={handleConfirmLine}
           onClose={() => setDrawerProduct(null)}
+        />
+      )}
+
+      {/* Grafino AI 2.0 Bulk Purchase Import Modal */}
+      {aiImportOpen && (
+        <AIBulkImportModal
+          mode="purchaseItems"
+          onCommitPurchaseItems={handleCommitAIPurchaseItems}
+          onClose={() => setAiImportOpen(false)}
+        />
+      )}
+
+      {aiQuotaModalOpen && (
+        <AIQuotaExceededModal
+          monthlyCredits={aiQuota.monthlyCredits}
+          usedCredits={aiQuota.usedCredits}
+          remainingCredits={aiQuota.remainingCredits}
+          onClose={() => setAiQuotaModalOpen(false)}
         />
       )}
     </div>

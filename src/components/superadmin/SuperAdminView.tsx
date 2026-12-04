@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Cloud,
   Copy,
+  Cpu,
   Database,
   Edit3,
   Eye,
@@ -19,6 +20,7 @@ import {
   Plus,
   Power,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
   Store,
@@ -32,8 +34,22 @@ import {
   parseClientFirebaseConfigJson,
   testClientFirebaseConnection,
 } from '../../lib/firebase';
-import type { ClientFirebaseConfig, LicenseStatus, StoreTenant } from '../../types/pos';
+import type {
+  AIConfig,
+  AIModelId,
+  ClientFirebaseConfig,
+  LicenseStatus,
+  StoreTenant,
+} from '../../types/pos';
+import {
+  AI_DISPLAY_NAME,
+  AI_MODEL_OPTIONS,
+  getAIQuotaStatus,
+  getCurrentQuotaMonth,
+  normalizeAIConfig,
+} from '../../utils/aiImportEngine';
 import { getStoreQuotaUsage } from '../../utils/posEngine';
+import { IncreaseAIQuotaModal } from '../modals/IncreaseAIQuotaModal';
 
 const LICENSE_STATUS_OPTIONS: Array<{ value: LicenseStatus; label: string }> = [
   { value: 'active', label: 'Active' },
@@ -67,6 +83,7 @@ export const SuperAdminView: React.FC = () => {
     createStoreWithOwner,
     toggleStoreStatus,
     updateStoreLicenseAndFirebase,
+    resetStoreAIMonthlyUsage,
     manageShopDevice,
     enterStoreAsSuperAdmin,
     logoutCompletely,
@@ -130,6 +147,20 @@ export const SuperAdminView: React.FC = () => {
   );
   const [editFormError, setEditFormError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+
+  // Grafino AI 2.0 Edit State + Increase Quota Modal State
+  const [editAIEnabled, setEditAIEnabled] = useState<boolean>(false);
+  const [editAIApiKey, setEditAIApiKey] = useState<string>('');
+  const [editAIModel, setEditAIModel] = useState<AIModelId>('gemini-3.5-flash-lite');
+  const [editAIAllowOverride, setEditAIAllowOverride] = useState<boolean>(false);
+  const [editAIMonthlyCredits, setEditAIMonthlyCredits] = useState<number>(100);
+  const [editAICreditsPerAction, setEditAICreditsPerAction] = useState<number>(5);
+  const [resettingAIUsage, setResettingAIUsage] = useState<boolean>(false);
+  const [quotaModalStoreId, setQuotaModalStoreId] = useState<string | null>(null);
+  const quotaModalStore = useMemo(
+    () => (quotaModalStoreId ? stores.find((s) => s.id === quotaModalStoreId) ?? null : null),
+    [quotaModalStoreId, stores]
+  );
 
   // Keep auto-generated code unique when stores list loads from Master DB
   useEffect(() => {
@@ -300,6 +331,13 @@ export const SuperAdminView: React.FC = () => {
     setEditClientConfigText(
       store.clientFirebaseConfig ? JSON.stringify(store.clientFirebaseConfig, null, 2) : ''
     );
+    const ai = normalizeAIConfig(store.aiConfig);
+    setEditAIEnabled(ai.enabled);
+    setEditAIApiKey(ai.apiKey);
+    setEditAIModel(ai.model);
+    setEditAIAllowOverride(ai.allowOwnerOverride);
+    setEditAIMonthlyCredits(ai.monthlyCredits);
+    setEditAICreditsPerAction(ai.creditsPerAction);
     setEditConnStatus(null);
     setEditFormError(null);
   };
@@ -319,6 +357,19 @@ export const SuperAdminView: React.FC = () => {
       nextClientConfig = parsed.config;
     }
 
+    const existingAI = normalizeAIConfig(editingStore.aiConfig);
+    const nextAIConfig: AIConfig = {
+      ...existingAI,
+      enabled: editAIEnabled,
+      aiDisplayName: AI_DISPLAY_NAME,
+      apiKey: editAIApiKey.trim(),
+      model: editAIModel,
+      allowOwnerOverride: editAIAllowOverride,
+      monthlyCredits: Math.max(0, Math.floor(Number(editAIMonthlyCredits) || 0)),
+      creditsPerAction: Math.max(1, Math.floor(Number(editAICreditsPerAction) || 5)),
+      quotaResetMonth: existingAI.quotaResetMonth || getCurrentQuotaMonth(),
+    };
+
     setSavingEdit(true);
     try {
       await updateStoreLicenseAndFirebase(editingStore.id, {
@@ -330,10 +381,21 @@ export const SuperAdminView: React.FC = () => {
         maxCashiers: editMaxCashiers,
         maxDevices: editMaxDevices,
         clientFirebaseConfig: nextClientConfig,
+        aiConfig: nextAIConfig,
       });
       setEditingStoreId(null);
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const handleResetEditAIUsage = async () => {
+    if (!editingStore) return;
+    setResettingAIUsage(true);
+    try {
+      await resetStoreAIMonthlyUsage(editingStore.id);
+    } finally {
+      setResettingAIUsage(false);
     }
   };
 
@@ -963,17 +1025,50 @@ export const SuperAdminView: React.FC = () => {
                                 <span>Branches: {quota.maxBranches} max</span>
                                 <span>Cashiers: {quota.maxCashiers}</span>
                               </div>
+
+                              {/* Live Grafino AI 2.0 Usage Badge */}
+                              {(() => {
+                                const aiCfg = normalizeAIConfig(store.aiConfig);
+                                const aiQuota = getAIQuotaStatus(aiCfg);
+                                const badgeTone =
+                                  aiQuota.tone === 'exhausted'
+                                    ? 'bg-red-50 border-red-200 text-red-700'
+                                    : aiQuota.tone === 'low'
+                                      ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                      : 'bg-emerald-50 border-emerald-200 text-emerald-800';
+                                return (
+                                  <div className="pt-1 border-t border-slate-100">
+                                    <div
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold tabular-nums ${badgeTone}`}
+                                      title={`${AI_DISPLAY_NAME} (${aiCfg.enabled ? 'Enabled' : 'Disabled'})`}
+                                    >
+                                      <Cpu className="w-3 h-3 shrink-0" />
+                                      <span>
+                                        {aiQuota.remainingCredits} / {aiQuota.monthlyCredits} Credits
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           </td>
 
                           <td className="py-3.5 px-3.5 align-top text-right whitespace-nowrap">
-                            <div className="inline-flex flex-nowrap items-center justify-end gap-1.5">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                               <button
                                 type="button"
                                 onClick={() => void enterStoreAsSuperAdmin(store.id)}
                                 className="h-8 px-2.5 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer"
                               >
                                 Enter POS
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setQuotaModalStoreId(store.id)}
+                                className="h-8 px-2.5 rounded-md border border-blue-200 bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                                <span>Increase Quota</span>
                               </button>
                               <button
                                 type="button"
@@ -1279,6 +1374,178 @@ export const SuperAdminView: React.FC = () => {
                 )}
               </div>
 
+              {/* Grafino AI 2.0 Configuration Section */}
+              <div className="pt-3 border-t border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#2563EB]">
+                    <Cpu className="w-3.5 h-3.5" />
+                    <span>{AI_DISPLAY_NAME} Configuration</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setQuotaModalStoreId(editingStore.id)}
+                      className="h-7 px-2.5 rounded-md border border-blue-200 bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Increase Quota</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resettingAIUsage}
+                      onClick={() => void handleResetEditAIUsage()}
+                      className="h-7 px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{resettingAIUsage ? 'Resetting...' : 'Reset Monthly Usage'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Live AI Usage Progress Bar */}
+                {(() => {
+                  const liveAI = normalizeAIConfig(editingStore.aiConfig);
+                  const liveQuota = getAIQuotaStatus({
+                    ...liveAI,
+                    monthlyCredits: editAIMonthlyCredits,
+                    creditsPerAction: editAICreditsPerAction,
+                  });
+                  const barTone =
+                    liveQuota.tone === 'exhausted'
+                      ? '[&::-webkit-progress-value]:bg-red-500 [&::-moz-progress-bar]:bg-red-500'
+                      : liveQuota.tone === 'low'
+                        ? '[&::-webkit-progress-value]:bg-amber-500 [&::-moz-progress-bar]:bg-amber-500'
+                        : '[&::-webkit-progress-value]:bg-emerald-500 [&::-moz-progress-bar]:bg-emerald-500';
+                  return (
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between tabular-nums">
+                        <span className="font-semibold text-slate-700">
+                          {liveQuota.remainingCredits} / {liveQuota.monthlyCredits} Credits Left (
+                          {liveQuota.usedCredits} used)
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          Cycle: {liveAI.quotaResetMonth}
+                        </span>
+                      </div>
+                      <progress
+                        value={liveQuota.remainingCredits}
+                        max={Math.max(1, liveQuota.monthlyCredits)}
+                        aria-label={`${AI_DISPLAY_NAME} usage progress`}
+                        className={`w-full h-2 rounded-full overflow-hidden appearance-none [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-value]:rounded-full ${barTone}`}
+                      />
+                    </div>
+                  );
+                })()}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="flex items-center gap-2.5 p-2.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editAIEnabled}
+                      onChange={(e) => setEditAIEnabled(e.target.checked)}
+                      className="w-4 h-4 accent-[#2563EB]"
+                    />
+                    <span className="text-xs font-semibold text-slate-800">
+                      Enable {AI_DISPLAY_NAME} for this shop
+                    </span>
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-2.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editAIAllowOverride}
+                      onChange={(e) => setEditAIAllowOverride(e.target.checked)}
+                      className="w-4 h-4 accent-[#2563EB]"
+                    />
+                    <span className="text-xs font-semibold text-slate-800">
+                      Allow store owner to replace API key
+                    </span>
+                  </label>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-ai-api-key"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Customer Free Gemini API Key (BYOK)
+                  </label>
+                  <input
+                    id="edit-ai-api-key"
+                    type="password"
+                    value={editAIApiKey}
+                    onChange={(e) => setEditAIApiKey(e.target.value)}
+                    placeholder="AIza..."
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white font-mono text-xs text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label
+                      htmlFor="edit-ai-model"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      AI Model
+                    </label>
+                    <select
+                      id="edit-ai-model"
+                      value={editAIModel}
+                      onChange={(e) => setEditAIModel(e.target.value as AIModelId)}
+                      className="w-full h-10 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    >
+                      {AI_MODEL_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.value}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-ai-monthly-credits"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Monthly Credits
+                    </label>
+                    <input
+                      id="edit-ai-monthly-credits"
+                      type="number"
+                      min={0}
+                      step={5}
+                      value={editAIMonthlyCredits}
+                      onChange={(e) =>
+                        setEditAIMonthlyCredits(
+                          Math.max(0, Number.parseInt(e.target.value, 10) || 0)
+                        )
+                      }
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-ai-credits-per-action"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Credits / Action
+                    </label>
+                    <input
+                      id="edit-ai-credits-per-action"
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={editAICreditsPerAction}
+                      onChange={(e) =>
+                        setEditAICreditsPerAction(
+                          Math.max(1, Number.parseInt(e.target.value, 10) || 5)
+                        )
+                      }
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                </div>
+              </div>
+
               {/* Registered Devices Management */}
               <div className="pt-3 border-t border-slate-200 space-y-2.5">
                 <div className="flex items-center justify-between">
@@ -1379,6 +1646,13 @@ export const SuperAdminView: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+      {/* Dedicated Increase Grafino AI 2.0 Quota Modal */}
+      {quotaModalStore && (
+        <IncreaseAIQuotaModal
+          store={quotaModalStore}
+          onClose={() => setQuotaModalStoreId(null)}
+        />
       )}
     </div>
   );

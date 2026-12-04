@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BadgePercent,
   BarChart3,
+  Bot,
   Building2,
   FileText,
   GitBranch,
@@ -25,6 +26,7 @@ import { canManageStoreStaff } from '../../utils/posEngine';
 import { DashboardModule } from './modules/DashboardModule';
 import { DocumentsLedgerModule } from './modules/DocumentsLedgerModule';
 import { ProductsModule } from './modules/ProductsModule';
+import { AIBulkImportModule } from './modules/AIBulkImportModule';
 import { BarcodePrintingModule } from './modules/BarcodePrintingModule';
 import { StockExpiryModule } from './modules/StockExpiryModule';
 import { EntitiesModule } from './modules/EntitiesModule';
@@ -45,6 +47,7 @@ const SIDEBAR_MODULES: Array<{
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'documents', label: 'Documents & Purchases', icon: FileText },
   { id: 'products', label: 'Products', icon: Package },
+  { id: 'ai-bulk-import', label: 'AI Bulk Import', icon: Bot },
   { id: 'barcode-labels', label: 'Barcode Labels', icon: Tag },
   { id: 'stock-expiry', label: 'Stock & Expiry', icon: Warehouse },
   { id: 'entities', label: 'Customers & Suppliers', icon: Users },
@@ -111,6 +114,8 @@ export const ManagementView: React.FC = () => {
         return <DocumentsLedgerModule />;
       case 'products':
         return <ProductsModule onOpenBarcodePrinter={handleOpenBarcodePrinterForProduct} />;
+      case 'ai-bulk-import':
+        return <AIBulkImportModule />;
       case 'barcode-labels':
         return (
           <BarcodePrintingModule

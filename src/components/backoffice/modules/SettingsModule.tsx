@@ -34,6 +34,7 @@ import {
   resolveReceiptMargins,
 } from '../../../utils/receiptPrinter';
 import { BarcodeSvg } from '../../print/BarcodeSvg';
+import { GrafinoAIStatusCard } from '../../ai/GrafinoAIStatusCard';
 
 const BARCODE_PRINT_STORAGE_KEY = 'grafino_pos_barcode_print_settings_v2';
 
@@ -1036,6 +1037,9 @@ export const SettingsModule: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Grafino AI 2.0 Status Card (Supervisor / Admin PIN Protected) */}
+          <GrafinoAIStatusCard />
 
           {/* One-Click Seed Demo Supermarket Data to Firestore */}
           <div className="bg-white border border-[#2563EB]/40 rounded-xl p-4 space-y-2.5">

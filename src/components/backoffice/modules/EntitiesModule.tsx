@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Award,
+  Cpu,
   CreditCard,
   Edit3,
   Plus,
@@ -12,7 +13,16 @@ import {
 } from 'lucide-react';
 import { usePOS } from '../../../context/POSContext';
 import type { Entity, PaymentMethod, PriceTier } from '../../../types/pos';
+import {
+  AI_DISPLAY_NAME,
+  getAIQuotaStatus,
+  isAIConfiguredAndEnabled,
+} from '../../../utils/aiImportEngine';
 import { formatMoney } from '../../../utils/posEngine';
+import {
+  AIBulkImportModal,
+  AIQuotaExceededModal,
+} from '../../modals/AIBulkImportModal';
 
 type EntityFilter = 'all' | 'customers' | 'suppliers' | 'khata';
 
@@ -36,13 +46,18 @@ function makeBlankEntity(): Entity {
 }
 
 export const EntitiesModule: React.FC = () => {
-  const { entities, saveEntity, deleteEntity, receiveCreditPayment } = usePOS();
+  const { entities, aiConfig, saveEntity, deleteEntity, receiveCreditPayment } = usePOS();
 
   const [filter, setFilter] = useState<EntityFilter>('all');
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<Entity | null>(null);
   const [payingEntity, setPayingEntity] = useState<Entity | null>(null);
   const [ledgerEntity, setLedgerEntity] = useState<Entity | null>(null);
+  const [aiImportOpen, setAiImportOpen] = useState(false);
+  const [aiQuotaModalOpen, setAiQuotaModalOpen] = useState(false);
+
+  const aiEnabled = isAIConfiguredAndEnabled(aiConfig);
+  const aiQuota = useMemo(() => getAIQuotaStatus(aiConfig), [aiConfig]);
 
   // Receive Credit Payment modal state
   const [payAmount, setPayAmount] = useState('');
@@ -109,14 +124,32 @@ export const EntitiesModule: React.FC = () => {
             Unified Entities registry with Customer/Supplier flags, credit limits, Khata receivable payments, and loyalty points.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setEditing(makeBlankEntity())}
-          className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          New Entity
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {aiEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!aiQuota.canRunAction) {
+                  setAiQuotaModalOpen(true);
+                } else {
+                  setAiImportOpen(true);
+                }
+              }}
+              className="h-9 px-3.5 rounded-lg bg-[#EFF6FF] hover:bg-blue-100 border border-blue-200 text-xs font-bold text-[#1D4ED8] flex items-center gap-1.5 cursor-pointer"
+            >
+              <Cpu className="w-3.5 h-3.5 text-[#2563EB]" />
+              <span>{AI_DISPLAY_NAME} Bulk Import</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setEditing(makeBlankEntity())}
+            className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            New Entity
+          </button>
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -606,6 +639,19 @@ export const EntitiesModule: React.FC = () => {
             </div>
           </form>
         </div>
+      )}
+      {/* Grafino AI 2.0 Bulk Import Modal */}
+      {aiImportOpen && (
+        <AIBulkImportModal mode="entities" onClose={() => setAiImportOpen(false)} />
+      )}
+
+      {aiQuotaModalOpen && (
+        <AIQuotaExceededModal
+          monthlyCredits={aiQuota.monthlyCredits}
+          usedCredits={aiQuota.usedCredits}
+          remainingCredits={aiQuota.remainingCredits}
+          onClose={() => setAiQuotaModalOpen(false)}
+        />
       )}
     </div>
   );
