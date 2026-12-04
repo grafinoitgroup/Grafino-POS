@@ -632,7 +632,7 @@ export function subscribeMasterShops(
   onData: (shops: StoreTenant[]) => void,
   enableCloud = true
 ): Unsubscribe {
-  const localInitial = readLocalMasterShops();
+  const localInitial = readLocalMasterShops().map(applyLocalAIUsedFloor);
   onData(localInitial);
   masterShopListeners.add(onData);
 
@@ -643,15 +643,58 @@ export function subscribeMasterShops(
       collection(firestore, MASTER_SHOPS_COLLECTION),
       (snapshot) => {
         if (!snapshot.empty) {
-          const cloudShops = snapshot.docs.map((d) =>
-            normalizeStoreTenant({
-              ...(d.data() as StoreTenant),
-              code: (d.data() as StoreTenant).shopCode || (d.data() as StoreTenant).code || d.id,
-              shopCode: (d.data() as StoreTenant).shopCode || d.id,
-            })
-          );
+          const pendingReconciles: Array<{ code: string; nextUsed: number; baseCfg: AIConfig; hasRemoteAI: boolean }> = [];
+          const cloudShops = snapshot.docs.map((d) => {
+            const rawData = d.data() as StoreTenant;
+            const code = normalizeShopCode(rawData.shopCode || rawData.code || d.id);
+            const normalized = normalizeStoreTenant({
+              ...rawData,
+              code,
+              shopCode: code,
+            });
+            const withFloor = applyLocalAIUsedFloor(normalized);
+            const remoteUsed = normalized.aiConfig ? normalized.aiConfig.usedCredits : 0;
+            const flooredUsed = withFloor.aiConfig ? withFloor.aiConfig.usedCredits : 0;
+            if (flooredUsed > remoteUsed && withFloor.aiConfig) {
+              pendingReconciles.push({
+                code: d.id,
+                nextUsed: flooredUsed,
+                baseCfg: withFloor.aiConfig,
+                hasRemoteAI: Boolean(rawData.aiConfig),
+              });
+            }
+            return withFloor;
+          });
           writeLocalMasterShops(cloudShops);
           notifyMasterShopListeners(cloudShops);
+
+          // When Super Admin connects with full Master DB write access, reconcile any local
+          // credit deductions that could not previously write from a terminal session.
+          if (pendingReconciles.length > 0 && masterAuth?.currentUser && !masterAuth.currentUser.isAnonymous) {
+            const nowIso = new Date().toISOString();
+            for (const item of pendingReconciles) {
+              const shopRef = doc(firestore, MASTER_SHOPS_COLLECTION, item.code);
+              if (item.hasRemoteAI) {
+                void updateDoc(shopRef, {
+                  'aiConfig.usedCredits': item.nextUsed,
+                  updatedAt: nowIso,
+                }).catch((err) => {
+                  console.warn('Super Admin AI usage reconcile warning:', err);
+                });
+              } else {
+                void setDoc(
+                  shopRef,
+                  {
+                    aiConfig: sanitizeForFirestore(item.baseCfg),
+                    updatedAt: nowIso,
+                  },
+                  { merge: true }
+                ).catch((err) => {
+                  console.warn('Super Admin AI config reconcile warning:', err);
+                });
+              }
+            }
+          }
         }
       },
       (err) => {
@@ -749,6 +792,23 @@ function writeLocalAIUsedFloor(shopCode: string, month: string, usedCredits: num
   }
 }
 
+function setLocalAIUsedFloorExact(shopCode: string, month: string, usedCredits: number): void {
+  try {
+    const code = normalizeShopCode(shopCode);
+    const clean = Math.max(0, Math.floor(usedCredits));
+    if (clean <= 0) {
+      window.localStorage.removeItem(`${AI_USED_FLOOR_PREFIX}${code}`);
+    } else {
+      window.localStorage.setItem(
+        `${AI_USED_FLOOR_PREFIX}${code}`,
+        JSON.stringify({ month, usedCredits: clean })
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function clearLocalAIUsedFloor(shopCode: string): void {
   try {
     window.localStorage.removeItem(`${AI_USED_FLOOR_PREFIX}${normalizeShopCode(shopCode)}`);
@@ -758,7 +818,6 @@ function clearLocalAIUsedFloor(shopCode: string): void {
 }
 
 function applyLocalAIUsedFloor(shop: StoreTenant): StoreTenant {
-  if (!shop.aiConfig) return shop;
   const cfg = normalizeAIConfig(shop.aiConfig);
   const code = normalizeShopCode(shop.shopCode || shop.code || shop.id);
   const floor = readLocalAIUsedFloor(code, cfg.quotaResetMonth);
@@ -952,11 +1011,7 @@ export async function updateShopAIConfigInMaster(
   const normalized = normalizeAIConfig(aiConfig);
   const nowIso = new Date().toISOString();
 
-  if (normalized.usedCredits === 0) {
-    clearLocalAIUsedFloor(code);
-  } else {
-    writeLocalAIUsedFloor(code, normalized.quotaResetMonth, normalized.usedCredits);
-  }
+  setLocalAIUsedFloorExact(code, normalized.quotaResetMonth, normalized.usedCredits);
 
   updateLocalMasterShopCache(code, (shop) => ({
     ...shop,
@@ -986,7 +1041,8 @@ export async function updateShopAIConfigInMaster(
 export async function deductShopAICreditsInMaster(
   shopCode: string,
   creditsPerAction: number,
-  currentConfig?: AIConfig
+  currentConfig?: AIConfig,
+  fallbackShop?: StoreTenant
 ): Promise<number> {
   const code = normalizeShopCode(shopCode);
   const delta = Math.max(1, Math.floor(creditsPerAction));
@@ -998,16 +1054,20 @@ export async function deductShopAICreditsInMaster(
 
   writeLocalAIUsedFloor(code, baseCfg.quotaResetMonth, nextUsed);
 
-  updateLocalMasterShopCache(code, (shop) => {
-    const cfg = normalizeAIConfig(shop.aiConfig ?? baseCfg);
-    return {
-      ...shop,
-      aiConfig: {
-        ...cfg,
-        usedCredits: Math.min(cfg.monthlyCredits, Math.max(cfg.usedCredits + delta, nextUsed)),
-      },
-    };
-  });
+  updateLocalMasterShopCache(
+    code,
+    (shop) => {
+      const cfg = normalizeAIConfig(shop.aiConfig ?? baseCfg);
+      return {
+        ...shop,
+        aiConfig: {
+          ...cfg,
+          usedCredits: Math.min(cfg.monthlyCredits, Math.max(cfg.usedCredits + delta, nextUsed)),
+        },
+      };
+    },
+    fallbackShop
+  );
 
   if (masterDb) {
     const ref = doc(masterDb, MASTER_SHOPS_COLLECTION, code);
@@ -1019,17 +1079,33 @@ export async function deductShopAICreditsInMaster(
       });
     } catch (err) {
       try {
-        await setDoc(
-          ref,
-          {
-            aiConfig: sanitizeForFirestore({
-              ...baseCfg,
-              usedCredits: nextUsed,
-            }),
-            updatedAt: nowIso,
-          },
-          { merge: true }
-        );
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          const remoteData = snap.data() as StoreTenant;
+          if (remoteData.aiConfig) {
+            const remoteCfg = normalizeAIConfig(remoteData.aiConfig);
+            const exactNext = Math.min(
+              remoteCfg.monthlyCredits,
+              Math.max(remoteCfg.usedCredits + delta, nextUsed)
+            );
+            await updateDoc(ref, {
+              'aiConfig.usedCredits': exactNext,
+              updatedAt: nowIso,
+            });
+          } else {
+            await setDoc(
+              ref,
+              {
+                aiConfig: sanitizeForFirestore({
+                  ...baseCfg,
+                  usedCredits: nextUsed,
+                }),
+                updatedAt: nowIso,
+              },
+              { merge: true }
+            );
+          }
+        }
       } catch (fallbackErr) {
         console.warn(
           'Master Firestore deductShopAICredits warning (tracked in local credit floor):',
@@ -1184,11 +1260,13 @@ export async function fetchShopByCodeFromMaster(shopCode: string): Promise<{
       await ensureMasterAuthSession();
       const snap = await getDoc(doc(masterDb, MASTER_SHOPS_COLLECTION, code));
       if (snap.exists()) {
-        const shop = normalizeStoreTenant({
-          ...(snap.data() as StoreTenant),
-          code,
-          shopCode: code,
-        });
+        const shop = applyLocalAIUsedFloor(
+          normalizeStoreTenant({
+            ...(snap.data() as StoreTenant),
+            code,
+            shopCode: code,
+          })
+        );
         return { shop, source: 'master' };
       }
     } catch (err) {
@@ -1196,7 +1274,7 @@ export async function fetchShopByCodeFromMaster(shopCode: string): Promise<{
       const localMatch = readLocalMasterShops().find(
         (s) => normalizeShopCode(s.shopCode || s.code) === code
       );
-      if (localMatch) return { shop: localMatch, source: 'local', networkError };
+      if (localMatch) return { shop: applyLocalAIUsedFloor(localMatch), source: 'local', networkError };
       return { shop: null, source: 'none', networkError };
     }
   }
@@ -1205,7 +1283,7 @@ export async function fetchShopByCodeFromMaster(shopCode: string): Promise<{
   const localMatch = readLocalMasterShops().find(
     (s) => normalizeShopCode(s.shopCode || s.code) === code
   );
-  if (localMatch) return { shop: localMatch, source: 'local' };
+  if (localMatch) return { shop: applyLocalAIUsedFloor(localMatch), source: 'local' };
 
   return { shop: null, source: 'none' };
 }

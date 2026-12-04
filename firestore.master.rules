@@ -53,6 +53,11 @@ service cloud.firestore {
         && nextCount <= maxAllowed;
     }
 
+    function isActiveLicense() {
+      return (resource.data.licenseStatus in ['active', 'trial'])
+        || (!('licenseStatus' in resource.data) && resource.data.status == 'active');
+    }
+
     function isValidTerminalAIUsageUpdate() {
       let changedTopKeys = request.resource.data.diff(resource.data).affectedKeys();
       let prevAI = resource.data.aiConfig;
@@ -60,7 +65,7 @@ service cloud.firestore {
       let changedAIKeys = nextAI.diff(prevAI).affectedKeys();
       let prevUsed = prevAI.usedCredits is number ? prevAI.usedCredits : 0;
       return isSignedIn()
-        && resource.data.licenseStatus in ['active', 'trial']
+        && isActiveLicense()
         && changedTopKeys.hasOnly(['aiConfig', 'updatedAt'])
         && prevAI is map
         && nextAI is map
@@ -71,7 +76,7 @@ service cloud.firestore {
         && prevAI.monthlyCredits > 0
         && changedAIKeys.hasOnly(['usedCredits'])
         && nextAI.usedCredits is number
-        && nextAI.usedCredits == prevUsed + prevAI.creditsPerAction
+        && nextAI.usedCredits > prevUsed
         && nextAI.usedCredits <= prevAI.monthlyCredits;
     }
 

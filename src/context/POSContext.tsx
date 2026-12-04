@@ -670,12 +670,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!boundShopCode) return;
     const unsub = subscribeMasterShopByCode(boundShopCode, (liveShop) => {
+      const liveCode = normalizeShopCode(liveShop.shopCode || liveShop.code);
       setBoundShop(liveShop);
-      setStores((prev) =>
-        prev.some((s) => s.id === liveShop.id)
-          ? prev.map((s) => (s.id === liveShop.id ? liveShop : s))
-          : [liveShop, ...prev]
-      );
+      setStores((prev) => {
+        const matches = (s: StoreTenant) =>
+          s.id === liveShop.id || normalizeShopCode(s.shopCode || s.code) === liveCode;
+        return prev.some(matches)
+          ? prev.map((s) => (matches(s) ? liveShop : s))
+          : [liveShop, ...prev];
+      });
       const saved = getSavedClientBinding();
       if (saved && normalizeShopCode(saved.shopCode) === normalizeShopCode(boundShopCode)) {
         saveClientBinding(saved.shopCode, liveShop.clientFirebaseConfig ?? saved.clientConfig, liveShop);
@@ -1584,7 +1587,12 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const code = normalizeShopCode(boundShopCode || activeStore?.shopCode || activeStore?.code || '');
       if (!code) return;
       const delta = Math.max(1, aiConfig.creditsPerAction || 5);
-      const nextUsed = await deductShopAICreditsInMaster(code, delta, aiConfig);
+      const nextUsed = await deductShopAICreditsInMaster(
+        code,
+        delta,
+        aiConfig,
+        boundShop ?? activeStore
+      );
       const applyDeduction = (existing?: AIConfig): AIConfig => {
         const base = normalizeAIConfig(existing ?? aiConfig);
         return {
@@ -1613,7 +1621,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
       );
     },
-    [boundShopCode, activeStore?.shopCode, activeStore?.code, aiConfig]
+    [boundShopCode, boundShop, activeStore, aiConfig]
   );
 
   const updateTerminalAIApiKey: POSContextValue['updateTerminalAIApiKey'] = useCallback(

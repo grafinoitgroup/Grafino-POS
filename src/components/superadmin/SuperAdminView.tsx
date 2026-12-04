@@ -1037,15 +1037,18 @@ export const SuperAdminView: React.FC = () => {
                                       ? 'bg-amber-50 border-amber-200 text-amber-800'
                                       : 'bg-emerald-50 border-emerald-200 text-emerald-800';
                                 return (
-                                  <div className="pt-1 border-t border-slate-100">
+                                  <div className="pt-1 border-t border-slate-100 space-y-0.5">
                                     <div
                                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold tabular-nums ${badgeTone}`}
-                                      title={`${AI_DISPLAY_NAME} (${aiCfg.enabled ? 'Enabled' : 'Disabled'})`}
+                                      title={`${AI_DISPLAY_NAME} (${aiCfg.enabled ? 'Enabled' : 'Disabled'}) · ${aiQuota.usedCredits} used this month`}
                                     >
                                       <Cpu className="w-3 h-3 shrink-0" />
                                       <span>
-                                        {aiQuota.remainingCredits} / {aiQuota.monthlyCredits} Credits
+                                        {aiQuota.remainingCredits} / {aiQuota.monthlyCredits} Left
                                       </span>
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 tabular-nums">
+                                      {aiQuota.usedCredits} used · {aiQuota.creditsPerAction}/use
                                     </div>
                                   </div>
                                 );
