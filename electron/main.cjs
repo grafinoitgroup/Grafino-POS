@@ -1,7 +1,34 @@
 const { app, BrowserWindow, ipcMain, Menu, shell } = require('electron');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 let mainWindow = null;
+
+function isAllowedSenderFrame(event) {
+  const senderUrl = event?.senderFrame?.url;
+  if (typeof senderUrl !== 'string' || !senderUrl) {
+    return false;
+  }
+  if (senderUrl.startsWith('file://')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(senderUrl);
+    if (parsed.origin === 'https://grafinopos.netlify.app') {
+      return true;
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
 
 function createWindow() {
   Menu.setApplicationMenu(null);
@@ -25,13 +52,17 @@ function createWindow() {
 
   mainWindow.setMenuBarVisibility(false);
 
-  // Open external URLs (such as WhatsApp share links) in the default OS browser/app
+  // Open only https:// external URLs (such as WhatsApp share links) in the default OS browser and always deny popups
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
-      shell.openExternal(url);
-      return { action: 'deny' };
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:') {
+        shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // Ignore invalid URLs
     }
-    return { action: 'allow' };
+    return { action: 'deny' };
   });
 
   mainWindow.once('ready-to-show', () => {
@@ -76,6 +107,9 @@ function createWindow() {
 
 // List all OS-installed printers via Chromium/Electron native print API
 ipcMain.handle('pos:get-printers', async (event) => {
+  if (!isAllowedSenderFrame(event)) {
+    return [];
+  }
   const targetWindow = BrowserWindow.fromWebContents(event.sender) || mainWindow;
   if (!targetWindow || targetWindow.isDestroyed()) {
     return [];
@@ -84,14 +118,35 @@ ipcMain.handle('pos:get-printers', async (event) => {
 });
 
 // Silently print standalone HTML on a hidden BrowserWindow with zero print dialogs
-ipcMain.handle('pos:print-silent', async (_event, payload = {}) => {
+ipcMain.handle('pos:print-silent', async (event, payload = {}) => {
+  if (!isAllowedSenderFrame(event)) {
+    return { ok: false, error: 'Unauthorized print request origin.' };
+  }
+
   const { html, printerName, pageWidthMm, pageHeightMm } = payload || {};
   if (typeof html !== 'string' || !html.trim()) {
     return { ok: false, error: 'Print HTML payload is empty.' };
   }
 
+  let tempDir = null;
+  let tempPath = null;
+  try {
+    tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'grafino-print-'));
+    tempPath = path.join(tempDir, 'document.html');
+    await fs.promises.writeFile(tempPath, html, 'utf8');
+  } catch (err) {
+    if (tempDir) {
+      fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to prepare print document.',
+    };
+  }
+
   return new Promise((resolve) => {
     let settled = false;
+    let printDelayTimer = null;
     const printWin = new BrowserWindow({
       show: false,
       width: 900,
@@ -100,17 +155,38 @@ ipcMain.handle('pos:print-silent', async (_event, payload = {}) => {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        javascript: false,
       },
     });
+
+    printWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timeoutTimer);
+      if (printDelayTimer) {
+        clearTimeout(printDelayTimer);
+        printDelayTimer = null;
+      }
       if (!printWin.isDestroyed()) {
         printWin.close();
       }
+      if (tempDir) {
+        const dirToRemove = tempDir;
+        tempDir = null;
+        fs.promises.rm(dirToRemove, { recursive: true, force: true }).catch(() => {});
+      }
       resolve(result);
     };
+
+    const timeoutTimer = setTimeout(() => {
+      finish({ ok: false, error: 'Print timed out' });
+    }, 20_000);
+
+    printWin.once('closed', () => {
+      finish({ ok: false, error: 'Print window was closed before printing.' });
+    });
 
     printWin.webContents.once('did-fail-load', (_e, _errorCode, errorDescription) => {
       finish({
@@ -141,8 +217,8 @@ ipcMain.handle('pos:print-silent', async (_event, payload = {}) => {
       }
 
       // Brief tick so inline SVG / images paint cleanly before spooling
-      setTimeout(() => {
-        if (printWin.isDestroyed()) {
+      printDelayTimer = setTimeout(() => {
+        if (settled || printWin.isDestroyed()) {
           finish({ ok: false, error: 'Print window was closed before printing.' });
           return;
         }
@@ -159,8 +235,7 @@ ipcMain.handle('pos:print-silent', async (_event, payload = {}) => {
       }, 60);
     });
 
-    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-    printWin.loadURL(dataUrl).catch((err) => {
+    printWin.loadFile(tempPath).catch((err) => {
       finish({
         ok: false,
         error: err instanceof Error ? err.message : 'Unable to load print content.',

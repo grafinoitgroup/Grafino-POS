@@ -3,15 +3,17 @@ import { GoogleGenAI, type GenerateContentConfig, type Part } from '@google/gena
 const ALLOWED_MODELS = new Set([
   'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
-  'gemini-3.1-flash-lite',
-  'gemini-4-hydrogen',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
 ]);
 
+const LEGACY_MODEL_ALIAS_MAP: Record<string, string> = {
+  'gemini-2.5-flash-lite': 'gemini-3.5-flash-lite',
+  'gemini-2.5-flash': 'gemini-3.8-flash',
+};
+
 const MODEL_FALLBACK_CHAINS: Record<string, string[]> = {
-  'gemini-3.5-flash-lite': ['gemini-3.1-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'],
-  'gemini-3.8-flash': ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-3.1-flash-lite'],
+  'gemini-3.8-flash': ['gemini-3.5-flash-lite'],
 };
 
 const PLACEHOLDER_KEY_PATTERN = /^(MY_GEMINI_API_KEY|YOUR_.*KEY|REPLACE_.*|CHANGE_ME)$/i;
@@ -101,13 +103,15 @@ export function validateGenerateRequestBody(
   }
 
   const body = raw as Record<string, unknown>;
-  const model = typeof body.model === 'string' && body.model.trim()
+  const rawModel = typeof body.model === 'string' && body.model.trim()
     ? body.model.trim()
     : 'gemini-3.5-flash-lite';
 
-  if (!ALLOWED_MODELS.has(model)) {
-    return { ok: false, status: 400, error: `Unsupported model requested: ${model}.` };
+  if (!ALLOWED_MODELS.has(rawModel)) {
+    return { ok: false, status: 400, error: `Unsupported model requested: ${rawModel}.` };
   }
+
+  const model = LEGACY_MODEL_ALIAS_MAP[rawModel] ?? rawModel;
 
   if (!Array.isArray(body.parts) || body.parts.length === 0 || body.parts.length > MAX_PARTS) {
     return {

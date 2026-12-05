@@ -511,12 +511,13 @@ export function calculatePaymentSummary(grandTotal: number, payments: PaymentSpl
 
 /**
  * FEFO (First-Expired, First-Out) batch deduction pure algorithm.
- * Deducts `quantityToDeduct` across oldest active batches for `productId`.
+ * Deducts `quantityToDeduct` across oldest non-expired active batches for `productId`.
  */
 export function deductBatchesFEFO(
   allBatches: ProductBatch[],
   productId: string,
-  quantityToDeduct: number
+  quantityToDeduct: number,
+  todayIso = new Date().toISOString().slice(0, 10)
 ): { updatedBatches: ProductBatch[]; touchedBatchIds: string[] } {
   let remaining = roundWeight(Math.max(0, quantityToDeduct));
   if (remaining <= 0) {
@@ -524,7 +525,13 @@ export function deductBatchesFEFO(
   }
 
   const activeForProduct = allBatches
-    .filter((b) => b.productId === productId && b.status === 'active' && b.quantity > 0)
+    .filter(
+      (b) =>
+        b.productId === productId &&
+        b.status === 'active' &&
+        b.quantity > 0 &&
+        (!b.expiryDate || b.expiryDate >= todayIso)
+    )
     .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
 
   const deltaMap = new Map<string, number>();

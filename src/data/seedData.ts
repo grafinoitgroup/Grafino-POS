@@ -243,7 +243,7 @@ export const SEED_CATEGORIES: Category[] = [
     name: 'Household & Care',
     parentId: null,
     color: '#F472B6',
-    icon: 'Sparkles',
+    icon: 'Tag',
     sortOrder: 5,
   },
 ];

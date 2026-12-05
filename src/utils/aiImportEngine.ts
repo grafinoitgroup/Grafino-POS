@@ -1,3 +1,5 @@
+import { signInAnonymously } from 'firebase/auth';
+import { getClientAuth, masterAuth } from '../lib/firebase';
 import type { AIConfig, AIModelId, AIQuotaHistoryEntry, Product } from '../types/pos';
 import { generateInternalEan13, isValidEan13, roundMoney } from './posEngine';
 
@@ -42,8 +44,11 @@ export function createDefaultAIConfig(now: Date = new Date()): AIConfig {
 export function normalizeAIConfig(raw?: Partial<AIConfig> | null): AIConfig {
   const base = createDefaultAIConfig();
   if (!raw) return base;
+  const rawModel = raw.model as string | undefined;
   const model: AIModelId =
-    raw.model === 'gemini-3.8-flash' ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite';
+    rawModel === 'gemini-2.5-flash' || rawModel === 'gemini-3.8-flash'
+      ? 'gemini-3.8-flash'
+      : 'gemini-3.5-flash-lite';
   const monthlyCredits = Math.max(0, Math.floor(Number(raw.monthlyCredits ?? base.monthlyCredits)));
   const usedCredits = Math.max(0, Math.floor(Number(raw.usedCredits ?? 0)));
   const creditsPerAction = Math.max(
@@ -337,6 +342,38 @@ function parseJsonResponseText(rawText: string): unknown {
   return JSON.parse(stripped);
 }
 
+async function getActiveFirebaseIdToken(): Promise<string | null> {
+  try {
+    let user = masterAuth?.currentUser ?? getClientAuth()?.currentUser ?? null;
+    if (!user && masterAuth) {
+      try {
+        const cred = await signInAnonymously(masterAuth);
+        user = cred.user;
+      } catch {
+        // Anonymous auth may be disabled; check clientAuth as fallback
+      }
+    }
+    if (!user) {
+      const cAuth = getClientAuth();
+      if (cAuth?.currentUser) {
+        user = cAuth.currentUser;
+      } else if (cAuth) {
+        try {
+          const cred = await signInAnonymously(cAuth);
+          user = cred.user;
+        } catch {
+          // ignore if unavailable
+        }
+      }
+    }
+    if (!user) return null;
+    const token = await user.getIdToken();
+    return token && token.trim() ? token.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function callAIContentEndpoint(params: {
   apiKey: string;
   model: AIModelId;
@@ -354,13 +391,19 @@ async function callAIContentEndpoint(params: {
     ...(cleanKey ? { apiKey: cleanKey } : {}),
   };
 
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  const idToken = await getActiveFirebaseIdToken();
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
+
   let response: Response;
   try {
     response = await fetch(SERVER_GEMINI_GENERATE_ENDPOINT, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify(body),
     });
   } catch {
