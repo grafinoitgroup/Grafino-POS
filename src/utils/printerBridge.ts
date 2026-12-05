@@ -1,4 +1,54 @@
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import { CapacitorThermalPrinter, type BluetoothDevice } from 'capacitor-thermal-printer';
 import { jsPDF } from 'jspdf';
+
+export const BT_PRINTER_STORAGE_KEY = 'grafino_bt_printer';
+
+export interface SavedBluetoothPrinter {
+  address: string;
+  name: string;
+  paperWidthMm?: 58 | 80;
+}
+
+export interface BluetoothPrinterDevice {
+  name: string;
+  address: string;
+}
+
+export interface BluetoothReceiptItem {
+  name: string;
+  quantityLabel: string;
+  unitPriceText: string;
+  lineTotalText: string;
+  packLabel?: string;
+  promoLabel?: string;
+}
+
+export interface BluetoothReceiptData {
+  shopName: string;
+  branchName?: string;
+  address?: string;
+  phone?: string;
+  taxNumber?: string;
+  headerNote?: string;
+  invoiceNumber: string;
+  dateTime: string;
+  registerName?: string;
+  cashierName?: string;
+  customerName?: string;
+  isRefund?: boolean;
+  items: BluetoothReceiptItem[];
+  subtotalText: string;
+  discountText?: string;
+  taxLabel?: string;
+  taxText?: string;
+  grandTotalText: string;
+  totalSavingsText?: string;
+  payments: Array<{ label: string; amountText: string }>;
+  totalPaidText?: string;
+  changeDueText?: string;
+  footerNote?: string;
+}
 
 export interface ElectronPrinterInfo {
   name: string;
@@ -45,6 +95,452 @@ export interface DetectedPCPrinter {
 
 export function isElectronDesktop(): boolean {
   return Boolean(typeof window !== 'undefined' && window.electronPOS?.isDesktop);
+}
+
+export function isCapacitorNative(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+export function getSavedBluetoothPrinter(): SavedBluetoothPrinter | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(BT_PRINTER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedBluetoothPrinter>;
+    if (!parsed || typeof parsed.address !== 'string' || !parsed.address.trim()) {
+      return null;
+    }
+    const width: 58 | 80 | undefined =
+      parsed.paperWidthMm === 58 ? 58 : parsed.paperWidthMm === 80 ? 80 : undefined;
+    return {
+      address: parsed.address.trim(),
+      name:
+        typeof parsed.name === 'string' && parsed.name.trim()
+          ? parsed.name.trim()
+          : 'Bluetooth Printer',
+      ...(width ? { paperWidthMm: width } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveBluetoothPrinter(printer: SavedBluetoothPrinter): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BT_PRINTER_STORAGE_KEY, JSON.stringify(printer));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function updateSavedBluetoothPaperWidth(paperWidthMm: 58 | 80): void {
+  const existing = getSavedBluetoothPrinter();
+  if (!existing) return;
+  saveBluetoothPrinter({ ...existing, paperWidthMm });
+}
+
+export function clearSavedBluetoothPrinter(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(BT_PRINTER_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function sanitizeEscPosText(value: string): string {
+  return String(value ?? '')
+    .replace(/₹|₨/g, 'Rs.')
+    .replace(/×/g, 'x')
+    .replace(/[—–]/g, '-')
+    .replace(/·/g, '|')
+    .replace(/…/g, '...')
+    .replace(/[^\x20-\x7E\n]/g, '');
+}
+
+function formatTwoColumnEscLine(left: string, right: string, cols: number): string {
+  const cleanLeft = sanitizeEscPosText(left).trim();
+  const cleanRight = sanitizeEscPosText(right).trim();
+  if (!cleanRight) return cleanLeft.slice(0, cols);
+  if (cleanRight.length >= cols) return cleanRight.slice(0, cols);
+  const maxLeft = Math.max(1, cols - cleanRight.length - 1);
+  const clippedLeft =
+    cleanLeft.length > maxLeft ? `${cleanLeft.slice(0, Math.max(1, maxLeft - 1))}.` : cleanLeft;
+  const spaces = Math.max(1, cols - clippedLeft.length - cleanRight.length);
+  return `${clippedLeft}${' '.repeat(spaces)}${cleanRight}`;
+}
+
+function wrapEscPosLines(text: string, cols: number): string[] {
+  const clean = sanitizeEscPosText(text);
+  const paragraphs = clean.split(/\r?\n/);
+  const result: string[] = [];
+  for (const para of paragraphs) {
+    const trimmed = para.trim();
+    if (!trimmed) continue;
+    let remaining = trimmed;
+    while (remaining.length > cols) {
+      let splitIdx = remaining.lastIndexOf(' ', cols);
+      if (splitIdx <= 0) splitIdx = cols;
+      result.push(remaining.slice(0, splitIdx).trim());
+      remaining = remaining.slice(splitIdx).trim();
+    }
+    if (remaining) result.push(remaining);
+  }
+  return result;
+}
+
+/**
+ * Starts Android Bluetooth discovery via CapacitorThermalPrinter and returns
+ * paired / nearby thermal printers (`name`, `address`).
+ */
+export async function scanBluetoothPrinters(timeoutMs = 7000): Promise<BluetoothPrinterDevice[]> {
+  if (!isCapacitorNative()) {
+    return [];
+  }
+
+  const found = new Map<string, BluetoothPrinterDevice>();
+  const handles: PluginListenerHandle[] = [];
+
+  try {
+    let finishResolve: (() => void) | null = null;
+    const donePromise = new Promise<void>((resolve) => {
+      finishResolve = resolve;
+    });
+
+    const addDevices = (devices: BluetoothDevice[]) => {
+      if (!Array.isArray(devices)) return;
+      for (const dev of devices) {
+        const addr = typeof dev?.address === 'string' ? dev.address.trim() : '';
+        if (!addr) continue;
+        const devName =
+          typeof dev?.name === 'string' && dev.name.trim() ? dev.name.trim() : 'Bluetooth Printer';
+        found.set(addr, { name: devName, address: addr });
+      }
+    };
+
+    handles.push(
+      await CapacitorThermalPrinter.addListener('discoverDevices', (payload) => {
+        addDevices(payload?.devices ?? []);
+      })
+    );
+
+    handles.push(
+      await CapacitorThermalPrinter.addListener('discoveryFinish', () => {
+        finishResolve?.();
+      })
+    );
+
+    await CapacitorThermalPrinter.startScan();
+
+    await Promise.race([
+      donePromise,
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+
+    try {
+      await CapacitorThermalPrinter.stopScan();
+    } catch {
+      // ignore if already stopped
+    }
+  } catch (err) {
+    throw new Error(
+      err instanceof Error
+        ? err.message
+        : 'Unable to scan Bluetooth printers. Check Bluetooth and location permissions.'
+    );
+  } finally {
+    for (const handle of handles) {
+      try {
+        await handle.remove();
+      } catch {
+        // ignore listener cleanup error
+      }
+    }
+  }
+
+  return Array.from(found.values());
+}
+
+/**
+ * Connects to a Bluetooth thermal printer by MAC address and persists it in
+ * `localStorage` (`grafino_bt_printer`) so future prints auto-reconnect silently.
+ */
+export async function connectBluetoothPrinter(
+  address: string,
+  fallbackName?: string,
+  paperWidthMm?: 58 | 80
+): Promise<{ ok: boolean; device?: SavedBluetoothPrinter; error?: string }> {
+  const cleanAddress = (address || '').trim();
+  if (!cleanAddress) {
+    return { ok: false, error: 'Printer Bluetooth address is required.' };
+  }
+  if (!isCapacitorNative()) {
+    return { ok: false, error: 'Bluetooth thermal printing requires the Android app.' };
+  }
+
+  try {
+    const connected = await CapacitorThermalPrinter.connect({ address: cleanAddress });
+    const isNowConnected = Boolean(connected) || (await CapacitorThermalPrinter.isConnected());
+    if (!isNowConnected) {
+      return {
+        ok: false,
+        error: 'Could not connect to the selected Bluetooth printer. Ensure it is powered on and paired.',
+      };
+    }
+
+    const existing = getSavedBluetoothPrinter();
+    const resolvedWidth: 58 | 80 =
+      paperWidthMm === 58 || paperWidthMm === 80
+        ? paperWidthMm
+        : existing?.paperWidthMm === 58
+          ? 58
+          : 80;
+
+    const saved: SavedBluetoothPrinter = {
+      address: connected?.address?.trim() || cleanAddress,
+      name: connected?.name?.trim() || fallbackName?.trim() || existing?.name || 'Bluetooth Printer',
+      paperWidthMm: resolvedWidth,
+    };
+    saveBluetoothPrinter(saved);
+    return { ok: true, device: saved };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Bluetooth printer connection failed. Make sure the printer is turned on.',
+    };
+  }
+}
+
+/**
+ * Formats and silently prints an ESC/POS thermal receipt (58mm = 32 chars/line,
+ * 80mm = 48 chars/line) to the saved Android Bluetooth thermal printer.
+ */
+export async function printBluetoothReceipt(
+  receiptData: BluetoothReceiptData,
+  paperWidthMm: 58 | 80 = 80
+): Promise<{ ok: boolean; printerName: string; error?: string }> {
+  if (!isCapacitorNative()) {
+    return {
+      ok: false,
+      printerName: '',
+      error: 'Bluetooth printing is only supported on Android.',
+    };
+  }
+
+  const saved = getSavedBluetoothPrinter();
+  if (!saved) {
+    return {
+      ok: false,
+      printerName: '',
+      error: 'No Bluetooth thermal printer connected. Connect one in Settings first.',
+    };
+  }
+
+  const widthMm: 58 | 80 = paperWidthMm === 58 ? 58 : 80;
+  const cols = widthMm <= 60 ? 32 : 48;
+  const dashed = '-'.repeat(cols);
+  const solid = '='.repeat(cols);
+
+  try {
+    let connected = false;
+    try {
+      connected = await CapacitorThermalPrinter.isConnected();
+    } catch {
+      connected = false;
+    }
+
+    if (!connected) {
+      const reconnected = await CapacitorThermalPrinter.connect({ address: saved.address });
+      if (!reconnected && !(await CapacitorThermalPrinter.isConnected())) {
+        return {
+          ok: false,
+          printerName: saved.name,
+          error: `Could not auto-reconnect to Bluetooth printer (${saved.name}). Turn on the printer and try again.`,
+        };
+      }
+    }
+
+    const printer = CapacitorThermalPrinter.begin().clearFormatting();
+
+    // Header (Centered)
+    printer.align('center').bold(true).doubleHeight(true);
+    for (const ln of wrapEscPosLines(receiptData.shopName || 'GRAFINO POS', cols)) {
+      printer.text(`${ln}\n`);
+    }
+    printer.doubleHeight(false).bold(false);
+
+    const metaHeader = [
+      receiptData.branchName,
+      receiptData.address,
+      receiptData.phone ? `Tel: ${receiptData.phone}` : '',
+      receiptData.taxNumber ? `Tax ID: ${receiptData.taxNumber}` : '',
+      receiptData.headerNote,
+    ].filter((line): line is string => Boolean(line && line.trim()));
+
+    for (const info of metaHeader) {
+      for (const ln of wrapEscPosLines(info, cols)) {
+        printer.text(`${ln}\n`);
+      }
+    }
+
+    // Document Metadata (Left-aligned)
+    printer.align('left').text(`${dashed}\n`);
+    const invTitle = receiptData.isRefund
+      ? `${receiptData.invoiceNumber} (REFUND)`
+      : receiptData.invoiceNumber;
+    printer.bold(true).text(`${formatTwoColumnEscLine('Invoice:', invTitle, cols)}\n`).bold(false);
+    printer.text(`${formatTwoColumnEscLine('Date:', receiptData.dateTime, cols)}\n`);
+    if (receiptData.registerName) {
+      printer.text(`${formatTwoColumnEscLine('Register:', receiptData.registerName, cols)}\n`);
+    }
+    if (receiptData.cashierName) {
+      printer.text(`${formatTwoColumnEscLine('Cashier:', receiptData.cashierName, cols)}\n`);
+    }
+    if (receiptData.customerName) {
+      printer
+        .bold(true)
+        .text(`${formatTwoColumnEscLine('Customer:', receiptData.customerName, cols)}\n`)
+        .bold(false);
+    }
+
+    // Itemized Lines
+    printer.text(`${dashed}\n`);
+    printer.bold(true).text(`${formatTwoColumnEscLine('ITEM', 'TOTAL', cols)}\n`).bold(false);
+    printer.text(`${dashed}\n`);
+
+    for (const item of receiptData.items) {
+      const nameLines = wrapEscPosLines(item.name, Math.max(12, cols - 12));
+      const firstName = nameLines[0] || 'Item';
+      printer.bold(true).text(`${formatTwoColumnEscLine(firstName, item.lineTotalText, cols)}\n`).bold(false);
+      for (let i = 1; i < nameLines.length; i += 1) {
+        printer.text(`${nameLines[i]}\n`);
+      }
+      const detail = `  ${item.quantityLabel} x ${item.unitPriceText}${
+        item.packLabel ? ` [${item.packLabel}]` : ''
+      }`;
+      for (const ln of wrapEscPosLines(detail, cols)) {
+        printer.text(`${ln}\n`);
+      }
+      if (item.promoLabel) {
+        for (const ln of wrapEscPosLines(`  ${item.promoLabel}`, cols)) {
+          printer.text(`${ln}\n`);
+        }
+      }
+    }
+
+    // Totals
+    printer.text(`${dashed}\n`);
+    printer.text(`${formatTwoColumnEscLine('Subtotal:', receiptData.subtotalText, cols)}\n`);
+    if (receiptData.discountText) {
+      printer.text(`${formatTwoColumnEscLine('Discount:', receiptData.discountText, cols)}\n`);
+    }
+    if (receiptData.taxText) {
+      printer.text(
+        `${formatTwoColumnEscLine(`${receiptData.taxLabel || 'Tax / VAT'}:`, receiptData.taxText, cols)}\n`
+      );
+    }
+
+    printer.text(`${solid}\n`);
+    printer
+      .bold(true)
+      .doubleHeight(true)
+      .text(
+        `${formatTwoColumnEscLine(
+          receiptData.isRefund ? 'REFUND TOTAL' : 'GRAND TOTAL',
+          receiptData.grandTotalText,
+          cols
+        )}\n`
+      )
+      .doubleHeight(false)
+      .bold(false);
+    printer.text(`${solid}\n`);
+
+    if (receiptData.totalSavingsText) {
+      printer
+        .align('center')
+        .bold(true)
+        .text(`YOU SAVED ${sanitizeEscPosText(receiptData.totalSavingsText)} ON MRP!\n`)
+        .bold(false)
+        .align('left');
+    }
+
+    // Payment Method Summary
+    if (receiptData.payments.length > 0) {
+      for (const pay of receiptData.payments) {
+        printer.text(`${formatTwoColumnEscLine(pay.label, pay.amountText, cols)}\n`);
+      }
+    }
+    if (receiptData.totalPaidText) {
+      printer.text(`${formatTwoColumnEscLine('Total Paid:', receiptData.totalPaidText, cols)}\n`);
+    }
+    if (receiptData.changeDueText) {
+      printer
+        .bold(true)
+        .text(`${formatTwoColumnEscLine('Change Due:', receiptData.changeDueText, cols)}\n`)
+        .bold(false);
+    }
+
+    // Footer & Paper Cut/Feed
+    printer.text(`${dashed}\n`);
+    if (receiptData.footerNote) {
+      printer.align('center');
+      for (const ln of wrapEscPosLines(receiptData.footerNote, cols)) {
+        printer.text(`${ln}\n`);
+      }
+    }
+
+    printer.align('center').text('\n\n\n').feedCutPaper();
+    await printer.write();
+
+    return { ok: true, printerName: saved.name };
+  } catch (err) {
+    return {
+      ok: false,
+      printerName: saved.name,
+      error:
+        err instanceof Error
+          ? err.message
+          : `Bluetooth print failed on ${saved.name}. Check printer paper and power.`,
+    };
+  }
+}
+
+export async function printBluetoothTestReceipt(
+  storeName: string,
+  paperWidthMm: 58 | 80 = 80
+): Promise<{ ok: boolean; printerName: string; error?: string }> {
+  return printBluetoothReceipt(
+    {
+      shopName: storeName || 'GRAFINO POS',
+      branchName: 'Bluetooth Printer Test',
+      invoiceNumber: 'TEST-001',
+      dateTime: new Date().toLocaleString(),
+      items: [
+        {
+          name: 'Sample Thermal Line Item',
+          quantityLabel: '1 pcs',
+          unitPriceText: 'Rs. 100.00',
+          lineTotalText: 'Rs. 100.00',
+        },
+      ],
+      subtotalText: 'Rs. 100.00',
+      grandTotalText: 'Rs. 100.00',
+      payments: [{ label: 'Cash', amountText: 'Rs. 100.00' }],
+      changeDueText: 'Rs. 0.00',
+      footerNote: `${paperWidthMm}mm ESC/POS Bluetooth print test OK!`,
+    },
+    paperWidthMm
+  );
 }
 
 /**

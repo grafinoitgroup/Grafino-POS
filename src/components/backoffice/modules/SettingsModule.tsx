@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Barcode,
+  Bluetooth,
   CheckCircle2,
   Coins,
   CreditCard,
   Database,
+  Loader2,
   Monitor,
   Plus,
   Printer,
@@ -24,10 +26,18 @@ import type {
 } from '../../../types/pos';
 import { MAJOR_CURRENCIES, formatMoney } from '../../../utils/posEngine';
 import {
+  connectBluetoothPrinter,
   getDesktopPrinters,
+  getSavedBluetoothPrinter,
+  isCapacitorNative,
   isElectronDesktop,
   normalizePrinterDeviceName,
+  printBluetoothTestReceipt,
+  scanBluetoothPrinters,
+  updateSavedBluetoothPaperWidth,
+  type BluetoothPrinterDevice,
   type DetectedPCPrinter,
+  type SavedBluetoothPrinter,
 } from '../../../utils/printerBridge';
 import {
   getDefaultReceiptMargins,
@@ -61,9 +71,96 @@ export const SettingsModule: React.FC = () => {
   const [detectedPrinters, setDetectedPrinters] = useState<DetectedPCPrinter[]>([]);
   const [scanningPrinters, setScanningPrinters] = useState(false);
 
+  // Native Capacitor Android Bluetooth thermal printer state
+  const nativeAndroidMode = isCapacitorNative();
+  const [btSavedPrinter, setBtSavedPrinter] = useState<SavedBluetoothPrinter | null>(() =>
+    getSavedBluetoothPrinter()
+  );
+  const [btPaperWidth, setBtPaperWidth] = useState<58 | 80>(() => {
+    const saved = getSavedBluetoothPrinter();
+    if (saved?.paperWidthMm === 58 || saved?.paperWidthMm === 80) return saved.paperWidthMm;
+    return settings.receiptPaperSize === '58mm' ? 58 : 80;
+  });
+  const [btDevices, setBtDevices] = useState<BluetoothPrinterDevice[]>([]);
+  const [scanningBt, setScanningBt] = useState(false);
+  const [connectingBtAddr, setConnectingBtAddr] = useState<string | null>(null);
+  const [testingBtPrint, setTestingBtPrint] = useState(false);
+
   useEffect(() => {
     setForm(structuredClone(settings));
   }, [settings]);
+
+  const handleBtPaperWidthChange = (width: 58 | 80) => {
+    setBtPaperWidth(width);
+    updateSavedBluetoothPaperWidth(width);
+    setBtSavedPrinter(getSavedBluetoothPrinter());
+    const nextSize: ReceiptPaperSize = width === 58 ? '58mm' : '80mm';
+    const nextMargins = resolveReceiptMargins(form, nextSize);
+    const nextForm: StoreSettings = {
+      ...form,
+      receiptPaperSize: nextSize,
+      receiptMargins: nextMargins,
+    };
+    setForm(nextForm);
+    void saveSettings(nextForm);
+  };
+
+  const handleScanBluetoothPrinters = async () => {
+    if (!nativeAndroidMode || scanningBt) return;
+    setScanningBt(true);
+    try {
+      const devices = await scanBluetoothPrinters();
+      setBtDevices(devices);
+      if (devices.length > 0) {
+        showToast(
+          'success',
+          `Found ${devices.length} Bluetooth device${devices.length === 1 ? '' : 's'}`
+        );
+      } else {
+        showToast(
+          'info',
+          'No Bluetooth printers found. Pair your thermal printer in Android Bluetooth settings and scan again.'
+        );
+      }
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to scan Bluetooth printers.'
+      );
+    } finally {
+      setScanningBt(false);
+    }
+  };
+
+  const handleConnectBluetoothPrinter = async (device: BluetoothPrinterDevice) => {
+    setConnectingBtAddr(device.address);
+    try {
+      const res = await connectBluetoothPrinter(device.address, device.name, btPaperWidth);
+      if (res.ok && res.device) {
+        setBtSavedPrinter(res.device);
+        showToast('success', `Connected to ${res.device.name}`);
+      } else {
+        showToast('error', res.error || `Could not connect to ${device.name}`);
+      }
+    } finally {
+      setConnectingBtAddr(null);
+    }
+  };
+
+  const handleBluetoothTestPrint = async () => {
+    if (!btSavedPrinter || testingBtPrint) return;
+    setTestingBtPrint(true);
+    try {
+      const res = await printBluetoothTestReceipt(form.companyName || 'Grafino POS', btPaperWidth);
+      if (res.ok) {
+        showToast('success', `Test receipt printed on ${res.printerName} (${btPaperWidth}mm)`);
+      } else {
+        showToast('error', res.error || 'Bluetooth test print failed.');
+      }
+    } finally {
+      setTestingBtPrint(false);
+    }
+  };
 
   const scanRealPrinters = useCallback(
     async (silent = false) => {
@@ -669,6 +766,134 @@ export const SettingsModule: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Android Bluetooth Thermal Printer Section (Capacitor APK only) */}
+          {nativeAndroidMode && (
+            <div
+              data-testid="settings-bluetooth-printer-section"
+              className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <Bluetooth className="w-4 h-4 text-[#2563EB]" />
+                  <span>Bluetooth Thermal Printer</span>
+                </div>
+                {btSavedPrinter ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="max-w-[180px] truncate">{btSavedPrinter.name}</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-600">
+                    Not connected
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                <div>
+                  <div className="font-semibold text-slate-800 mb-1">Thermal Paper Width</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {([58, 80] as const).map((width) => {
+                      const active = btPaperWidth === width;
+                      return (
+                        <button
+                          key={width}
+                          type="button"
+                          onClick={() => handleBtPaperWidthChange(width)}
+                          aria-pressed={active}
+                          className={`h-9 px-3 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-center justify-center leading-tight ${
+                            active
+                              ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-xs'
+                              : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span className="font-mono text-[11px] font-bold">{width}mm</span>
+                          <span className={`text-[9px] ${active ? 'text-blue-100' : 'text-slate-500'}`}>
+                            {width === 58 ? '32 chars/line' : '48 chars/line'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 md:justify-end pt-1 md:pt-4">
+                  <button
+                    type="button"
+                    disabled={scanningBt}
+                    onClick={() => void handleScanBluetoothPrinters()}
+                    className="h-9 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {scanningBt ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Bluetooth className="w-3.5 h-3.5" />
+                    )}
+                    <span>{scanningBt ? 'Scanning...' : 'Scan Bluetooth Printers'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!btSavedPrinter || testingBtPrint}
+                    onClick={() => void handleBluetoothTestPrint()}
+                    className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {testingBtPrint ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Printer className="w-3.5 h-3.5" />
+                    )}
+                    <span>{testingBtPrint ? 'Printing...' : 'Test Print'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {btSavedPrinter && (
+                <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="font-semibold">Saved Printer:</span>{' '}
+                    <span className="font-bold">{btSavedPrinter.name}</span>{' '}
+                    <span className="font-mono text-emerald-700">({btSavedPrinter.address})</span>
+                  </div>
+                  <span className="text-[10px] font-semibold shrink-0">Auto-reconnect enabled</span>
+                </div>
+              )}
+
+              {btDevices.length > 0 && (
+                <div className="rounded-lg border border-slate-200 divide-y divide-slate-200 overflow-hidden">
+                  {btDevices.map((dev) => {
+                    const isCurrent = btSavedPrinter?.address === dev.address;
+                    const isConnecting = connectingBtAddr === dev.address;
+                    return (
+                      <div
+                        key={dev.address}
+                        className="px-3 py-2.5 bg-slate-50/70 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">{dev.name}</div>
+                          <div className="text-[10px] font-mono text-slate-500">{dev.address}</div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={Boolean(connectingBtAddr)}
+                          onClick={() => void handleConnectBluetoothPrinter(dev)}
+                          className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-60 ${
+                            isCurrent
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                              : 'bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] border border-blue-200'
+                          }`}
+                        >
+                          {isConnecting && <Loader2 className="w-3 h-3 animate-spin" />}
+                          <span>{isConnecting ? 'Connecting...' : isCurrent ? 'Connected' : 'Connect'}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Printer Selection Section */}
           <div

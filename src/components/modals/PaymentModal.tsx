@@ -42,6 +42,7 @@ import {
   executeReceiptDirectPrint,
   saveReceiptAsA4Pdf,
 } from '../../utils/receiptPrinter';
+import { getSavedBluetoothPrinter, isCapacitorNative } from '../../utils/printerBridge';
 import { addDaysIsoDate } from '../../utils/udharEngine';
 import { A4InvoiceView, ThermalReceipt80mm } from '../print/ReceiptPrintViews';
 
@@ -437,7 +438,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         ? settings.receiptPrinterId === 'pdf'
           ? 'Save as PDF'
           : 'Default Windows Printer'
-        : 'Browser Print';
+        : isCapacitorNative() && getSavedBluetoothPrinter()
+          ? `Bluetooth: ${getSavedBluetoothPrinter()?.name}`
+          : 'Browser Print';
 
   const handleDirectPrintReceipt = useCallback(async () => {
     if (!completedSale || printingReceipt) return;
@@ -458,6 +461,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         showToast(
           'success',
           `Receipt (${configuredPaperLabel}) printed silently to ${result.printerName}`
+        );
+      } else if (result.mode === 'bluetooth') {
+        showToast(
+          'success',
+          `Receipt (${result.paperSize}) printed via Bluetooth to ${result.printerName}`
         );
       } else if (result.mode === 'browser-print') {
         showToast('success', `Prepared ${configuredPaperLabel} receipt for browser printing`);

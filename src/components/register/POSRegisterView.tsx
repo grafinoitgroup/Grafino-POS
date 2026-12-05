@@ -5,6 +5,7 @@ import {
   Banknote,
   Barcode,
   BookOpen,
+  Camera,
   CreditCard,
   FolderOpen,
   Hash,
@@ -39,6 +40,7 @@ import { DiscountModal } from '../modals/DiscountModal';
 import { NumericKeypadModal } from '../modals/NumericKeypadModal';
 import { CustomerModal } from '../modals/CustomerModal';
 import { ProductSearchModal } from '../modals/ProductSearchModal';
+import { CameraBarcodeScannerModal } from '../modals/CameraBarcodeScannerModal';
 
 type SearchMode = 'wildcard' | 'barcode' | 'sku' | 'name';
 
@@ -99,6 +101,7 @@ export const POSRegisterView: React.FC = () => {
   const [weighedProductTarget, setWeighedProductTarget] = useState<Product | null>(null);
   const [scalePickerOpen, setScalePickerOpen] = useState(false);
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
+  const [cameraScannerOpen, setCameraScannerOpen] = useState(false);
 
   const selectedLine = useMemo(
     () =>
@@ -168,7 +171,8 @@ export const POSRegisterView: React.FC = () => {
     Boolean(keypadLineTarget) ||
     Boolean(weighedProductTarget) ||
     scalePickerOpen ||
-    customerModalOpen;
+    customerModalOpen ||
+    cameraScannerOpen;
 
   const refocusScanner = () => {
     window.setTimeout(() => scannerRef.current?.focus(), 60);
@@ -512,6 +516,17 @@ export const POSRegisterView: React.FC = () => {
             </div>
           )}
         </form>
+
+        {/* Phone Camera Barcode Scan Trigger */}
+        <button
+          type="button"
+          onClick={() => setCameraScannerOpen(true)}
+          title="Scan barcode with camera"
+          aria-label="Scan barcode with camera"
+          className="h-9 w-9 rounded-md bg-[#EFF6FF] hover:bg-blue-100 border border-blue-200 text-[#2563EB] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+        >
+          <Camera className="w-4 h-4" />
+        </button>
 
         {/* Right Header: Store, Register, Cashier, Live Sync Pill, and Menu Button */}
         <div className="ml-auto flex items-center gap-2.5 shrink-0">
@@ -1182,6 +1197,28 @@ export const POSRegisterView: React.FC = () => {
         <CustomerModal
           onClose={() => {
             setCustomerModalOpen(false);
+            refocusScanner();
+          }}
+        />
+      )}
+
+      {cameraScannerOpen && (
+        <CameraBarcodeScannerModal
+          onScan={(barcode) => {
+            const clean = barcode.trim();
+            if (!clean) return;
+            const scanRes = scanBarcode(clean);
+            if (scanRes.ok) {
+              setSearchQuery('');
+              setDropdownOpen(false);
+              setHighlightedIndex(0);
+            } else {
+              setSearchQuery(clean);
+              showToast('warning', scanRes.message);
+            }
+          }}
+          onClose={() => {
+            setCameraScannerOpen(false);
             refocusScanner();
           }}
         />

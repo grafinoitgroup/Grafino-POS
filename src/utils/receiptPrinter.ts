@@ -10,10 +10,14 @@ import { formatMoney, formatQuantity, roundMoney } from './posEngine';
 import {
   escapeHtml,
   extractJsBarcodeVectors,
+  getSavedBluetoothPrinter,
+  isCapacitorNative,
   isElectronDesktop,
   normalizePrinterDeviceName,
+  printBluetoothReceipt,
   printStandaloneHtml,
   serializeSvgMarkup,
+  type BluetoothReceiptData,
 } from './printerBridge';
 
 const METHOD_LABELS: Record<string, string> = {
@@ -1495,16 +1499,71 @@ export function buildReceiptStandaloneHtml(input: ReceiptPdfInput): {
 
 export interface DirectReceiptPrintResult {
   ok: boolean;
-  mode: 'electron' | 'browser-print' | 'pdf';
+  mode: 'electron' | 'bluetooth' | 'browser-print' | 'pdf';
   printerName: string;
   paperSize: ReceiptPaperSize;
   filename: string;
   error?: string;
 }
 
+export function buildBluetoothReceiptData(params: {
+  document: AroniumDocument;
+  branch: Branch;
+  settings: StoreSettings;
+}): BluetoothReceiptData {
+  const { document, branch, settings } = params;
+  const sym = settings.currencySymbol || 'Rs.';
+  const totalDiscount = roundMoney(
+    document.itemDiscountsTotal +
+      (document.promoDiscountsTotal || 0) +
+      document.cartDiscountAmount
+  );
+
+  return {
+    shopName: settings.companyName || 'GRAFINO POS',
+    branchName: branch.name || undefined,
+    address: settings.address || branch.address || undefined,
+    phone: settings.phone || branch.phone || undefined,
+    taxNumber: settings.taxNumber || branch.taxNumber || undefined,
+    headerNote: settings.receiptHeader?.trim() || undefined,
+    invoiceNumber: document.documentNumber,
+    dateTime: new Date(document.createdAt).toLocaleString(),
+    registerName: document.registerName || undefined,
+    cashierName: document.cashierName || undefined,
+    customerName: document.customerName || undefined,
+    isRefund: document.type === '220',
+    items: document.items.map((line) => ({
+      name: line.name,
+      quantityLabel: formatQuantity(line.quantity, line.isWeighed, line.unit),
+      unitPriceText: formatMoney(line.unitPrice, sym),
+      lineTotalText: formatMoney(line.lineTotal, sym),
+      packLabel: line.packLabel || undefined,
+      promoLabel: line.promoLabel || undefined,
+    })),
+    subtotalText: formatMoney(document.subtotal, sym),
+    discountText: totalDiscount > 0 ? `-${formatMoney(totalDiscount, sym)}` : undefined,
+    taxLabel: document.taxExempt ? 'Tax (EXEMPT)' : 'Tax / VAT',
+    taxText: formatMoney(document.taxTotal, sym),
+    grandTotalText: formatMoney(document.grandTotal, sym),
+    totalSavingsText:
+      settings.showMrpSavings && document.totalSavings > 0
+        ? formatMoney(document.totalSavings, sym)
+        : undefined,
+    payments: document.payments.map((p) => ({
+      label: p.label || METHOD_LABELS[p.method] || p.method,
+      amountText: formatMoney(p.amount, sym),
+    })),
+    totalPaidText: formatMoney(document.totalPaid, sym),
+    changeDueText: formatMoney(document.changeDue, sym),
+    footerNote: settings.receiptFooter?.trim() || undefined,
+  };
+}
+
 /**
- * Prints a sale receipt silently via Electron IPC on Windows desktop (zero popups),
- * or falls back cleanly to `window.print()` via a hidden iframe in normal web browsers.
+ * Prints a sale receipt using platform priority:
+ * 1) Electron Windows Desktop (`window.electronPOS?.isDesktop`) -> silent native print (unchanged)
+ * 2) Capacitor Android (`Capacitor.isNativePlatform()`) with saved Bluetooth printer -> 1-tap ESC/POS print
+ * 3) Standard web browsers -> hidden-iframe `window.print()` fallback
  */
 export async function executeReceiptDirectPrint(params: {
   document: AroniumDocument;
@@ -1530,25 +1589,82 @@ export async function executeReceiptDirectPrint(params: {
       ? params.settings.invoicePrinterName || params.settings.receiptPrinterName
       : params.settings.receiptPrinterName;
 
-  // Explicit Save as PDF selection in desktop mode
-  if (isElectronDesktop() && configuredPrinterId === 'pdf') {
-    const built = buildReceiptPdf({
+  // 1) Electron Windows Desktop silent print / Save as PDF (unchanged)
+  if (isElectronDesktop()) {
+    if (configuredPrinterId === 'pdf') {
+      const built = buildReceiptPdf({
+        document: params.document,
+        branch: params.branch,
+        settings: params.settings,
+        paperSize,
+        barcodeSvgEl: params.barcodeSvgEl,
+      });
+      built.doc.save(built.filename);
+      return {
+        ok: true,
+        mode: 'pdf',
+        printerName: 'Save as PDF',
+        paperSize,
+        filename: built.filename,
+      };
+    }
+
+    const standalone = buildReceiptStandaloneHtml({
       document: params.document,
       branch: params.branch,
       settings: params.settings,
       paperSize,
       barcodeSvgEl: params.barcodeSvgEl,
     });
-    built.doc.save(built.filename);
+
+    const targetDevice =
+      configuredPrinterId.startsWith('win:')
+        ? configuredPrinterId.slice(4)
+        : normalizePrinterDeviceName(configuredPrinterName || configuredPrinterId);
+
+    const printRes = await printStandaloneHtml({
+      html: standalone.html,
+      printerName: targetDevice,
+      pageWidthMm: standalone.paperWidthMm,
+      pageHeightMm: standalone.pageHeightMm,
+    });
+
     return {
-      ok: true,
-      mode: 'pdf',
-      printerName: 'Save as PDF',
+      ok: printRes.ok,
+      mode: printRes.mode,
+      printerName: printRes.printerName,
       paperSize,
-      filename: built.filename,
+      filename,
+      error: printRes.error,
     };
   }
 
+  // 2) Capacitor native Android 1-tap silent Bluetooth ESC/POS printing
+  const savedBtPrinter = isCapacitorNative() ? getSavedBluetoothPrinter() : null;
+  if (savedBtPrinter && paperSize !== 'a4') {
+    const btPaperWidthMm: 58 | 80 =
+      paperSize === '58mm'
+        ? 58
+        : savedBtPrinter.paperWidthMm === 58 && !params.paperSize
+          ? 58
+          : 80;
+    const btPayload = buildBluetoothReceiptData({
+      document: params.document,
+      branch: params.branch,
+      settings: params.settings,
+    });
+    const btRes = await printBluetoothReceipt(btPayload, btPaperWidthMm);
+    return {
+      ok: btRes.ok,
+      mode: 'bluetooth',
+      printerName: btRes.printerName || savedBtPrinter.name,
+      paperSize: btPaperWidthMm === 58 ? '58mm' : '80mm',
+      filename,
+      error: btRes.error,
+    };
+  }
+
+  // 3) Fallback to standard browser `window.print()` via hidden iframe
   const standalone = buildReceiptStandaloneHtml({
     document: params.document,
     branch: params.branch,
@@ -1557,14 +1673,9 @@ export async function executeReceiptDirectPrint(params: {
     barcodeSvgEl: params.barcodeSvgEl,
   });
 
-  const targetDevice =
-    configuredPrinterId.startsWith('win:')
-      ? configuredPrinterId.slice(4)
-      : normalizePrinterDeviceName(configuredPrinterName || configuredPrinterId);
-
   const printRes = await printStandaloneHtml({
     html: standalone.html,
-    printerName: targetDevice,
+    printerName: '',
     pageWidthMm: standalone.paperWidthMm,
     pageHeightMm: standalone.pageHeightMm,
   });
