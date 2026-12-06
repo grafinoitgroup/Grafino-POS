@@ -1,5 +1,3 @@
-import { signInAnonymously } from 'firebase/auth';
-import { getClientAuth, masterAuth } from '../lib/firebase';
 import type { AIConfig, AIModelId, AIQuotaHistoryEntry, Product } from '../types/pos';
 import { generateInternalEan13, isValidEan13, roundMoney } from './posEngine';
 
@@ -123,36 +121,17 @@ export function getAIQuotaStatus(config?: Partial<AIConfig> | null): AIQuotaStat
   };
 }
 
-let cachedServerKeyConfigured = false;
-let serverStatusPromise: Promise<boolean> | null = null;
-
 export async function checkServerGeminiStatus(): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
-  if (!serverStatusPromise) {
-    serverStatusPromise = fetch('/api/gemini/status', { method: 'GET' })
-      .then(async (res) => {
-        if (!res.ok) return false;
-        const data = (await res.json()) as { serverKeyConfigured?: boolean };
-        cachedServerKeyConfigured = Boolean(data?.serverKeyConfigured);
-        return cachedServerKeyConfigured;
-      })
-      .catch(() => false);
-  }
-  return serverStatusPromise;
-}
-
-if (typeof window !== 'undefined') {
-  void checkServerGeminiStatus();
+  return false;
 }
 
 export function isServerGeminiKeyConfigured(): boolean {
-  return cachedServerKeyConfigured;
+  return false;
 }
 
 export function isAIConfiguredAndEnabled(config?: Partial<AIConfig> | null): boolean {
   if (!config || !config.enabled) return false;
-  const hasShopKey = typeof config.apiKey === 'string' && config.apiKey.trim().length > 0;
-  return hasShopKey || cachedServerKeyConfigured;
+  return typeof config.apiKey === 'string' && config.apiKey.trim().length > 0;
 }
 
 // ============================================================================
@@ -310,8 +289,6 @@ function buildInstructionPrompt(
   ].join('\n');
 }
 
-const SERVER_GEMINI_GENERATE_ENDPOINT = '/api/gemini/generate';
-
 function mapHttpErrorToFriendlyMessage(status: number, rawMessage?: string): string {
   if (status === 401 || status === 403) {
     return `${AI_DISPLAY_NAME} API key is invalid or unauthorized (HTTP ${status}). Please check your key in Settings or contact your POS Administrator.`;
@@ -323,7 +300,7 @@ function mapHttpErrorToFriendlyMessage(status: number, rawMessage?: string): str
     return `${AI_DISPLAY_NAME} could not read the uploaded file or input format. Please try a clearer image, PDF, or plain CSV/text.`;
   }
   if (status === 503) {
-    return `${AI_DISPLAY_NAME} service is not configured yet on the server. Please check your API key configuration or contact your POS Administrator.`;
+    return `${AI_DISPLAY_NAME} service is temporarily unavailable (HTTP 503). Please check your API key configuration or try again shortly.`;
   }
   if (status >= 500) {
     return `${AI_DISPLAY_NAME} service is temporarily busy (HTTP ${status}). No credits were deducted. Please try again shortly.`;
@@ -342,38 +319,6 @@ function parseJsonResponseText(rawText: string): unknown {
   return JSON.parse(stripped);
 }
 
-async function getActiveFirebaseIdToken(): Promise<string | null> {
-  try {
-    let user = masterAuth?.currentUser ?? getClientAuth()?.currentUser ?? null;
-    if (!user && masterAuth) {
-      try {
-        const cred = await signInAnonymously(masterAuth);
-        user = cred.user;
-      } catch {
-        // Anonymous auth may be disabled; check clientAuth as fallback
-      }
-    }
-    if (!user) {
-      const cAuth = getClientAuth();
-      if (cAuth?.currentUser) {
-        user = cAuth.currentUser;
-      } else if (cAuth) {
-        try {
-          const cred = await signInAnonymously(cAuth);
-          user = cred.user;
-        } catch {
-          // ignore if unavailable
-        }
-      }
-    }
-    if (!user) return null;
-    const token = await user.getIdToken();
-    return token && token.trim() ? token.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
 async function callAIContentEndpoint(params: {
   apiKey: string;
   model: AIModelId;
@@ -382,28 +327,40 @@ async function callAIContentEndpoint(params: {
   maxOutputTokens?: number;
 }): Promise<{ ok: true; text: string } | { ok: false; status: number; error: string }> {
   const cleanKey = (params.apiKey ?? '').trim();
-
-  const body: Record<string, unknown> = {
-    model: params.model,
-    parts: params.parts,
-    ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
-    ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
-    ...(cleanKey ? { apiKey: cleanKey } : {}),
-  };
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  const idToken = await getActiveFirebaseIdToken();
-  if (idToken) {
-    headers.Authorization = `Bearer ${idToken}`;
+  if (!cleanKey) {
+    return {
+      ok: false,
+      status: 401,
+      error: `${AI_DISPLAY_NAME} API key is not configured. Please enter your API key in Settings or contact your POS Administrator.`,
+    };
   }
+
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.1,
+  };
+  if (params.responseSchema) {
+    generationConfig.responseMimeType = 'application/json';
+    generationConfig.responseSchema = params.responseSchema;
+  }
+  if (params.maxOutputTokens) {
+    generationConfig.maxOutputTokens = params.maxOutputTokens;
+  }
+
+  const body = {
+    contents: [{ parts: params.parts }],
+    generationConfig,
+  };
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${params.model}:generateContent`;
 
   let response: Response;
   try {
-    response = await fetch(SERVER_GEMINI_GENERATE_ENDPOINT, {
+    response = await fetch(url, {
       method: 'POST',
-      headers,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey,
+      },
       body: JSON.stringify(body),
     });
   } catch {
@@ -425,16 +382,30 @@ async function callAIContentEndpoint(params: {
     } catch {
       // ignore non-json error body
     }
+    const sanitizedDetail = detail.replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[redacted]');
+    const effectiveStatus =
+      response.status === 400 && /API_KEY_INVALID|API key not valid/i.test(sanitizedDetail)
+        ? 403
+        : response.status;
     return {
       ok: false,
-      status: response.status,
-      error: mapHttpErrorToFriendlyMessage(response.status, detail),
+      status: effectiveStatus,
+      error: mapHttpErrorToFriendlyMessage(effectiveStatus, sanitizedDetail),
     };
   }
 
   try {
-    const json = (await response.json()) as { text?: string };
-    const text = typeof json?.text === 'string' ? json.text.trim() : '';
+    const json = (await response.json()) as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{ text?: string }>;
+        };
+      }>;
+    };
+    const text = (json?.candidates?.[0]?.content?.parts ?? [])
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('')
+      .trim();
     if (!text) {
       return {
         ok: false,
