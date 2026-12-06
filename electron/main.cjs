@@ -15,7 +15,7 @@ function isAllowedSenderFrame(event) {
   }
   try {
     const parsed = new URL(senderUrl);
-    if (parsed.origin === 'https://grafinopos.netlify.app') {
+    if (parsed.origin === 'https://grafino-pos.pages.dev') {
       return true;
     }
     if (
@@ -71,7 +71,7 @@ function createWindow() {
     mainWindow.show();
   });
 
-  const LIVE_APP_URL = 'https://grafinopos.netlify.app';
+  const LIVE_APP_URL = 'https://grafino-pos.pages.dev';
   const LOCAL_FALLBACK_FILE = path.join(__dirname, '..', 'dist', 'index.html');
   let loadedLocalFallback = false;
 

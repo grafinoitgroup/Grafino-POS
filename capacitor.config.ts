@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: 'Grafino POS',
   webDir: 'dist',
   server: {
-    url: 'https://grafinopos.netlify.app',
+    url: 'https://grafino-pos.pages.dev',
     androidScheme: 'https',
     cleartext: false,
   },
