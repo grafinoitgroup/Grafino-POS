@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,9 +14,7 @@ import {
 import { usePOS } from '../../context/POSContext';
 import {
   AI_DISPLAY_NAME,
-  checkServerGeminiStatus,
   getAIQuotaStatus,
-  isServerGeminiKeyConfigured,
   maskApiKey,
   testGrafinoAIConnection,
 } from '../../utils/aiImportEngine';
@@ -41,24 +39,12 @@ export const GrafinoAIStatusCard: React.FC<GrafinoAIStatusCardProps> = ({ compac
   const [savingKey, setSavingKey] = useState<boolean>(false);
   const [keyStatus, setKeyStatus] = useState<{ ok: boolean; message: string } | null>(null);
 
-  const [serverKeyReady, setServerKeyReady] = useState<boolean>(() => isServerGeminiKeyConfigured());
-
-  useEffect(() => {
-    let active = true;
-    void checkServerGeminiStatus().then((configured) => {
-      if (active) setServerKeyReady(configured);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const quota = useMemo(() => getAIQuotaStatus(aiConfig), [aiConfig]);
   const hasShopKey = aiConfig.apiKey.trim().length > 0;
-  const isActive = Boolean(aiConfig.enabled && (hasShopKey || serverKeyReady));
+  const isActive = Boolean(aiConfig.enabled && hasShopKey);
   const maskedKey = useMemo(
-    () => (hasShopKey ? maskApiKey(aiConfig.apiKey) : serverKeyReady ? 'Server-managed key' : 'Not configured'),
-    [aiConfig.apiKey, hasShopKey, serverKeyReady]
+    () => (hasShopKey ? maskApiKey(aiConfig.apiKey) : 'Not configured'),
+    [aiConfig.apiKey, hasShopKey]
   );
 
   const handleUnlock = async (e: React.FormEvent) => {
@@ -94,7 +80,7 @@ export const GrafinoAIStatusCard: React.FC<GrafinoAIStatusCardProps> = ({ compac
       aiConfig.allowOwnerOverride && overrideKeyInput.trim()
         ? overrideKeyInput.trim()
         : aiConfig.apiKey;
-    if (!keyToTest.trim() && !serverKeyReady) {
+    if (!keyToTest.trim()) {
       setConnResult({
         ok: false,
         message: `${AI_DISPLAY_NAME} API key is not configured for this shop.`,
@@ -291,7 +277,7 @@ export const GrafinoAIStatusCard: React.FC<GrafinoAIStatusCardProps> = ({ compac
 
             <button
               type="button"
-              disabled={testingConn || (!hasShopKey && !serverKeyReady)}
+              disabled={testingConn || !hasShopKey}
               onClick={() => void handleTestConnection()}
               className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >

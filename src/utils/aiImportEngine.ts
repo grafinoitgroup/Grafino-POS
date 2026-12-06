@@ -121,17 +121,27 @@ export function getAIQuotaStatus(config?: Partial<AIConfig> | null): AIQuotaStat
   };
 }
 
-export async function checkServerGeminiStatus(): Promise<boolean> {
-  return false;
-}
-
-export function isServerGeminiKeyConfigured(): boolean {
-  return false;
-}
-
 export function isAIConfiguredAndEnabled(config?: Partial<AIConfig> | null): boolean {
   if (!config || !config.enabled) return false;
   return typeof config.apiKey === 'string' && config.apiKey.trim().length > 0;
+}
+
+export function resolveMediaMimeType(file: File): string | null {
+  const mime = (file.type || '').trim().toLowerCase();
+  const name = (file.name || '').trim().toLowerCase();
+  if (mime === 'image/jpeg' || mime === 'image/jpg' || name.endsWith('.jpg') || name.endsWith('.jpeg')) {
+    return 'image/jpeg';
+  }
+  if (mime === 'image/png' || name.endsWith('.png')) {
+    return 'image/png';
+  }
+  if (mime === 'image/webp' || name.endsWith('.webp')) {
+    return 'image/webp';
+  }
+  if (mime === 'application/pdf' || mime === 'application/x-pdf' || name.endsWith('.pdf')) {
+    return 'application/pdf';
+  }
+  return null;
 }
 
 // ============================================================================
@@ -351,7 +361,8 @@ async function callAIContentEndpoint(params: {
     generationConfig,
   };
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${params.model}:generateContent`;
+  const resolvedModel = (params.model ?? 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${resolvedModel}:generateContent`;
 
   let response: Response;
   try {
@@ -767,7 +778,8 @@ export function readFileAsBase64(file: File): Promise<string> {
     reader.onload = () => {
       const result = typeof reader.result === 'string' ? reader.result : '';
       const commaIdx = result.indexOf(',');
-      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      const rawBase64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
+      resolve(rawBase64.replace(/\s+/g, ''));
     };
     reader.onerror = () => reject(new Error('Could not read uploaded file'));
     reader.readAsDataURL(file);

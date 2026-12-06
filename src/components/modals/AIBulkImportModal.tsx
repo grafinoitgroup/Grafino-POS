@@ -19,6 +19,7 @@ import {
   extractBulkImportWithAI,
   getAIQuotaStatus,
   readFileAsBase64,
+  resolveMediaMimeType,
   type AIBulkImportMode,
   type AIBulkInputType,
   type AIExtractedEntityRow,
@@ -228,13 +229,7 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
     const file = e.target.files?.[0] ?? null;
     setExtractError(null);
     if (!file) return;
-    const allowed = [
-      'image/jpeg',
-      'image/png',
-      'image/webp',
-      'application/pdf',
-    ];
-    if (!allowed.includes(file.type)) {
+    if (!resolveMediaMimeType(file)) {
       setExtractError('Please upload a JPG, PNG, WEBP image or a PDF document.');
       return;
     }
@@ -279,7 +274,7 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
       }
       try {
         fileBase64 = await readFileAsBase64(selectedFile);
-        fileMimeType = selectedFile.type;
+        fileMimeType = resolveMediaMimeType(selectedFile) ?? 'application/pdf';
       } catch {
         setExtractError('Could not read the selected file.');
         return;

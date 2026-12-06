@@ -24,11 +24,10 @@ import type { Product } from '../../../types/pos';
 import {
   AI_DISPLAY_NAME,
   analyzeProductImportChat,
-  checkServerGeminiStatus,
   getAIQuotaStatus,
   isAIConfiguredAndEnabled,
-  isServerGeminiKeyConfigured,
   readFileAsBase64,
+  resolveMediaMimeType,
   type AIExtractedProductRow,
 } from '../../../utils/aiImportEngine';
 import {
@@ -109,10 +108,11 @@ function createWelcomeMessage(): ChatMessage {
 }
 
 function classifyUploadedFile(file: File): PendingAttachment['kind'] | null {
+  const mediaMime = resolveMediaMimeType(file);
+  if (mediaMime === 'application/pdf') return 'pdf';
+  if (mediaMime) return 'image';
   const mime = file.type.toLowerCase();
   const lowerName = file.name.toLowerCase();
-  if (mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp') return 'image';
-  if (mime === 'application/pdf' || lowerName.endsWith('.pdf')) return 'pdf';
   if (mime === 'text/csv' || lowerName.endsWith('.csv') || lowerName.endsWith('.tsv')) return 'csv';
   if (mime === 'text/plain' || lowerName.endsWith('.txt')) return 'text';
   return null;
@@ -149,25 +149,8 @@ export const AIBulkImportModule: React.FC = () => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const createdObjectUrlsRef = useRef<string[]>([]);
 
-  const [serverKeyReady, setServerKeyReady] = useState<boolean>(() =>
-    isServerGeminiKeyConfigured()
-  );
-
-  useEffect(() => {
-    let mounted = true;
-    void checkServerGeminiStatus().then((configured) => {
-      if (mounted) setServerKeyReady(configured);
-    });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
   const quota = useMemo(() => getAIQuotaStatus(aiConfig), [aiConfig]);
-  const aiReady = useMemo(
-    () => Boolean(aiConfig.enabled && (isAIConfiguredAndEnabled(aiConfig) || serverKeyReady)),
-    [aiConfig, serverKeyReady]
-  );
+  const aiReady = useMemo(() => isAIConfiguredAndEnabled(aiConfig), [aiConfig]);
   const canOpenSettings = canManageStoreStaff(activeCashier);
 
   const existingSkuSet = useMemo(
@@ -324,7 +307,7 @@ export const AIBulkImportModule: React.FC = () => {
         if (attachment.kind === 'image' || attachment.kind === 'pdf') {
           fileBase64 = await readFileAsBase64(attachment.file);
           fileMimeType =
-            attachment.file.type ||
+            resolveMediaMimeType(attachment.file) ??
             (attachment.kind === 'pdf' ? 'application/pdf' : 'image/jpeg');
         } else {
           csvOrTextContent = await attachment.file.text();
