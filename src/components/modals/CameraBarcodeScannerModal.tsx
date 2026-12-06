@@ -199,22 +199,22 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-0 md:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Camera Barcode Scanner"
     >
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden flex flex-col">
-        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+      <div className="w-full h-[100dvh] rounded-none md:h-auto md:max-w-md md:rounded-xl bg-white border-0 md:border md:border-slate-200 shadow-2xl overflow-hidden flex flex-col">
+        <div className="safe-top sticky top-0 z-10 shrink-0 px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-[#2563EB] text-white flex items-center justify-center shrink-0">
               <Camera className="w-4 h-4" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h3 className="font-display font-bold text-sm text-slate-900">
                 Scan Product Barcode
               </h3>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-slate-500 truncate md:whitespace-normal">
                 Point rear camera at EAN-13, EAN-8, UPC-A, Code-128, or QR
               </p>
             </div>
@@ -223,13 +223,13 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
             type="button"
             onClick={handleClose}
             aria-label="Close barcode scanner"
-            className="w-8 h-8 rounded-lg hover:bg-slate-200/80 flex items-center justify-center text-slate-500 hover:text-slate-800 cursor-pointer"
+            className="w-8 h-8 rounded-lg hover:bg-slate-200/80 flex items-center justify-center text-slate-500 hover:text-slate-800 shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-4 space-y-3 bg-white">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 bg-white flex flex-col justify-center md:block">
           <div className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-300 min-h-[260px] flex items-center justify-center">
             <div id={readerElementId} className="w-full h-full" />
 
@@ -272,17 +272,17 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
               </div>
             )}
           </div>
+        </div>
 
-          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-            <span>Hold barcode steady inside the frame</span>
-            <button
-              type="button"
-              onClick={handleClose}
-              className="h-8 px-3.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
-            >
-              Cancel
-            </button>
-          </div>
+        <div className="sticky bottom-0 z-10 shrink-0 px-4 pt-3 pb-safe md:pt-0 md:pb-4 bg-white border-t border-slate-200 md:border-t-0 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span>Hold barcode steady inside the frame</span>
+          <button
+            type="button"
+            onClick={handleClose}
+            className="h-11 md:h-8 px-4 md:px-3.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+          >
+            Cancel
+          </button>
         </div>
       </div>
     </div>

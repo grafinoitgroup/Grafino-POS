@@ -55,10 +55,10 @@ export const LoginScreen: React.FC = () => {
   };
 
   return (
-    <main className="min-h-screen bg-[#F4F6F9] text-[#0F172A] flex flex-col">
+    <main className="min-h-[100dvh] lg:min-h-screen bg-[#F4F6F9] text-[#0F172A] flex flex-col overflow-y-auto">
       {/* Top Bar */}
-      <header className="h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
+      <header className="safe-top shrink-0 min-h-14 lg:h-14 bg-white border-b border-slate-200 px-4 lg:px-6 py-2 lg:py-0 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-[#2563EB] flex items-center justify-center text-white shadow-xs">
             <Store className="w-4 h-4 stroke-[2.25]" />
           </div>
@@ -66,16 +66,16 @@ export const LoginScreen: React.FC = () => {
             Grafino POS
           </span>
         </div>
-        <div className="flex items-center gap-4 text-xs font-medium text-slate-600">
-          <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 font-mono text-[11px] text-slate-700">
+        <div className="flex items-center gap-3 lg:gap-4 text-xs font-medium text-slate-600 min-w-0">
+          <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 font-mono text-[11px] text-slate-700 shrink-0">
             <Laptop className="w-3.5 h-3.5 text-[#2563EB]" />
             <span>{currentDeviceLabel}</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {isMasterFirebaseConfigured ? (
               <>
-                <Cloud className="w-4 h-4 text-emerald-600" />
-                <span>
+                <Cloud className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span className="truncate">
                   {clientProjectId
                     ? `Shop DB: ${clientProjectId}`
                     : `Master Licensing: ${masterProjectId}`}
@@ -83,8 +83,8 @@ export const LoginScreen: React.FC = () => {
               </>
             ) : (
               <>
-                <CloudOff className="w-4 h-4 text-[#2563EB]" />
-                <span>Local Persistence Ready</span>
+                <CloudOff className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <span className="truncate">Local Persistence Ready</span>
               </>
             )}
           </div>
@@ -92,10 +92,10 @@ export const LoginScreen: React.FC = () => {
       </header>
 
       {/* Main Split Container */}
-      <div className="flex-1 flex items-center justify-center p-6">
+      <div className="flex-1 flex items-start lg:items-center justify-center py-4 px-4 pb-safe lg:p-6 overflow-y-auto">
         <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xl">
           {/* Left Panel: Shop Code Terminal Setup */}
-          <section className="lg:col-span-5 bg-slate-50 p-7 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-slate-200">
+          <section className="lg:col-span-5 bg-slate-50 p-5 lg:p-7 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-slate-200">
             <div>
               <div className="w-10 h-10 rounded-lg bg-[#EFF6FF] border border-[#2563EB]/20 flex items-center justify-center text-[#2563EB] mb-4">
                 <Users className="w-5 h-5" />
@@ -159,7 +159,7 @@ export const LoginScreen: React.FC = () => {
           </section>
 
           {/* Right Panel: Unified Email & Password Sign In */}
-          <section className="lg:col-span-7 p-8 flex flex-col justify-center">
+          <section className="lg:col-span-7 p-5 lg:p-8 flex flex-col justify-center">
             <div className="mb-6">
               <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] mb-1">
                 <UserCheck className="w-4 h-4" />

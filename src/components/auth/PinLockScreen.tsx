@@ -86,9 +86,9 @@ export const PinLockScreen: React.FC = () => {
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
   return (
-    <main className="min-h-screen bg-[#F4F6F9] text-[#0F172A] flex flex-col">
-      <header className="h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
+    <main className="min-h-[100dvh] lg:min-h-screen bg-[#F4F6F9] text-[#0F172A] flex flex-col overflow-y-auto">
+      <header className="safe-top shrink-0 min-h-14 lg:h-14 bg-white border-b border-slate-200 px-4 lg:px-6 py-2 lg:py-0 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-[#2563EB] flex items-center justify-center text-white">
             <Store className="w-4 h-4 stroke-[2.25]" />
           </div>
@@ -97,14 +97,14 @@ export const PinLockScreen: React.FC = () => {
           </span>
         </div>
 
-        <div className="flex items-center gap-4 text-xs text-slate-600">
-          <span>
+        <div className="flex items-center gap-3 lg:gap-4 text-xs text-slate-600 min-w-0">
+          <span className="truncate">
             {activeStore.name} · <strong className="text-slate-900">{activeRegister.name}</strong>
           </span>
           <button
             type="button"
             onClick={() => void logoutCompletely()}
-            className="flex items-center gap-1.5 text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 text-slate-500 hover:text-slate-900 transition-colors shrink-0 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Sign Out</span>
@@ -112,22 +112,22 @@ export const PinLockScreen: React.FC = () => {
         </div>
       </header>
 
-      <div className="flex-1 flex items-center justify-center p-6">
+      <div className="flex-1 flex items-start md:items-center justify-center py-4 px-4 pb-safe lg:p-6 overflow-y-auto">
         <div className="w-full max-w-3xl grid grid-cols-1 md:grid-cols-12 bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xl">
           {/* Left Side: PIN Pad */}
-          <section className="md:col-span-7 p-8 flex flex-col items-center justify-center">
+          <section className="md:col-span-7 p-5 md:p-8 flex flex-col items-center justify-center">
             <div className="flex items-center gap-2 text-[#2563EB] mb-2">
               <KeyRound className="w-5 h-5" />
               <span className="text-xs font-semibold tracking-wide">Cashier Lock Screen</span>
             </div>
             <h1 className="font-display text-2xl font-bold text-slate-900">Enter 4-Digit PIN</h1>
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="mt-1 text-xs text-slate-500 text-center">
               {activeRegister.name} ({activeRegister.code}) · Type on keyboard or tap keypad
             </p>
 
             {/* PIN Indicator Dots */}
             <div
-              className="mt-6 flex items-center gap-4"
+              className="mt-5 md:mt-6 flex items-center gap-4"
               aria-label={`PIN entry: ${pin.length} of 4 digits entered`}
             >
               {[0, 1, 2, 3].map((slot) => (
@@ -154,7 +154,7 @@ export const PinLockScreen: React.FC = () => {
             )}
 
             {/* Tactile 3x4 Keypad */}
-            <div className="mt-6 grid grid-cols-3 gap-2.5 w-full max-w-xs">
+            <div className="mt-5 md:mt-6 grid grid-cols-3 gap-2.5 w-full max-w-xs">
               {keys.map((digit) => (
                 <button
                   key={digit}
@@ -162,7 +162,7 @@ export const PinLockScreen: React.FC = () => {
                   disabled={unlocking}
                   onClick={() => handleDigit(digit)}
                   aria-label={`PIN digit ${digit}`}
-                  className="h-14 rounded-lg bg-slate-50 hover:bg-[#EFF6FF] active:bg-[#2563EB] active:text-white disabled:opacity-50 border border-slate-200 font-mono tabular-nums text-xl font-semibold text-slate-900 transition-colors cursor-pointer"
+                  className="min-h-[56px] h-14 rounded-lg bg-slate-50 hover:bg-[#EFF6FF] active:bg-[#2563EB] active:text-white disabled:opacity-50 border border-slate-200 font-mono tabular-nums text-xl font-semibold text-slate-900 transition-colors cursor-pointer"
                 >
                   {digit}
                 </button>
@@ -172,7 +172,7 @@ export const PinLockScreen: React.FC = () => {
                 disabled={unlocking}
                 onClick={handleClear}
                 aria-label="Clear PIN"
-                className="h-14 rounded-lg bg-slate-50 hover:bg-red-50 disabled:opacity-50 border border-slate-200 text-xs font-semibold text-slate-600 hover:text-red-700 transition-colors cursor-pointer"
+                className="min-h-[56px] h-14 rounded-lg bg-slate-50 hover:bg-red-50 disabled:opacity-50 border border-slate-200 text-xs font-semibold text-slate-600 hover:text-red-700 transition-colors cursor-pointer"
               >
                 Clear
               </button>
@@ -181,7 +181,7 @@ export const PinLockScreen: React.FC = () => {
                 disabled={unlocking}
                 onClick={() => handleDigit('0')}
                 aria-label="PIN digit 0"
-                className="h-14 rounded-lg bg-slate-50 hover:bg-[#EFF6FF] active:bg-[#2563EB] active:text-white disabled:opacity-50 border border-slate-200 font-mono tabular-nums text-xl font-semibold text-slate-900 transition-colors cursor-pointer"
+                className="min-h-[56px] h-14 rounded-lg bg-slate-50 hover:bg-[#EFF6FF] active:bg-[#2563EB] active:text-white disabled:opacity-50 border border-slate-200 font-mono tabular-nums text-xl font-semibold text-slate-900 transition-colors cursor-pointer"
               >
                 0
               </button>
@@ -190,7 +190,7 @@ export const PinLockScreen: React.FC = () => {
                 disabled={unlocking}
                 onClick={handleBackspace}
                 aria-label="Backspace PIN"
-                className="h-14 rounded-lg bg-slate-50 hover:bg-slate-100 disabled:opacity-50 border border-slate-200 flex items-center justify-center text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+                className="min-h-[56px] h-14 rounded-lg bg-slate-50 hover:bg-slate-100 disabled:opacity-50 border border-slate-200 flex items-center justify-center text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
               >
                 <Delete className="w-5 h-5" />
               </button>
@@ -198,7 +198,7 @@ export const PinLockScreen: React.FC = () => {
           </section>
 
           {/* Right Side: Store Staff Directory */}
-          <aside className="md:col-span-5 bg-slate-50 p-6 border-t md:border-t-0 md:border-l border-slate-200 flex flex-col justify-between">
+          <aside className="md:col-span-5 bg-slate-50 p-5 md:p-6 border-t md:border-t-0 md:border-l border-slate-200 flex flex-col justify-between">
             <div>
               <h2 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
                 <UserCheck className="w-4 h-4 text-[#2563EB]" />

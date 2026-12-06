@@ -16,6 +16,11 @@
     color: #0F172A;
   }
 
+  html,
+  body {
+    overflow-x: hidden;
+  }
+
   h1,
   h2,
   h3,
@@ -26,6 +31,38 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Safe-area padding utilities for notched / gesture-bar mobile devices */
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.pt-safe {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Touch-friendly 44px minimum target sizing below lg (1024px), desktop untouched */
+@media screen and (max-width: 1023px) {
+  button:not([data-touch-exempt="true"]),
+  [role="button"]:not([data-touch-exempt="true"]),
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]),
+  select {
+    min-height: 44px;
+  }
 }
 
 /* Crisp light scrollbars for high-density POS register & back-office tables */

@@ -36,18 +36,20 @@ export const HoldOrdersModal: React.FC<HoldOrdersModalProps> = ({ onClose }) => 
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-0 md:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Held Orders Manager"
     >
-      <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xl">
-        <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <PauseCircle className="w-5 h-5 text-[#F59E0B]" />
-            <div>
-              <h2 className="font-display text-lg font-bold text-slate-900">Hold & Resume Orders</h2>
-              <p className="text-xs text-slate-500">
+      <div className="w-full h-[100dvh] rounded-none md:h-auto md:max-w-2xl md:rounded-xl bg-white border-0 md:border border-slate-200 overflow-hidden shadow-2xl flex flex-col md:max-h-[90vh]">
+        <div className="safe-top sticky top-0 z-10 shrink-0 px-4 py-3 md:px-6 md:py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <PauseCircle className="w-5 h-5 text-[#F59E0B] shrink-0" />
+            <div className="min-w-0">
+              <h2 className="font-display text-base md:text-lg font-bold text-slate-900 truncate">
+                Hold & Resume Orders
+              </h2>
+              <p className="hidden md:block text-xs text-slate-500">
                 Park active baskets to Firestore <code className="font-mono">held_orders</code> and
                 resume at any counter.
               </p>
@@ -57,13 +59,13 @@ export const HoldOrdersModal: React.FC<HoldOrdersModalProps> = ({ onClose }) => 
             type="button"
             onClick={onClose}
             aria-label="Close held orders modal"
-            className="w-9 h-9 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer"
+            className="w-10 h-10 md:w-9 md:h-9 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 space-y-6 max-h-[75vh] overflow-y-auto">
+        <div className="p-4 md:p-6 space-y-6 flex-1 min-h-0 md:max-h-[75vh] overflow-y-auto">
           {/* Park Current Cart Form */}
           {cartTotals.lines.length > 0 && (
             <form
@@ -190,6 +192,16 @@ export const HoldOrdersModal: React.FC<HoldOrdersModalProps> = ({ onClose }) => 
               </div>
             )}
           </div>
+        </div>
+
+        <div className="md:hidden sticky bottom-0 z-10 shrink-0 px-4 pt-2.5 pb-safe bg-slate-50 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full h-11 rounded-lg bg-white border border-slate-300 text-sm font-semibold text-slate-700 cursor-pointer"
+          >
+            Close
+          </button>
         </div>
       </div>
     </div>

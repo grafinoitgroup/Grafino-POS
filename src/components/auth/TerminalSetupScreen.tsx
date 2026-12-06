@@ -103,9 +103,9 @@ export const TerminalSetupScreen: React.FC = () => {
   };
 
   return (
-    <main className="min-h-screen bg-[#F4F6F9] text-[#0F172A] flex flex-col">
-      <header className="h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
+    <main className="min-h-[100dvh] lg:min-h-screen bg-[#F4F6F9] text-[#0F172A] flex flex-col overflow-y-auto">
+      <header className="safe-top shrink-0 min-h-14 lg:h-14 bg-white border-b border-slate-200 px-4 lg:px-6 py-2 lg:py-0 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-[#2563EB] flex items-center justify-center text-white">
             <Store className="w-4 h-4 stroke-[2.25]" />
           </div>
@@ -114,12 +114,12 @@ export const TerminalSetupScreen: React.FC = () => {
           </span>
         </div>
 
-        <div className="flex items-center gap-4 text-xs text-slate-600">
-          <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 font-mono text-[11px] text-slate-700">
+        <div className="flex items-center gap-3 lg:gap-4 text-xs text-slate-600 min-w-0">
+          <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 font-mono text-[11px] text-slate-700 shrink-0">
             <Laptop className="w-3.5 h-3.5 text-[#2563EB]" />
             <span>{currentDeviceId}</span>
           </div>
-          <span>
+          <span className="truncate">
             {boundShopCode
               ? `${boundShop?.name ?? boundShopCode} (${boundShopCode})`
               : adminEmail ?? 'Unbound Terminal'}
@@ -127,19 +127,20 @@ export const TerminalSetupScreen: React.FC = () => {
           <button
             type="button"
             onClick={() => void logoutCompletely()}
-            className="flex items-center gap-1.5 text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 text-slate-500 hover:text-slate-900 transition-colors shrink-0 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Sign In Screen</span>
+            <span className="hidden sm:inline">Sign In Screen</span>
+            <span className="sm:hidden">Sign In</span>
           </button>
         </div>
       </header>
 
-      <div className="flex-1 flex items-center justify-center p-6">
+      <div className="flex-1 flex items-start lg:items-center justify-center py-4 px-4 pb-safe lg:p-6 overflow-y-auto">
         {showShopCodeStep ? (
           <form
             onSubmit={handleBindShopCode}
-            className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-8 shadow-xl space-y-6"
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-5 sm:p-8 shadow-xl space-y-6"
           >
             <div>
               <p className="text-xs font-semibold text-[#2563EB]">
@@ -166,7 +167,7 @@ export const TerminalSetupScreen: React.FC = () => {
                 <input
                   id="shop-code-input"
                   type="text"
-                  autoFocus
+                  autoFocus={typeof window === 'undefined' || window.innerWidth >= 1024}
                   value={shopCodeInput}
                   onChange={(e) => {
                     setShopCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''));
@@ -196,7 +197,7 @@ export const TerminalSetupScreen: React.FC = () => {
               </div>
             )}
 
-            <div className="pt-2 flex items-center justify-between gap-3 border-t border-slate-200">
+            <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200">
               {boundShopCode ? (
                 <button
                   type="button"
@@ -238,7 +239,7 @@ export const TerminalSetupScreen: React.FC = () => {
           <div className="w-full max-w-2xl space-y-4">
             <form
               onSubmit={handleContinue}
-              className="w-full bg-white border border-slate-200 rounded-xl p-8 shadow-xl space-y-6"
+              className="w-full bg-white border border-slate-200 rounded-xl p-5 sm:p-8 shadow-xl space-y-6"
             >
             {/* Connected Shop Summary Banner */}
             <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
@@ -339,7 +340,7 @@ export const TerminalSetupScreen: React.FC = () => {
             {/* Cash Register Selection */}
             <div>
               <span className="block text-xs font-semibold text-slate-700 mb-2">Cash Register</span>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {currentBranch.registers.map((reg) => {
                   const selected = reg.id === selectedRegisterId;
                   return (
@@ -391,7 +392,7 @@ export const TerminalSetupScreen: React.FC = () => {
             <div className="pt-2 flex items-center justify-end border-t border-slate-200">
               <button
                 type="submit"
-                className="h-11 px-6 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-display font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer shadow-sm"
+                className="w-full sm:w-auto justify-center h-11 px-6 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-display font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer shadow-sm"
               >
                 <span>Continue to Cashier PIN</span>
                 <ArrowRight className="w-4 h-4" />

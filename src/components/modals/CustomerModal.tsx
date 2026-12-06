@@ -53,13 +53,13 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({ onClose }) => {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-0 md:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Select Customer"
     >
-      <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xl">
-        <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+      <div className="w-full h-[100dvh] rounded-none md:h-auto md:max-w-lg md:rounded-xl bg-white border-0 md:border border-slate-200 overflow-hidden shadow-2xl flex flex-col md:max-h-[90vh]">
+        <div className="safe-top sticky top-0 z-10 shrink-0 px-4 py-3 md:px-5 md:py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Users className="w-5 h-5 text-[#2563EB]" />
             <h2 className="font-display text-base font-bold text-slate-900">Attach Customer</h2>
@@ -68,16 +68,16 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({ onClose }) => {
             type="button"
             onClick={onClose}
             aria-label="Close customer modal"
-            className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer"
+            className="w-10 h-10 md:w-8 md:h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
-          {!creating ? (
-            <>
-              <div className="flex items-center gap-2">
+        {!creating ? (
+          <>
+            <div className="p-4 md:p-5 space-y-4 flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="flex items-center gap-2 shrink-0">
                 <div className="relative flex-1">
                   <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
@@ -85,20 +85,20 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({ onClose }) => {
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Search by name, code, or phone..."
-                    className="w-full h-10 pl-9 pr-3 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]/40"
+                    className="w-full h-11 md:h-10 pl-9 pr-3 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]/40"
                   />
                 </div>
                 <button
                   type="button"
                   onClick={() => setCreating(true)}
-                  className="h-10 px-3.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-[#2563EB] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  className="h-11 md:h-10 px-3.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-[#2563EB] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <UserPlus className="w-4 h-4" />
                   <span>New</span>
                 </button>
               </div>
 
-              <div className="space-y-2 max-h-72 overflow-y-auto">
+              <div className="space-y-2 flex-1 min-h-0 md:max-h-72 overflow-y-auto">
                 {filtered.map((cust) => {
                   const selected = cust.id === attachedCustomerId;
                   return (
@@ -140,9 +140,21 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({ onClose }) => {
                   );
                 })}
               </div>
-            </>
-          ) : (
-            <form onSubmit={handleCreate} className="space-y-3">
+            </div>
+
+            <div className="md:hidden sticky bottom-0 z-10 shrink-0 px-4 pt-2.5 pb-safe bg-slate-50 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full h-11 rounded-lg bg-white border border-slate-300 text-sm font-semibold text-slate-700 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </>
+        ) : (
+          <form onSubmit={handleCreate} className="flex-1 min-h-0 flex flex-col">
+            <div className="p-4 md:p-5 space-y-3 flex-1 min-h-0 overflow-y-auto">
               <div>
                 <label htmlFor="new-cust-name" className="block text-xs text-slate-700 mb-1">
                   Customer / Business Name
@@ -152,10 +164,10 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({ onClose }) => {
                   required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900"
+                  className="w-full h-11 md:h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="new-cust-phone" className="block text-xs text-slate-700 mb-1">
                     Phone
@@ -164,7 +176,7 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({ onClose }) => {
                     id="new-cust-phone"
                     value={newPhone}
                     onChange={(e) => setNewPhone(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900"
+                    className="w-full h-11 md:h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900"
                   />
                 </div>
                 <div>
@@ -175,7 +187,7 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({ onClose }) => {
                     id="new-cust-tier"
                     value={newTier}
                     onChange={(e) => setNewTier(e.target.value as PriceTier)}
-                    className="w-full h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900"
+                    className="w-full h-11 md:h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900"
                   >
                     <option value="retail">Retail</option>
                     <option value="wholesale">Wholesale</option>
@@ -192,27 +204,27 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({ onClose }) => {
                   type="email"
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900"
+                  className="w-full h-11 md:h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900"
                 />
               </div>
-              <div className="pt-2 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCreating(false)}
-                  className="flex-1 h-10 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
-                >
-                  Back
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 h-10 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-display font-bold text-xs cursor-pointer"
-                >
-                  Save & Attach
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
+            </div>
+            <div className="sticky bottom-0 z-10 shrink-0 px-4 pt-3 pb-safe md:px-5 md:py-4 bg-white border-t border-slate-200 md:border-t-0 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCreating(false)}
+                className="flex-1 h-11 md:h-10 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Back
+              </button>
+              <button
+                type="submit"
+                className="flex-1 h-11 md:h-10 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-display font-bold text-xs cursor-pointer"
+              >
+                Save & Attach
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     </div>
   );

@@ -37,6 +37,7 @@ export const ProductCatalogPanel: React.FC<ProductCatalogPanelProps> = ({
   const {
     categories,
     products,
+    cartTotals,
     catalogViewMode,
     setCatalogViewMode,
     addProductToCart,
@@ -45,8 +46,17 @@ export const ProductCatalogPanel: React.FC<ProductCatalogPanelProps> = ({
 
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(0);
+  const [tappedProductId, setTappedProductId] = useState<string | null>(null);
 
   const activeProducts = useMemo(() => products.filter((p) => p.active), [products]);
+
+  const cartQtyByProductId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const line of cartTotals.lines) {
+      map.set(line.productId, (map.get(line.productId) ?? 0) + line.quantity);
+    }
+    return map;
+  }, [cartTotals.lines]);
 
   const selectedCategory: Category | null = useMemo(
     () => categories.find((c) => c.id === selectedCategoryId) ?? null,
@@ -76,6 +86,10 @@ export const ProductCatalogPanel: React.FC<ProductCatalogPanelProps> = ({
   }, [activeProducts]);
 
   const handleProductClick = (product: Product) => {
+    setTappedProductId(product.id);
+    window.setTimeout(() => {
+      setTappedProductId((prev) => (prev === product.id ? null : prev));
+    }, 180);
     if (product.isWeighed) {
       onSelectWeighedProduct(product);
     } else {
@@ -103,8 +117,8 @@ export const ProductCatalogPanel: React.FC<ProductCatalogPanelProps> = ({
       aria-label="Product Catalog"
       className="flex flex-col h-full min-h-0 bg-[#F4F6F9] select-none"
     >
-      {/* Catalog Sub-Header: Category Breadcrumb & View Mode Switch */}
-      <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0 bg-white">
+      {/* Desktop Catalog Sub-Header: Category Breadcrumb & View Mode Switch */}
+      <div className="hidden lg:flex px-4 py-2.5 border-b border-slate-200 items-center justify-between gap-3 shrink-0 bg-white">
         <div className="flex items-center gap-1.5 text-sm min-w-0">
           <button
             type="button"
@@ -165,8 +179,67 @@ export const ProductCatalogPanel: React.FC<ProductCatalogPanelProps> = ({
         </div>
       </div>
 
-      {/* Pinned Colored Category Folder Tiles */}
-      <div className="shrink-0 px-4 py-3 border-b border-slate-200 bg-slate-50/80">
+      {/* Mobile / Tablet (< lg) Horizontally Scrollable Category Pills */}
+      <div
+        className="lg:hidden shrink-0 bg-white border-b border-slate-200 px-3 py-2 flex items-center gap-2 overflow-x-auto no-scrollbar"
+        aria-label="Product Categories"
+      >
+        <button
+          type="button"
+          onClick={() => setSelectedCategoryId(null)}
+          aria-pressed={selectedCategoryId === null}
+          className={`shrink-0 px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+            selectedCategoryId === null
+              ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-xs'
+              : 'bg-slate-50 border-slate-200 text-slate-700 active:bg-slate-100'
+          }`}
+        >
+          <FolderOpen className="w-3.5 h-3.5" />
+          <span>All</span>
+          <span
+            className={`font-mono tabular-nums text-[11px] ${
+              selectedCategoryId === null ? 'text-blue-100' : 'text-slate-400'
+            }`}
+          >
+            {activeProducts.length}
+          </span>
+        </button>
+
+        {categories.map((cat) => {
+          const Icon = CATEGORY_ICON_MAP[cat.icon] ?? Package;
+          const isSelected = selectedCategoryId === cat.id;
+          const count = productCountByCategory.get(cat.id) ?? 0;
+
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setSelectedCategoryId(isSelected ? null : cat.id)}
+              aria-pressed={isSelected}
+              className={`shrink-0 px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+                isSelected
+                  ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-xs'
+                  : 'bg-white border-slate-200 text-slate-700 active:bg-slate-50'
+              }`}
+            >
+              <span style={{ color: isSelected ? '#ffffff' : cat.color }}>
+                <Icon className="w-3.5 h-3.5" />
+              </span>
+              <span className="whitespace-nowrap">{cat.name}</span>
+              <span
+                className={`font-mono tabular-nums text-[11px] ${
+                  isSelected ? 'text-blue-100' : 'text-slate-400'
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Desktop (lg+) Pinned Colored Category Folder Tiles */}
+      <div className="hidden lg:block shrink-0 px-4 py-3 border-b border-slate-200 bg-slate-50/80">
         <div
           className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5"
           aria-label="Product Categories"
@@ -226,7 +299,7 @@ export const ProductCatalogPanel: React.FC<ProductCatalogPanelProps> = ({
       </div>
 
       {/* Main Scrollable Catalog Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-4">
+      <div className="flex-1 min-h-0 overflow-y-auto p-3 pb-24 lg:p-4">
         {filteredProducts.length === 0 ? (
           <div className="py-16 text-center bg-white border border-slate-200 rounded-xl">
             <Package className="w-9 h-9 text-slate-400 mx-auto" />
@@ -246,107 +319,128 @@ export const ProductCatalogPanel: React.FC<ProductCatalogPanelProps> = ({
               </button>
             )}
           </div>
-        ) : catalogViewMode === 'grid' ? (
-          /* VISUAL TOUCH GRID */
-          <div
-            className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3"
-            data-testid="product-grid"
-          >
-            {filteredProducts.map((product) => {
-              const unitPrice = getProductPriceForTier(product, priceTier);
-              const isLowStock = product.stock <= product.minStock;
-              const cartonOption = product.barcodes.find((b) => b.packMultiplier > 1);
-              const cat = categories.find((c) => c.id === product.categoryId);
-              const Icon = (cat && CATEGORY_ICON_MAP[cat.icon]) || Package;
+        ) : (
+          <>
+            {/* VISUAL TOUCH GRID (always shown below lg, or when grid mode is active on lg+) */}
+            <div
+              className={`${
+                catalogViewMode === 'grid' ? 'grid' : 'grid lg:hidden'
+              } grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5 lg:gap-3`}
+              data-testid="product-grid"
+            >
+              {filteredProducts.map((product) => {
+                const unitPrice = getProductPriceForTier(product, priceTier);
+                const isLowStock = product.stock <= product.minStock;
+                const cartonOption = product.barcodes.find((b) => b.packMultiplier > 1);
+                const cat = categories.find((c) => c.id === product.categoryId);
+                const Icon = (cat && CATEGORY_ICON_MAP[cat.icon]) || Package;
+                const inCartQty = cartQtyByProductId.get(product.id) ?? 0;
+                const isTapped = tappedProductId === product.id;
 
-              return (
-                <div
-                  key={product.id}
-                  className="bg-white border border-slate-200 hover:border-[#2563EB] rounded-lg overflow-hidden flex flex-col transition-all shadow-2xs"
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleProductClick(product)}
-                    aria-label={`Add ${product.name} at ${formatMoney(unitPrice)}${product.isWeighed ? ' per kg' : ''}`}
-                    className="p-3.5 text-left flex-1 flex flex-col justify-between cursor-pointer hover:bg-[#F8FAFC] transition-colors"
+                return (
+                  <div
+                    key={product.id}
+                    className={`relative bg-white border rounded-lg overflow-hidden flex flex-col transition-all shadow-2xs ${
+                      isTapped
+                        ? 'scale-[0.97] border-[#2563EB] ring-2 ring-[#2563EB]/25 bg-[#EFF6FF]'
+                        : inCartQty > 0
+                          ? 'border-[#2563EB]/50'
+                          : 'border-slate-200 hover:border-[#2563EB]'
+                    }`}
                   >
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-2.5">
-                        <div
-                          className="w-8 h-8 rounded-md flex items-center justify-center shrink-0"
-                          style={{
-                            backgroundColor: `${product.color}18`,
-                            color: product.color,
-                          }}
-                        >
-                          {product.isWeighed ? (
-                            <Scale className="w-4 h-4" />
-                          ) : (
-                            <Icon className="w-4 h-4" />
-                          )}
-                        </div>
-                        <div className="text-right font-mono tabular-nums text-[11px] leading-tight">
-                          <div className={isLowStock ? 'text-amber-600 font-semibold' : 'text-slate-500'}>
-                            {product.stock} {product.unit}
-                          </div>
-                          {product.isWeighed && (
-                            <div className="text-[#2563EB] font-semibold">
-                              kg · PLU {product.plu}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="font-display text-sm font-semibold text-slate-900 leading-snug line-clamp-2 min-h-[2.5rem]">
-                        {product.name}
-                      </div>
-                    </div>
-
-                    <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-baseline justify-between gap-2">
-                      <span className="font-mono tabular-nums text-base font-bold text-[#2563EB]">
-                        {formatMoney(unitPrice)}
-                        {product.isWeighed && (
-                          <span className="text-[11px] font-normal text-slate-500">/kg</span>
-                        )}
+                    {inCartQty > 0 && (
+                      <span className="lg:hidden absolute top-2 right-2 z-10 min-w-[22px] h-[22px] px-1.5 rounded-full bg-[#2563EB] text-white text-[11px] font-bold font-mono tabular-nums flex items-center justify-center shadow-xs pointer-events-none">
+                        {product.isWeighed ? inCartQty.toFixed(1) : inCartQty}
                       </span>
-                      <span className="font-mono tabular-nums text-[11px] text-slate-400">
-                        {product.sku}
-                      </span>
-                    </div>
-                  </button>
-
-                  {cartonOption && (
+                    )}
                     <button
                       type="button"
-                      onClick={() =>
-                        addProductToCart(
-                          product,
-                          cartonOption.packMultiplier,
-                          cartonOption.code,
-                          cartonOption.label
-                        )
-                      }
-                      aria-label={`Add ${product.name} ${cartonOption.label}`}
-                      className="h-8 px-3 bg-slate-50 hover:bg-[#EFF6FF] border-t border-slate-200 text-[11px] font-semibold text-slate-700 hover:text-[#2563EB] flex items-center justify-between transition-colors cursor-pointer"
+                      onClick={() => handleProductClick(product)}
+                      aria-label={`Add ${product.name} at ${formatMoney(unitPrice)}${product.isWeighed ? ' per kg' : ''}`}
+                      className="p-3 lg:p-3.5 text-left flex-1 flex flex-col justify-between cursor-pointer hover:bg-[#F8FAFC] active:bg-[#EFF6FF] active:scale-[0.98] transition-all"
                     >
-                      <span>+ {cartonOption.label}</span>
-                      <span className="font-mono tabular-nums text-slate-500">
-                        {formatMoney(unitPrice * cartonOption.packMultiplier)}
-                      </span>
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-2 lg:mb-2.5">
+                          <div
+                            className="w-8 h-8 rounded-md flex items-center justify-center shrink-0"
+                            style={{
+                              backgroundColor: `${product.color}18`,
+                              color: product.color,
+                            }}
+                          >
+                            {product.isWeighed ? (
+                              <Scale className="w-4 h-4" />
+                            ) : (
+                              <Icon className="w-4 h-4" />
+                            )}
+                          </div>
+                          <div
+                            className={`text-right font-mono tabular-nums text-[11px] leading-tight ${
+                              inCartQty > 0 ? 'pr-6 lg:pr-0' : ''
+                            }`}
+                          >
+                            <div className={isLowStock ? 'text-amber-600 font-semibold' : 'text-slate-500'}>
+                              {product.stock} {product.unit}
+                            </div>
+                            {product.isWeighed && (
+                              <div className="text-[#2563EB] font-semibold">
+                                kg · PLU {product.plu}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="font-display text-sm font-semibold text-slate-900 leading-snug line-clamp-2 min-h-[2.5rem]">
+                          {product.name}
+                        </div>
+                      </div>
+
+                      <div className="mt-2.5 lg:mt-3 pt-2 lg:pt-2.5 border-t border-slate-100 flex items-baseline justify-between gap-2">
+                        <span className="font-mono tabular-nums text-sm lg:text-base font-bold text-[#2563EB]">
+                          {formatMoney(unitPrice)}
+                          {product.isWeighed && (
+                            <span className="text-[11px] font-normal text-slate-500">/kg</span>
+                          )}
+                        </span>
+                        <span className="font-mono tabular-nums text-[10px] lg:text-[11px] text-slate-400 truncate">
+                          {product.sku}
+                        </span>
+                      </div>
                     </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          /* COMPACT KEYBOARD LIST */
-          <div
-            tabIndex={0}
-            onKeyDown={handleListKeyDown}
-            data-testid="product-list"
-            className="bg-white border border-slate-200 rounded-lg overflow-hidden focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25"
-          >
+
+                    {cartonOption && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          addProductToCart(
+                            product,
+                            cartonOption.packMultiplier,
+                            cartonOption.code,
+                            cartonOption.label
+                          )
+                        }
+                        aria-label={`Add ${product.name} ${cartonOption.label}`}
+                        className="min-h-[40px] lg:min-h-0 lg:h-8 px-3 bg-slate-50 hover:bg-[#EFF6FF] active:bg-blue-100 border-t border-slate-200 text-[11px] font-semibold text-slate-700 hover:text-[#2563EB] flex items-center justify-between transition-colors cursor-pointer"
+                      >
+                        <span className="truncate">+ {cartonOption.label}</span>
+                        <span className="font-mono tabular-nums text-slate-500 shrink-0 ml-1">
+                          {formatMoney(unitPrice * cartonOption.packMultiplier)}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {catalogViewMode === 'list' && (
+              /* COMPACT KEYBOARD LIST (Desktop lg+) */
+              <div
+                tabIndex={0}
+                onKeyDown={handleListKeyDown}
+                data-testid="product-list"
+                className="hidden lg:block bg-white border border-slate-200 rounded-lg overflow-hidden focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25"
+              >
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
@@ -418,6 +512,8 @@ export const ProductCatalogPanel: React.FC<ProductCatalogPanelProps> = ({
               </tbody>
             </table>
           </div>
+            )}
+          </>
         )}
       </div>
     </section>

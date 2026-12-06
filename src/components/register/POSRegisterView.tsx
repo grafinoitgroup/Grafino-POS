@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Asterisk,
   BadgePercent,
   Banknote,
@@ -19,6 +20,7 @@ import {
   Scale,
   Search,
   ShoppingBasket,
+  ShoppingCart,
   Tag,
   Trash2,
   User,
@@ -41,6 +43,7 @@ import { NumericKeypadModal } from '../modals/NumericKeypadModal';
 import { CustomerModal } from '../modals/CustomerModal';
 import { ProductSearchModal } from '../modals/ProductSearchModal';
 import { CameraBarcodeScannerModal } from '../modals/CameraBarcodeScannerModal';
+import { ProductCatalogPanel } from './ProductCatalogPanel';
 
 type SearchMode = 'wildcard' | 'barcode' | 'sku' | 'name';
 
@@ -102,6 +105,7 @@ export const POSRegisterView: React.FC = () => {
   const [scalePickerOpen, setScalePickerOpen] = useState(false);
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
   const [cameraScannerOpen, setCameraScannerOpen] = useState(false);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
 
   const selectedLine = useMemo(
     () =>
@@ -175,6 +179,7 @@ export const POSRegisterView: React.FC = () => {
     cameraScannerOpen;
 
   const refocusScanner = () => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) return;
     window.setTimeout(() => scannerRef.current?.focus(), 60);
   };
 
@@ -397,11 +402,21 @@ export const POSRegisterView: React.FC = () => {
   }[syncStatus];
 
   return (
-    <div className="h-screen flex flex-col bg-[#F4F6F9] text-[#0F172A] overflow-hidden select-none">
-      {/* Top Search & Mode Strip (Aronium Standard Top Bar in Crisp Light Theme) */}
-      <header className="h-12 bg-white border-b border-slate-200 px-3 flex items-center gap-2 shrink-0 z-20">
-        {/* 4 Search Mode Toggles (*, Barcode, #, Tag) */}
-        <div className="flex items-center gap-0.5 pr-2 border-r border-slate-200 shrink-0">
+    <div className="h-[100dvh] lg:h-screen flex flex-col bg-[#F4F6F9] text-[#0F172A] overflow-hidden select-none">
+      {/* Top Search & Mode Strip (Aronium Standard Top Bar on Desktop, Compact Single Row below lg) */}
+      <header className="safe-top min-h-[56px] lg:min-h-0 lg:h-12 bg-white border-b border-slate-200 px-2 lg:px-3 flex items-center gap-1.5 lg:gap-2 shrink-0 z-20">
+        {/* Mobile/Tablet Menu Button (< lg) */}
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          aria-label="Open Grafino POS Menu"
+          className="lg:hidden h-11 w-11 rounded-lg bg-slate-50 active:bg-[#EFF6FF] border border-slate-200 flex items-center justify-center text-slate-700 shrink-0 cursor-pointer"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+
+        {/* Desktop 4 Search Mode Toggles (*, Barcode, #, Tag) */}
+        <div className="hidden lg:flex items-center gap-0.5 pr-2 border-r border-slate-200 shrink-0">
           {(
             [
               { id: 'wildcard', icon: Asterisk, label: 'All fields (*)' },
@@ -433,13 +448,13 @@ export const POSRegisterView: React.FC = () => {
           })}
         </div>
 
-        {/* Auto-Focused Search / Barcode Input with Live Keyboard-Navigable Dropdown */}
-        <form onSubmit={handleSearchSubmit} className="relative flex-1 max-w-2xl">
+        {/* Auto-Focused Search / Barcode Input (autoFocus disabled below 1024px so Android keyboard stays closed on load) */}
+        <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-0 lg:max-w-2xl">
           <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             ref={scannerRef}
             type="text"
-            autoFocus
+            autoFocus={typeof window !== 'undefined' ? window.innerWidth >= 1024 : false}
             value={searchQuery}
             onChange={(e) => {
               setSearchQuery(e.target.value);
@@ -454,11 +469,12 @@ export const POSRegisterView: React.FC = () => {
             }}
             placeholder={searchPlaceholder}
             aria-label="Search products or scan barcode"
-            className="w-full h-9 pl-9 pr-8 rounded-md bg-transparent hover:bg-slate-50 focus:bg-white text-sm text-slate-900 placeholder:text-slate-400 border border-transparent focus:border-[#2563EB] focus:outline-none transition-colors"
+            className="w-full h-11 lg:h-9 pl-9 pr-8 rounded-lg lg:rounded-md bg-slate-50 lg:bg-transparent hover:bg-slate-50 focus:bg-white text-sm text-slate-900 placeholder:text-slate-400 border border-slate-200 lg:border-transparent focus:border-[#2563EB] focus:outline-none transition-colors"
           />
           {searchQuery && (
             <button
               type="button"
+              data-touch-exempt="true"
               onClick={() => {
                 setSearchQuery('');
                 setDropdownOpen(false);
@@ -466,7 +482,7 @@ export const POSRegisterView: React.FC = () => {
                 refocusScanner();
               }}
               aria-label="Clear search"
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+              className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -474,7 +490,7 @@ export const POSRegisterView: React.FC = () => {
 
           {/* Live Quick Search Dropdown */}
           {dropdownOpen && searchSuggestions.length > 0 && (
-            <div className="absolute left-0 right-0 top-10 bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden z-40">
+            <div className="absolute left-0 right-0 top-12 lg:top-10 bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden z-40">
               {searchSuggestions.map((prod, idx) => {
                 const isHighlighted = idx === highlightedIndex;
                 return (
@@ -523,13 +539,13 @@ export const POSRegisterView: React.FC = () => {
           onClick={() => setCameraScannerOpen(true)}
           title="Scan barcode with camera"
           aria-label="Scan barcode with camera"
-          className="h-9 w-9 rounded-md bg-[#EFF6FF] hover:bg-blue-100 border border-blue-200 text-[#2563EB] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          className="h-11 w-11 lg:h-9 lg:w-9 rounded-lg lg:rounded-md bg-[#EFF6FF] hover:bg-blue-100 active:bg-blue-200 border border-blue-200 text-[#2563EB] flex items-center justify-center transition-colors cursor-pointer shrink-0"
         >
-          <Camera className="w-4 h-4" />
+          <Camera className="w-5 h-5 lg:w-4 lg:h-4" />
         </button>
 
-        {/* Right Header: Store, Register, Cashier, Live Sync Pill, and Menu Button */}
-        <div className="ml-auto flex items-center gap-2.5 shrink-0">
+        {/* Desktop Right Header: Store, Register, Cashier, Live Sync Pill, and Menu Button */}
+        <div className="hidden lg:flex ml-auto items-center gap-2.5 shrink-0">
           <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap">
             <span className="font-semibold text-slate-800 max-w-[180px] truncate">
               {activeStore.name}
@@ -565,8 +581,327 @@ export const POSRegisterView: React.FC = () => {
         </div>
       </header>
 
-      {/* Main Aronium Split: Left 71% Receipt Table | Right 29% 4-Column Action Keypad */}
-      <main className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+      {/* Mobile / Tablet (< lg) Product Grid + Sticky Bottom Cart Bar */}
+      <div className="flex lg:hidden flex-1 min-h-0 flex-col overflow-hidden relative">
+        <ProductCatalogPanel
+          searchQuery={searchQuery}
+          onSelectWeighedProduct={(prod) => setWeighedProductTarget(prod)}
+        />
+
+        {/* Sticky Bottom Cart Bar with Safe-Area Bottom Padding */}
+        <div className="fixed inset-x-0 bottom-0 z-30 lg:hidden bg-white border-t border-slate-200 shadow-[0_-4px_20px_rgba(15,23,42,0.1)] px-3 pt-2.5 pb-safe flex items-center justify-between gap-3">
+          <div className="min-w-0 flex items-center gap-2.5">
+            <div className="w-11 h-11 rounded-xl bg-[#EFF6FF] border border-blue-200 text-[#2563EB] flex flex-col items-center justify-center shrink-0">
+              <ShoppingCart className="w-4 h-4" />
+              <span className="text-[10px] font-bold font-mono tabular-nums leading-none mt-0.5">
+                {cartTotals.itemCount}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-slate-500 truncate">
+                {cartTotals.itemCount} {cartTotals.itemCount === 1 ? 'item' : 'items'}
+                {attachedCustomer ? ` · ${attachedCustomer.name.split(' ')[0]}` : ''}
+              </div>
+              <div className="font-display font-bold text-lg text-slate-900 tabular-nums leading-tight truncate">
+                {formatMoney(cartTotals.grandTotal)}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setMobileCartOpen(true)}
+            className="min-h-[48px] px-4 rounded-xl bg-[#16A34A] active:bg-[#15803D] text-white font-display font-bold text-sm flex items-center gap-2 shadow-sm shrink-0 cursor-pointer transition-transform active:scale-[0.98]"
+          >
+            <span>View Cart / Pay</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Full-Screen Mobile Cart Sheet (< lg) */}
+      {mobileCartOpen && (
+        <div
+          className="fixed inset-0 z-40 lg:hidden bg-[#F4F6F9] flex flex-col h-[100dvh]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mobile Cart"
+        >
+          {/* Sticky Cart Header */}
+          <div className="safe-top bg-white border-b border-slate-200 px-3 py-2 flex items-center justify-between gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileCartOpen(false)}
+              className="px-3 py-2 rounded-lg bg-slate-100 active:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to Products</span>
+            </button>
+
+            <div className="font-display font-bold text-sm text-slate-900 tabular-nums">
+              Cart ({cartTotals.itemCount})
+            </div>
+
+            <button
+              type="button"
+              onClick={handleVoidOrder}
+              disabled={cartTotals.lines.length === 0}
+              aria-label="Void order"
+              className="px-2.5 py-2 rounded-lg bg-red-50 active:bg-red-100 disabled:opacity-40 text-[#DC2626] text-xs font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Void</span>
+            </button>
+          </div>
+
+          {/* Quick Order Action Bar: Customer, Discount, Hold Order, Scale */}
+          <div className="bg-white border-b border-slate-200 px-3 py-2 grid grid-cols-4 gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCustomerModalOpen(true)}
+              className={`rounded-lg border px-1.5 py-2 flex flex-col items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer ${
+                attachedCustomer
+                  ? 'bg-[#EFF6FF] border-[#2563EB]/40 text-[#1D4ED8]'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <User className="w-4 h-4" />
+              <span className="truncate max-w-full">
+                {attachedCustomer ? attachedCustomer.name.split(' ')[0] : 'Customer'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (cartTotals.lines.length > 0) setCartDiscountOpen(true);
+                else showToast('info', 'Add items before applying a discount.');
+              }}
+              className={`rounded-lg border px-1.5 py-2 flex flex-col items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer ${
+                cartDiscount
+                  ? 'bg-amber-50 border-amber-300 text-amber-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <Percent className="w-4 h-4" />
+              <span>Discount</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHoldModalOpen(true)}
+              className="relative rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-2 flex flex-col items-center justify-center gap-1 text-[11px] font-semibold text-slate-700 cursor-pointer"
+            >
+              {heldOrders.length > 0 && (
+                <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  {heldOrders.length}
+                </span>
+              )}
+              <FolderOpen className="w-4 h-4 text-amber-600" />
+              <span>Hold Order</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setScalePickerOpen(true)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-2 flex flex-col items-center justify-center gap-1 text-[11px] font-semibold text-slate-700 cursor-pointer"
+            >
+              <Scale className="w-4 h-4 text-[#2563EB]" />
+              <span>Scale</span>
+            </button>
+          </div>
+
+          {/* Scrollable Cart Items */}
+          <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-2.5">
+            {cartTotals.lines.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center px-6 py-12 bg-white rounded-xl border border-slate-200">
+                <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mb-3">
+                  <ShoppingBasket className="w-6 h-6" />
+                </div>
+                <h2 className="font-display font-bold text-lg text-slate-800">Cart is empty</h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Tap products or scan barcodes to add items to this receipt.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setMobileCartOpen(false)}
+                  className="mt-4 px-5 py-2.5 rounded-xl bg-[#2563EB] text-white font-semibold text-sm cursor-pointer"
+                >
+                  Back to Products
+                </button>
+              </div>
+            ) : (
+              cartTotals.lines.map((line) => (
+                <div
+                  key={line.lineId}
+                  onClick={() => setSelectedLineId(line.lineId)}
+                  className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-display font-semibold text-sm text-slate-900 leading-snug">
+                        {line.name}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                        <span className="font-mono">{formatMoney(line.unitPrice)}</span>
+                        {line.packLabel && (
+                          <span className="text-[#2563EB] font-medium">· {line.packLabel}</span>
+                        )}
+                        {line.discount && (
+                          <span className="text-amber-700 font-semibold">
+                            · Disc:{' '}
+                            {line.discount.type === 'percent'
+                              ? `${line.discount.value}%`
+                              : formatMoney(line.discount.value)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setItemDiscountTarget(line);
+                        }}
+                        aria-label={`Discount ${line.name}`}
+                        className="w-11 h-11 rounded-lg bg-slate-50 active:bg-amber-50 border border-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
+                      >
+                        <BadgePercent className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeLine(line.lineId);
+                        }}
+                        aria-label={`Remove ${line.name}`}
+                        className="w-11 h-11 rounded-lg bg-red-50 active:bg-red-100 border border-red-200 flex items-center justify-center text-[#DC2626] cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          incrementLine(line.lineId, -1);
+                        }}
+                        aria-label={`Decrease ${line.name}`}
+                        className="w-11 h-11 rounded-lg border border-slate-200 bg-slate-50 active:bg-slate-200 flex items-center justify-center text-slate-800 cursor-pointer"
+                      >
+                        <Minus className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setKeypadLineTarget(line);
+                        }}
+                        className="min-w-[3.75rem] h-11 px-2.5 rounded-lg border border-slate-200 bg-white font-mono font-bold text-sm text-slate-900 tabular-nums cursor-pointer"
+                      >
+                        {formatQuantity(line.quantity, line.isWeighed, line.unit)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          incrementLine(line.lineId, 1);
+                        }}
+                        aria-label={`Increase ${line.name}`}
+                        className="w-11 h-11 rounded-lg border border-slate-200 bg-slate-50 active:bg-slate-200 flex items-center justify-center text-slate-800 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="font-mono font-bold text-base text-slate-900 tabular-nums">
+                      {formatMoney(line.lineTotal)}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Sticky Bottom Checkout Bar */}
+          <div className="bg-white border-t border-slate-200 px-4 pt-3 pb-safe shrink-0 space-y-2.5 shadow-[0_-4px_16px_rgba(15,23,42,0.06)]">
+            <div className="space-y-1 text-xs">
+              <div className="flex items-center justify-between text-slate-500">
+                <span>Subtotal</span>
+                <span className="font-mono tabular-nums">
+                  {formatMoney(cartTotals.subtotalAfterItemDiscounts)}
+                </span>
+              </div>
+              {cartTotals.cartDiscountAmount > 0 && (
+                <div className="flex items-center justify-between text-amber-700 font-medium">
+                  <span>Cart Discount</span>
+                  <span className="font-mono tabular-nums">
+                    -{formatMoney(cartTotals.cartDiscountAmount)}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center justify-between text-slate-500">
+                <span>Tax</span>
+                <span className="font-mono tabular-nums">{formatMoney(cartTotals.taxTotal)}</span>
+              </div>
+              <div className="pt-1.5 border-t border-dashed border-slate-200 flex items-baseline justify-between">
+                <span className="font-display font-bold text-base text-slate-900">Total</span>
+                <span className="font-display font-bold text-2xl text-slate-900 tabular-nums">
+                  {formatMoney(cartTotals.grandTotal)}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                disabled={cartTotals.lines.length === 0}
+                onClick={() => openPaymentWithMethod('card')}
+                className="rounded-lg border border-slate-200 bg-slate-50 active:bg-[#EFF6FF] disabled:opacity-45 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <CreditCard className="w-4 h-4 text-[#2563EB]" />
+                <span>Card</span>
+              </button>
+              <button
+                type="button"
+                disabled={cartTotals.lines.length === 0}
+                onClick={() => openPaymentWithMethod('mobile')}
+                className="rounded-lg border border-slate-200 bg-slate-50 active:bg-sky-50 disabled:opacity-45 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Wallet className="w-4 h-4 text-sky-600" />
+                <span>Wallet</span>
+              </button>
+              <button
+                type="button"
+                disabled={cartTotals.lines.length === 0}
+                onClick={() => openPaymentWithMethod('credit')}
+                className="rounded-lg border border-amber-200 bg-amber-50 active:bg-amber-100 disabled:opacity-45 text-xs font-semibold text-amber-900 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <BookOpen className="w-4 h-4 text-amber-600" />
+                <span>Udhar</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={cartTotals.lines.length === 0}
+              onClick={() => openPaymentWithMethod('cash')}
+              className="w-full min-h-[52px] rounded-xl bg-[#16A34A] active:bg-[#15803D] disabled:opacity-45 text-white font-display font-bold text-base flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+            >
+              <Banknote className="w-5 h-5" />
+              <span>Checkout · {formatMoney(cartTotals.grandTotal)}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Aronium Split (Desktop lg+ Untouched): Left 71% Receipt Table | Right 29% 4-Column Action Keypad */}
+      <main className="hidden lg:flex flex-1 min-h-0 flex-row overflow-hidden">
         {/* LEFT COLUMN (~71%): Full-Height Receipt Table + Bottom Totals */}
         <section className="flex-1 lg:w-[71%] h-full min-h-0 flex flex-col bg-white border-r border-slate-200">
           {/* Table Header with Cobalt Accent Bottom Border */}
@@ -1025,13 +1360,13 @@ export const POSRegisterView: React.FC = () => {
 
       {scalePickerOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-0 md:p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Weighed Produce Scale PLU Picker"
         >
-          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+          <div className="w-full h-[100dvh] rounded-none md:h-auto md:max-w-lg md:rounded-xl bg-white border-0 md:border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
+            <div className="safe-top px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0 sticky top-0 z-10">
               <div className="flex items-center gap-2">
                 <Scale className="w-4 h-4 text-[#2563EB]" />
                 <h3 className="font-display font-bold text-sm text-slate-900">
@@ -1041,12 +1376,12 @@ export const POSRegisterView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setScalePickerOpen(false)}
-                className="w-8 h-8 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer"
+                className="w-10 h-10 md:w-8 md:h-8 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 grid grid-cols-2 gap-2.5 max-h-[60vh] overflow-y-auto">
+            <div className="p-4 grid grid-cols-2 gap-2.5 flex-1 min-h-0 md:max-h-[60vh] overflow-y-auto content-start">
               {weighedProducts.map((prod) => (
                 <button
                   key={prod.id}
@@ -1067,6 +1402,15 @@ export const POSRegisterView: React.FC = () => {
                 </button>
               ))}
             </div>
+            <div className="md:hidden px-4 pt-2.5 pb-safe border-t border-slate-200 bg-slate-50 shrink-0 sticky bottom-0">
+              <button
+                type="button"
+                onClick={() => setScalePickerOpen(false)}
+                className="w-full py-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-700 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1077,6 +1421,9 @@ export const POSRegisterView: React.FC = () => {
           completedSale={lastCompletedSale}
           onSaleCompleted={(sale) => setLastCompletedSale(sale)}
           onClose={() => {
+            if (lastCompletedSale) {
+              setMobileCartOpen(false);
+            }
             setPaymentOpen(false);
             setLastCompletedSale(null);
             refocusScanner();

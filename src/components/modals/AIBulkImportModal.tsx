@@ -45,13 +45,13 @@ export const AIQuotaExceededModal: React.FC<AIQuotaExceededModalProps> = ({
 }) => {
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-0 md:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`${AI_DISPLAY_NAME} Quota Reached`}
     >
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 bg-red-50/70 flex items-center gap-2.5">
+      <div className="w-full h-[100dvh] rounded-none md:h-auto md:max-w-md md:rounded-xl bg-white border-0 md:border md:border-slate-200 shadow-2xl overflow-hidden flex flex-col">
+        <div className="safe-top sticky top-0 z-10 shrink-0 px-5 py-4 border-b border-slate-200 bg-red-50/70 flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-red-100 border border-red-200 text-red-700 flex items-center justify-center shrink-0">
             <AlertTriangle className="w-4 h-4" />
           </div>
@@ -60,7 +60,7 @@ export const AIQuotaExceededModal: React.FC<AIQuotaExceededModalProps> = ({
           </h3>
         </div>
 
-        <div className="p-5 space-y-4 text-xs">
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4 text-xs">
           <p className="text-slate-700 leading-relaxed">
             You have used all your monthly {AI_DISPLAY_NAME} credits ({remainingCredits} remaining).
             Increase your quota to continue using AI bulk imports.
@@ -86,11 +86,11 @@ export const AIQuotaExceededModal: React.FC<AIQuotaExceededModalProps> = ({
           </div>
         </div>
 
-        <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+        <div className="sticky bottom-0 z-10 shrink-0 px-5 pt-3 pb-safe md:py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="h-9 px-5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+            className="w-full md:w-auto h-11 md:h-9 px-5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
           >
             Close
           </button>
@@ -523,31 +523,36 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-0 md:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={meta.title}
     >
-      <div className="w-full max-w-5xl max-h-[92vh] bg-white border border-slate-200 rounded-xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full h-[100dvh] rounded-none md:h-auto md:max-w-5xl md:max-h-[92vh] md:rounded-xl bg-white border-0 md:border md:border-slate-200 shadow-2xl flex flex-col overflow-hidden">
         {/* Header with Live Quota Badge & Progress Bar */}
-        <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 space-y-2.5 shrink-0">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-center gap-2.5">
+        <div className="safe-top sticky top-0 z-10 px-4 md:px-5 py-3 md:py-4 border-b border-slate-200 bg-slate-50 space-y-2.5 shrink-0">
+          <div className="flex flex-wrap items-start justify-between gap-2 md:gap-3">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <div className="w-9 h-9 rounded-lg bg-[#2563EB] text-white flex items-center justify-center shrink-0">
                 <Cpu className="w-5 h-5" />
               </div>
-              <div>
-                <h3 className="font-display font-bold text-sm text-slate-900">{meta.title}</h3>
-                <p className="text-xs text-slate-500">{meta.subtitle}</p>
+              <div className="min-w-0">
+                <h3 className="font-display font-bold text-sm text-slate-900 truncate">{meta.title}</h3>
+                <p className="text-xs text-slate-500 line-clamp-1 md:line-clamp-none">{meta.subtitle}</p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <div
                 className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold tabular-nums ${badgeToneClasses}`}
               >
-                {AI_DISPLAY_NAME} | {quota.remainingCredits} / {quota.monthlyCredits} Credits Left (
-                {quota.creditsPerAction} credits per use)
+                <span className="hidden sm:inline">
+                  {AI_DISPLAY_NAME} | {quota.remainingCredits} / {quota.monthlyCredits} Credits Left (
+                  {quota.creditsPerAction} credits per use)
+                </span>
+                <span className="sm:hidden">
+                  {quota.remainingCredits}/{quota.monthlyCredits} Credits
+                </span>
               </div>
               <button
                 type="button"
@@ -578,12 +583,12 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 md:p-5">
           {/* STEP 1: INPUT */}
           {step === 1 && (
             <div className="space-y-4">
               {/* 3 Input Tabs */}
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {(
                   [
                     { id: 'file', label: 'Upload Bill / Image / PDF', icon: ImageIcon },
@@ -1362,7 +1367,7 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+        <div className="sticky bottom-0 z-10 px-4 md:px-5 pt-3 pb-safe md:py-3.5 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
           <div className="text-[11px] text-slate-500">
             {step === 1
               ? `Uses ${quota.creditsPerAction} credits only upon successful extraction.`
@@ -1371,12 +1376,12 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
                 : 'All selected rows have been synced.'}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-end gap-2">
             {step !== 3 && (
               <button
                 type="button"
                 onClick={onClose}
-                className="h-9 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                className="h-11 md:h-9 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
               >
                 Cancel
               </button>
@@ -1387,7 +1392,7 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
                 type="button"
                 disabled={extracting}
                 onClick={() => void handleRunExtraction()}
-                className="h-9 px-5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="flex-1 sm:flex-none justify-center h-11 md:h-9 px-5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 {extracting ? (
                   <>
@@ -1408,7 +1413,7 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
                 type="button"
                 disabled={committing || selectedCount === 0}
                 onClick={() => void handleCommit()}
-                className="h-9 px-5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="flex-1 sm:flex-none justify-center h-11 md:h-9 px-5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 {committing ? (
                   <>
@@ -1430,7 +1435,7 @@ export const AIBulkImportModal: React.FC<AIBulkImportModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="h-9 px-5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
+                className="w-full sm:w-auto h-11 md:h-9 px-5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
               >
                 Done
               </button>

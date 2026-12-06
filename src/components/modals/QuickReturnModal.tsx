@@ -118,20 +118,20 @@ export const QuickReturnModal: React.FC<QuickReturnModalProps> = ({ onClose }) =
   if (completedRefund) {
     return (
       <div
-        className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+        className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-0 md:p-4"
         role="dialog"
         aria-modal="true"
         aria-label="Refund Completed"
       >
-        <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xl">
-          <div className="no-print px-5 py-4 bg-amber-50 border-b border-amber-200 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="w-5 h-5 text-amber-700" />
-              <div>
-                <h2 className="font-display text-base font-bold text-slate-900">
+        <div className="w-full h-[100dvh] rounded-none md:h-auto md:max-w-lg md:rounded-xl bg-white border-0 md:border border-slate-200 overflow-hidden shadow-2xl flex flex-col md:max-h-[90vh]">
+          <div className="no-print safe-top sticky top-0 z-10 shrink-0 px-4 py-3 md:px-5 md:py-4 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CheckCircle2 className="w-5 h-5 text-amber-700 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="font-display text-base font-bold text-slate-900 truncate">
                   Refund Issued · {completedRefund.documentNumber}
                 </h2>
-                <p className="text-xs text-amber-700">
+                <p className="text-xs text-amber-700 truncate">
                   Original Receipt: {completedRefund.relatedDocumentNumber} · Approved by{' '}
                   {completedRefund.approvedBy}
                 </p>
@@ -141,13 +141,13 @@ export const QuickReturnModal: React.FC<QuickReturnModalProps> = ({ onClose }) =
               type="button"
               onClick={onClose}
               aria-label="Close refund confirmation"
-              className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer"
+              className="w-10 h-10 md:w-8 md:h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="p-5 max-h-[62vh] overflow-y-auto bg-slate-50">
+          <div className="p-4 md:p-5 flex-1 min-h-0 md:max-h-[62vh] overflow-y-auto bg-slate-50">
             <ThermalReceipt80mm
               document={completedRefund}
               branch={activeBranch}
@@ -155,7 +155,7 @@ export const QuickReturnModal: React.FC<QuickReturnModalProps> = ({ onClose }) =
             />
           </div>
 
-          <div className="no-print px-5 py-4 bg-slate-50 border-t border-slate-200 flex gap-2.5">
+          <div className="no-print sticky bottom-0 z-10 shrink-0 px-4 pt-3 pb-safe md:px-5 md:py-4 bg-slate-50 border-t border-slate-200 flex gap-2.5">
             <button
               type="button"
               onClick={() => window.print()}
@@ -179,20 +179,20 @@ export const QuickReturnModal: React.FC<QuickReturnModalProps> = ({ onClose }) =
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-0 md:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Quick Return and Refund"
     >
-      <div className="w-full max-w-3xl bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
-        <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <RotateCcw className="w-5 h-5 text-amber-700" />
-            <div>
-              <h2 className="font-display text-base font-bold text-slate-900">
+      <div className="w-full h-[100dvh] rounded-none md:h-auto md:max-w-3xl md:rounded-xl bg-white border-0 md:border border-slate-200 overflow-hidden shadow-2xl flex flex-col md:max-h-[90vh]">
+        <div className="safe-top sticky top-0 z-10 shrink-0 px-4 py-3 md:px-6 md:py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <RotateCcw className="w-5 h-5 text-amber-700 shrink-0" />
+            <div className="min-w-0">
+              <h2 className="font-display text-base font-bold text-slate-900 truncate">
                 Quick Return / Refund (220)
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="hidden md:block text-xs text-slate-500">
                 Scan or search a past 200 Sale receipt, select returned quantities, and authorize with Supervisor PIN.
               </p>
             </div>
@@ -201,20 +201,20 @@ export const QuickReturnModal: React.FC<QuickReturnModalProps> = ({ onClose }) =
             type="button"
             onClick={onClose}
             aria-label="Close quick return modal"
-            className="w-9 h-9 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer"
+            className="w-10 h-10 md:w-9 md:h-9 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto flex-1 space-y-5">
+        <div className="p-4 md:p-6 overflow-y-auto flex-1 min-h-0 space-y-5">
           {!selectedSale ? (
             <>
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  autoFocus
+                  autoFocus={typeof window !== 'undefined' ? window.innerWidth >= 1024 : false}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Scan receipt barcode (e.g. 200-00001) or search customer / cashier..."
@@ -285,7 +285,7 @@ export const QuickReturnModal: React.FC<QuickReturnModalProps> = ({ onClose }) =
               </div>
 
               {/* Selectable Return Line Items */}
-              <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <div className="border border-slate-200 rounded-lg overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
@@ -425,17 +425,17 @@ export const QuickReturnModal: React.FC<QuickReturnModalProps> = ({ onClose }) =
                 </div>
               )}
 
-              <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-4">
+              <div className="sticky bottom-0 z-10 -mx-4 -mb-4 px-4 pt-3 pb-safe md:static md:mx-0 md:mb-0 md:px-0 md:pb-0 md:pt-2 bg-white border-t border-slate-200 flex items-center justify-between gap-3 md:gap-4">
                 <div>
                   <div className="text-xs text-slate-500">Refund Credit Note Total</div>
-                  <div className="font-mono tabular-nums text-2xl font-extrabold text-amber-700">
+                  <div className="font-mono tabular-nums text-xl md:text-2xl font-extrabold text-amber-700">
                     {formatMoney(refundPreviewTotal)}
                   </div>
                 </div>
                 <button
                   type="submit"
                   disabled={submitting || refundPreviewTotal <= 0}
-                  className="h-12 px-6 rounded-lg bg-amber-600 hover:bg-amber-600 disabled:opacity-45 text-white font-display font-extrabold text-sm cursor-pointer"
+                  className="h-12 px-4 md:px-6 rounded-lg bg-amber-600 hover:bg-amber-600 disabled:opacity-45 text-white font-display font-extrabold text-xs md:text-sm cursor-pointer shrink-0"
                 >
                   {submitting ? 'Issuing Refund...' : 'Approve & Issue Refund (220)'}
                 </button>

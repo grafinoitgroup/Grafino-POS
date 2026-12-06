@@ -560,17 +560,17 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     );
     return (
       <div
-        className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+        className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-0 md:p-4"
         role="dialog"
         aria-modal="true"
         aria-label="Sale Completed Receipt"
       >
         <div
-          className={`w-full ${
-            configuredPaperSize === 'a4' ? 'max-w-4xl' : 'max-w-xl'
-          } bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xl flex flex-col max-h-[92vh] transition-all text-slate-900`}
+          className={`w-full h-[100dvh] rounded-none md:h-auto ${
+            configuredPaperSize === 'a4' ? 'md:max-w-4xl' : 'md:max-w-xl'
+          } bg-white border-0 md:border border-slate-200 md:rounded-xl overflow-hidden shadow-2xl flex flex-col md:max-h-[92vh] transition-all text-slate-900`}
         >
-          <div className="no-print px-5 py-3.5 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between gap-3">
+          <div className="no-print safe-top sticky top-0 z-10 shrink-0 px-4 py-3 md:px-5 md:py-3.5 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
               <div className="min-w-0">
@@ -603,14 +603,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label="Close receipt preview"
-                className="w-8 h-8 rounded-lg hover:bg-emerald-100 flex items-center justify-center text-slate-600 cursor-pointer"
+                className="w-10 h-10 md:w-8 md:h-8 rounded-lg hover:bg-emerald-100 flex items-center justify-center text-slate-600 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          <div ref={receiptPreviewRef} className="p-5 overflow-y-auto flex-1 bg-slate-100">
+          <div ref={receiptPreviewRef} className="p-4 md:p-5 overflow-y-auto flex-1 min-h-0 bg-slate-100">
             {configuredPaperSize === 'a4' ? (
               <A4InvoiceView
                 document={completedSale}
@@ -627,7 +627,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             )}
           </div>
 
-          <div className="no-print px-5 py-4 bg-white border-t border-slate-200 space-y-3">
+          <div className="no-print sticky bottom-0 z-10 shrink-0 px-4 pt-3 pb-safe md:px-5 md:py-4 bg-white border-t border-slate-200 space-y-3">
             {whatsAppPanelOpen && (
               <div
                 data-testid="whatsapp-share-panel"
@@ -760,52 +760,52 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-0 md:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Order Payment"
     >
-      <div className="w-full max-w-4xl bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xl text-slate-900 max-h-[94vh] flex flex-col">
+      <div className="w-full h-[100dvh] rounded-none md:h-auto md:max-w-4xl bg-white border-0 md:border border-slate-200 md:rounded-xl overflow-hidden shadow-2xl text-slate-900 md:max-h-[94vh] flex flex-col">
         {/* Header */}
-        <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-4 shrink-0">
-          <div>
-            <h2 className="font-display text-lg font-bold text-slate-900">
+        <div className="safe-top sticky top-0 z-10 px-4 py-3 md:px-6 md:py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3 md:gap-4 shrink-0">
+          <div className="min-w-0">
+            <h2 className="font-display text-base md:text-lg font-bold text-slate-900 truncate">
               Multi-Tender Checkout Settlement
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="hidden md:block text-xs text-slate-500">
               Supports full payment, split tenders, and partial payment with remaining balance on{' '}
               <strong className="text-slate-700">Credit / Udhar</strong>.
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 md:gap-3 shrink-0">
             <button
               type="button"
               role="switch"
               aria-checked={taxExempt}
               onClick={() => setTaxExempt(!taxExempt)}
-              className={`h-9 px-3 rounded-lg border text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer ${
+              className={`h-10 md:h-9 px-2.5 md:px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 md:gap-2 transition-colors cursor-pointer ${
                 taxExempt
                   ? 'bg-amber-50 border-amber-300 text-amber-800'
                   : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
               }`}
             >
-              <ShieldCheck className="w-4 h-4" />
-              <span>Tax Exempt: {taxExempt ? 'ON' : 'OFF'}</span>
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span className="whitespace-nowrap">Tax Exempt: {taxExempt ? 'ON' : 'OFF'}</span>
             </button>
 
             <button
               type="button"
               onClick={onClose}
               aria-label="Close payment modal"
-              className="w-9 h-9 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer"
+              className="w-10 h-10 md:w-9 md:h-9 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        <div className="p-6 grid grid-cols-1 md:grid-cols-12 gap-6 overflow-y-auto flex-1">
+        <div className="p-4 md:p-6 grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-6 overflow-y-auto flex-1 min-h-0">
           {/* Left: Tender Methods, Inline Customer Udhar Panel & Amount Entry */}
           <div className="md:col-span-7 space-y-4">
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -1256,7 +1256,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               )}
             </div>
 
-            <div className="space-y-2">
+            <div className="hidden md:block space-y-2">
               {summary.remainingDue > 0 && payments.length > 0 && (
                 <button
                   type="button"
@@ -1281,6 +1281,31 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               </button>
             </div>
           </div>
+        </div>
+
+        {/* Mobile Sticky Bottom Settlement Bar (< md) */}
+        <div className="md:hidden sticky bottom-0 z-10 shrink-0 bg-white border-t border-slate-200 px-4 pt-2.5 pb-safe space-y-2 shadow-[0_-4px_16px_rgba(15,23,42,0.06)]">
+          {summary.remainingDue > 0 && payments.length > 0 && (
+            <button
+              type="button"
+              onClick={handlePutRemainingOnUdhar}
+              className="w-full h-11 rounded-lg bg-amber-100 active:bg-amber-200 border border-amber-300 text-amber-900 font-display font-semibold text-xs cursor-pointer"
+            >
+              Put Remaining {formatMoney(summary.remainingDue)} on Credit / Udhar
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={!canFinalizeNow || submitting}
+            onClick={() => void handleFinalize()}
+            className="w-full min-h-[50px] rounded-xl bg-[#16A34A] active:bg-[#15803D] disabled:opacity-45 text-white font-display font-bold text-sm cursor-pointer shadow-sm"
+          >
+            {submitting
+              ? 'Committing Transaction...'
+              : hasCreditIntent
+                ? `Confirm & Save Udhar Sale · ${formatMoney(liveTotals.grandTotal)}`
+                : `Confirm & Settle · ${formatMoney(liveTotals.grandTotal)}`}
+          </button>
         </div>
       </div>
     </div>
