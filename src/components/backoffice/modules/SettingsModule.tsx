@@ -587,7 +587,7 @@ export const SettingsModule: React.FC = () => {
                 <Ruler className="w-4 h-4 text-[#2563EB]" />
                 <span>Margins (mm)</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[11px] font-mono font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded tabular-nums">
                   {activePaperWidthMm} mm · Printable {activePrintableWidthMm} mm
                 </span>
@@ -850,7 +850,7 @@ export const SettingsModule: React.FC = () => {
               </div>
 
               {btSavedPrinter && (
-                <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 flex items-center justify-between gap-2">
+                <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <span className="font-semibold">Saved Printer:</span>{' '}
                     <span className="font-bold">{btSavedPrinter.name}</span>{' '}
@@ -868,7 +868,7 @@ export const SettingsModule: React.FC = () => {
                     return (
                       <div
                         key={dev.address}
-                        className="px-3 py-2.5 bg-slate-50/70 flex items-center justify-between gap-3"
+                        className="px-3 py-2.5 bg-slate-50/70 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-3"
                       >
                         <div className="min-w-0">
                           <div className="font-semibold text-slate-900 truncate">{dev.name}</div>
@@ -967,7 +967,7 @@ export const SettingsModule: React.FC = () => {
 
                 <div>
                   <div className="font-semibold text-slate-800 mb-1">Receipt Paper Size</div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                     {RECEIPT_PAPER_SIZES.map((opt) => {
                       const active = activeReceiptPaperSize === opt.id;
                       return (
@@ -1101,7 +1101,7 @@ export const SettingsModule: React.FC = () => {
             </div>
 
             {desktopMode ? (
-              <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 flex items-center justify-between gap-2">
+              <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 font-semibold">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   <span>
@@ -1174,18 +1174,18 @@ export const SettingsModule: React.FC = () => {
                 </div>
               ))}
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap sm:flex-nowrap gap-2">
               <input
                 type="text"
                 value={newMethodName}
                 onChange={(e) => setNewMethodName(e.target.value)}
                 placeholder="Add custom tender (e.g. Meal Voucher)"
-                className="flex-1 h-8 px-2.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-900"
+                className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-900"
               />
               <button
                 type="button"
                 onClick={addPaymentMethod}
-                className="h-8 px-3 rounded-lg bg-sky-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+                className="h-8 px-3 rounded-lg bg-sky-500 text-white font-bold flex items-center gap-1 cursor-pointer shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Add
@@ -1199,7 +1199,7 @@ export const SettingsModule: React.FC = () => {
               <Barcode className="w-4 h-4 text-amber-700" />
               EAN-13 Scale Prefixes & Loyalty Rates
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-slate-500 mb-1">Weight Prefix (grams)</label>
                 <input

@@ -263,7 +263,7 @@ export const CompanyUsersModule: React.FC = () => {
             <Building2 className="w-4 h-4 text-[#2563EB]" />
             Store & Legal Profile
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-medium text-slate-600 mb-1">Company / Store Name</label>
               <input
@@ -292,7 +292,7 @@ export const CompanyUsersModule: React.FC = () => {
               className="w-full h-9 px-3 rounded-lg bg-white border border-slate-300 text-slate-900 focus:outline-none focus:border-[#2563EB]"
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-medium text-slate-600 mb-1">Phone</label>
               <input
@@ -314,7 +314,7 @@ export const CompanyUsersModule: React.FC = () => {
           </div>
           {/* Store Logo & Print-on-Receipt Option */}
           <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-14 h-14 rounded-lg bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0">
                   {companyForm.logoDataUrl ? (
@@ -367,7 +367,7 @@ export const CompanyUsersModule: React.FC = () => {
               </div>
             </div>
 
-            <label className="flex items-center gap-2 pt-2 border-t border-slate-200 text-slate-700 cursor-pointer select-none">
+            <label className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 text-slate-700 cursor-pointer select-none">
               <input
                 type="checkbox"
                 data-testid="show-logo-on-receipt-toggle"
@@ -434,7 +434,7 @@ export const CompanyUsersModule: React.FC = () => {
 
         {/* Multi-Register Terminal Manager */}
         <div className="xl:col-span-6 bg-white border border-slate-200 rounded-xl p-4 space-y-3 text-xs shadow-xs">
-          <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
             <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
               <Monitor className="w-4 h-4 text-[#2563EB]" />
               <span>Branches & Cash Registers</span>
@@ -466,11 +466,11 @@ export const CompanyUsersModule: React.FC = () => {
             ))}
           </div>
 
-          <form onSubmit={handleAddRegister} className="grid grid-cols-12 gap-2 pt-2 border-t border-slate-200">
+          <form onSubmit={handleAddRegister} className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-2 border-t border-slate-200">
             <select
               value={targetBranchId}
               onChange={(e) => setTargetBranchId(e.target.value)}
-              className="col-span-4 h-9 px-2 rounded-lg bg-white border border-slate-300 text-slate-900"
+              className="sm:col-span-4 h-9 px-2 rounded-lg bg-white border border-slate-300 text-slate-900"
             >
               {branches.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -484,18 +484,18 @@ export const CompanyUsersModule: React.FC = () => {
               value={newRegName}
               onChange={(e) => setNewRegName(e.target.value)}
               placeholder="Counter 3"
-              className="col-span-4 h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-slate-900"
+              className="sm:col-span-4 h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-slate-900"
             />
             <input
               type="text"
               value={newRegCode}
               onChange={(e) => setNewRegCode(e.target.value)}
               placeholder="POS-03"
-              className="col-span-2 h-9 px-2 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono"
+              className="sm:col-span-2 h-9 px-2 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono"
             />
             <button
               type="submit"
-              className="col-span-2 h-9 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold flex items-center justify-center cursor-pointer"
+              className="sm:col-span-2 h-9 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold flex items-center justify-center cursor-pointer"
             >
               <Plus className="w-4 h-4" />
             </button>
@@ -505,7 +505,7 @@ export const CompanyUsersModule: React.FC = () => {
 
       {/* Staff Accounts & Role Permissions Matrix */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
-        <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 space-y-3">
+        <div className="px-3.5 lg:px-5 py-3.5 lg:py-4 bg-slate-50 border-b border-slate-200 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <span className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -517,7 +517,7 @@ export const CompanyUsersModule: React.FC = () => {
                 grants identical full store privileges to the Owner.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`text-[11px] font-bold tabular-nums px-2.5 py-1 rounded-md border ${
                   activeStoreQuota.canCreateCashier
@@ -539,7 +539,7 @@ export const CompanyUsersModule: React.FC = () => {
           </div>
 
           {/* Add New Staff Member Form */}
-          <form onSubmit={handleAddStaff} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs">
+          <form onSubmit={handleAddStaff} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 text-xs">
             <input
               type="text"
               required
@@ -547,7 +547,7 @@ export const CompanyUsersModule: React.FC = () => {
               onChange={(e) => setStaffName(e.target.value)}
               placeholder="Full Name (e.g. Sara Khan)"
               aria-label="New staff full name"
-              className="md:col-span-3 h-9 px-3 rounded-lg bg-white border border-slate-300 text-slate-900 focus:outline-none focus:border-[#2563EB]"
+              className="lg:col-span-3 h-9 px-3 rounded-lg bg-white border border-slate-300 text-slate-900 focus:outline-none focus:border-[#2563EB]"
             />
             <input
               type="email"
@@ -556,7 +556,7 @@ export const CompanyUsersModule: React.FC = () => {
               onChange={(e) => setStaffEmail(e.target.value)}
               placeholder="Email (sara@store.com)"
               aria-label="New staff email"
-              className="md:col-span-3 h-9 px-3 rounded-lg bg-white border border-slate-300 text-slate-900 focus:outline-none focus:border-[#2563EB]"
+              className="lg:col-span-3 h-9 px-3 rounded-lg bg-white border border-slate-300 text-slate-900 focus:outline-none focus:border-[#2563EB]"
             />
             <input
               type="password"
@@ -565,13 +565,13 @@ export const CompanyUsersModule: React.FC = () => {
               onChange={(e) => setStaffPassword(e.target.value)}
               placeholder="Password"
               aria-label="New staff password"
-              className="md:col-span-2 h-9 px-3 rounded-lg bg-white border border-slate-300 text-slate-900 focus:outline-none focus:border-[#2563EB]"
+              className="lg:col-span-2 h-9 px-3 rounded-lg bg-white border border-slate-300 text-slate-900 focus:outline-none focus:border-[#2563EB]"
             />
             <select
               value={staffRole}
               onChange={(e) => setStaffRole(e.target.value as 'admin' | 'manager' | 'cashier')}
               aria-label="New staff role"
-              className="md:col-span-2 h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-slate-900 font-medium focus:outline-none focus:border-[#2563EB]"
+              className="lg:col-span-2 h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-slate-900 font-medium focus:outline-none focus:border-[#2563EB]"
             >
               <option value="cashier">Cashier (POS Only)</option>
               <option value="manager">Manager (Operations)</option>
@@ -586,11 +586,11 @@ export const CompanyUsersModule: React.FC = () => {
               onChange={(e) => setStaffPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
               placeholder="PIN (4d)"
               aria-label="New staff 4-digit PIN"
-              className="md:col-span-1 h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono text-center focus:outline-none focus:border-[#2563EB]"
+              className="lg:col-span-1 h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono text-center focus:outline-none focus:border-[#2563EB]"
             />
             <button
               type="submit"
-              className="md:col-span-1 h-9 px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold flex items-center justify-center gap-1 cursor-pointer"
+              className="lg:col-span-1 h-9 px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold flex items-center justify-center gap-1 cursor-pointer"
             >
               <UserPlus className="w-3.5 h-3.5" />
               <span>Add</span>
@@ -598,19 +598,19 @@ export const CompanyUsersModule: React.FC = () => {
           </form>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="w-full overflow-x-auto">
           <table className="w-full text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] font-bold border-b border-slate-200">
               <tr>
-                <th className="py-2.5 px-4 text-left">Staff Member & Login</th>
-                <th className="py-2.5 px-3 text-left">Role / PIN</th>
-                <th className="py-2.5 px-3 text-center">Can Void</th>
-                <th className="py-2.5 px-3 text-center">Can Refund</th>
-                <th className="py-2.5 px-3 text-center">Max Disc %</th>
-                <th className="py-2.5 px-3 text-center">View Cost</th>
-                <th className="py-2.5 px-3 text-center">Back-Office</th>
-                <th className="py-2.5 px-3 text-center">Manage Staff</th>
-                <th className="py-2.5 px-4 text-right">Remove</th>
+                <th className="py-2.5 px-4 text-left whitespace-nowrap">Staff Member & Login</th>
+                <th className="py-2.5 px-3 text-left whitespace-nowrap">Role / PIN</th>
+                <th className="py-2.5 px-3 text-center whitespace-nowrap">Can Void</th>
+                <th className="py-2.5 px-3 text-center whitespace-nowrap">Can Refund</th>
+                <th className="py-2.5 px-3 text-center whitespace-nowrap">Max Disc %</th>
+                <th className="py-2.5 px-3 text-center whitespace-nowrap">View Cost</th>
+                <th className="py-2.5 px-3 text-center whitespace-nowrap">Back-Office</th>
+                <th className="py-2.5 px-3 text-center whitespace-nowrap">Manage Staff</th>
+                <th className="py-2.5 px-4 text-right whitespace-nowrap">Remove</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -653,7 +653,7 @@ export const CompanyUsersModule: React.FC = () => {
                       )}
                     </td>
 
-                    <td className="py-3 px-3">
+                    <td className="py-3 px-3 whitespace-nowrap">
                       <div className="flex items-center gap-2">
                         {isOwner ? (
                           <span className="uppercase font-bold text-[#2563EB]">OWNER</span>
@@ -672,7 +672,7 @@ export const CompanyUsersModule: React.FC = () => {
                       </div>
                     </td>
 
-                    <td className="py-3 px-3 text-center">
+                    <td className="py-3 px-3 text-center whitespace-nowrap">
                       <input
                         type="checkbox"
                         disabled={isOwner}
@@ -681,7 +681,7 @@ export const CompanyUsersModule: React.FC = () => {
                         className="accent-[#2563EB] cursor-pointer disabled:opacity-60"
                       />
                     </td>
-                    <td className="py-3 px-3 text-center">
+                    <td className="py-3 px-3 text-center whitespace-nowrap">
                       <input
                         type="checkbox"
                         disabled={isOwner}
@@ -690,7 +690,7 @@ export const CompanyUsersModule: React.FC = () => {
                         className="accent-[#2563EB] cursor-pointer disabled:opacity-60"
                       />
                     </td>
-                    <td className="py-3 px-3 text-center">
+                    <td className="py-3 px-3 text-center whitespace-nowrap">
                       <input
                         type="number"
                         disabled={isOwner}
@@ -707,7 +707,7 @@ export const CompanyUsersModule: React.FC = () => {
                         className="w-16 h-7 px-2 rounded bg-white border border-slate-300 text-center text-slate-900 tabular-nums disabled:bg-slate-100"
                       />
                     </td>
-                    <td className="py-3 px-3 text-center">
+                    <td className="py-3 px-3 text-center whitespace-nowrap">
                       <input
                         type="checkbox"
                         disabled={isOwner}
@@ -718,7 +718,7 @@ export const CompanyUsersModule: React.FC = () => {
                         className="accent-[#2563EB] cursor-pointer disabled:opacity-60"
                       />
                     </td>
-                    <td className="py-3 px-3 text-center">
+                    <td className="py-3 px-3 text-center whitespace-nowrap">
                       <input
                         type="checkbox"
                         disabled={isOwner}
@@ -729,7 +729,7 @@ export const CompanyUsersModule: React.FC = () => {
                         className="accent-[#2563EB] cursor-pointer disabled:opacity-60"
                       />
                     </td>
-                    <td className="py-3 px-3 text-center">
+                    <td className="py-3 px-3 text-center whitespace-nowrap">
                       <input
                         type="checkbox"
                         disabled={isOwner}
@@ -740,7 +740,7 @@ export const CompanyUsersModule: React.FC = () => {
                         className="accent-[#2563EB] cursor-pointer disabled:opacity-60"
                       />
                     </td>
-                    <td className="py-3 px-4 text-right">
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
                       {!isOwner ? (
                         <button
                           type="button"

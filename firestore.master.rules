@@ -44,11 +44,15 @@ service cloud.firestore {
       let nextCount = request.resource.data.registeredDevices is list
         ? request.resource.data.registeredDevices.size()
         : -1;
-      // Require signed-in terminal, active/trial license, and never allow shrinking/wiping existing devices
+      let preservesExistingDevices = !(resource.data.registeredDevices is list)
+        || request.resource.data.registeredDevices.hasAll(resource.data.registeredDevices);
+      // Require signed-in terminal, active/trial license, and append-only device registration
+      // so a terminal can never overwrite, unblock, or delete existing registered devices
       return isSignedIn()
         && resource.data.licenseStatus in ['active', 'trial']
         && changedKeys.hasOnly(allowedKeys)
         && request.resource.data.registeredDevices is list
+        && preservesExistingDevices
         && nextCount >= existingCount
         && nextCount <= maxAllowed;
     }

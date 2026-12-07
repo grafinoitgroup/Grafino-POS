@@ -153,7 +153,7 @@ export const EntitiesModule: React.FC = () => {
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-[11px] uppercase text-slate-500 font-semibold">Total Entities</div>
           <div className="text-2xl font-display font-bold text-slate-900 tabular-nums mt-1">
@@ -211,7 +211,7 @@ export const EntitiesModule: React.FC = () => {
               </button>
             ))}
           </div>
-          <div className="relative min-w-[220px]">
+          <div className="relative w-full sm:w-auto sm:min-w-[220px]">
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -223,16 +223,16 @@ export const EntitiesModule: React.FC = () => {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="w-full overflow-x-auto">
           <table className="w-full text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] border-b border-slate-200">
               <tr>
-                <th className="py-2.5 px-3 text-left">Entity / Code</th>
-                <th className="py-2.5 px-3 text-left">Type</th>
-                <th className="py-2.5 px-3 text-left">Price Tier</th>
-                <th className="py-2.5 px-3 text-right">Khata Balance / Limit</th>
-                <th className="py-2.5 px-3 text-right">Loyalty Points</th>
-                <th className="py-2.5 px-3 text-right">Actions</th>
+                <th className="py-2.5 px-3 text-left whitespace-nowrap">Entity / Code</th>
+                <th className="py-2.5 px-3 text-left whitespace-nowrap">Type</th>
+                <th className="py-2.5 px-3 text-left whitespace-nowrap">Price Tier</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Khata Balance / Limit</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Loyalty Points</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -244,7 +244,7 @@ export const EntitiesModule: React.FC = () => {
                       {e.code} · {e.phone || 'No phone'}
                     </div>
                   </td>
-                  <td className="py-2.5 px-3">
+                  <td className="py-2.5 px-3 whitespace-nowrap">
                     <div className="flex items-center gap-1">
                       {e.isCustomer && (
                         <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#2563EB] text-[10px] font-bold">
@@ -258,10 +258,10 @@ export const EntitiesModule: React.FC = () => {
                       )}
                     </div>
                   </td>
-                  <td className="py-2.5 px-3 uppercase font-semibold text-slate-700">
+                  <td className="py-2.5 px-3 uppercase font-semibold text-slate-700 whitespace-nowrap">
                     {e.defaultTier}
                   </td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">
+                  <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
                     <div
                       className={`font-bold ${
                         e.creditBalance > 0 ? 'text-amber-700' : 'text-slate-700'
@@ -273,13 +273,13 @@ export const EntitiesModule: React.FC = () => {
                       Limit {formatMoney(e.creditLimit)}
                     </div>
                   </td>
-                  <td className="py-2.5 px-3 text-right tabular-nums">
+                  <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
                     <span className="inline-flex items-center gap-1 font-semibold text-[#2563EB]">
                       <Award className="w-3.5 h-3.5" />
                       {e.loyaltyPoints.toLocaleString()}
                     </span>
                   </td>
-                  <td className="py-2.5 px-3 text-right">
+                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1">
                       {e.creditBalance > 0 && (
                         <button
@@ -453,7 +453,7 @@ export const EntitiesModule: React.FC = () => {
               {(ledgerEntity.creditHistory ?? []).map((entry) => (
                 <div
                   key={entry.id}
-                  className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between"
+                  className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2"
                 >
                   <div>
                     <div className="font-semibold text-slate-900">
@@ -514,8 +514,8 @@ export const EntitiesModule: React.FC = () => {
               </button>
             </div>
             <div className="p-5 space-y-3 text-xs">
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
                   <label className="block text-slate-700 mb-1">Full Name / Business</label>
                   <input
                     type="text"
@@ -536,7 +536,7 @@ export const EntitiesModule: React.FC = () => {
                   />
                 </div>
               </div>
-              <div className="flex items-center gap-5 py-1">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 py-1">
                 <label className="flex items-center gap-2 text-slate-800 cursor-pointer">
                   <input
                     type="checkbox"
@@ -554,7 +554,7 @@ export const EntitiesModule: React.FC = () => {
                   Supplier (Purchases GRN)
                 </label>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-700 mb-1">Phone</label>
                   <input
@@ -574,7 +574,7 @@ export const EntitiesModule: React.FC = () => {
                   />
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-slate-700 mb-1">Default Tier</label>
                   <select

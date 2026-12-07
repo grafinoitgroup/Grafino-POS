@@ -435,7 +435,7 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
             </form>
           )}
 
-          <div className="p-2 space-y-1 max-h-[540px] overflow-y-auto">
+          <div className="p-2 space-y-1 max-h-[220px] lg:max-h-[540px] overflow-y-auto">
             <button
               type="button"
               onClick={() => setSelectedCategoryId('all')}
@@ -503,7 +503,7 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
         {/* Product Grid / Table */}
         <div className="lg:col-span-9 bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="p-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <div className="relative flex-1 min-w-[220px]">
+            <div className="relative flex-1 min-w-0 sm:min-w-[220px]">
               <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -513,22 +513,22 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
                 className="w-full h-9 pl-9 pr-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-[#2563EB]/40"
               />
             </div>
-            <span className="text-xs text-slate-500 tabular-nums">
+            <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
               {filteredProducts.length} product(s)
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="w-full overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] border-b border-slate-200">
                 <tr>
-                  <th className="py-2.5 px-3 text-left">Product / SKU</th>
-                  <th className="py-2.5 px-3 text-left">Barcodes</th>
-                  <th className="py-2.5 px-3 text-right">Retail / MRP</th>
-                  <th className="py-2.5 px-3 text-right">Whl / VIP</th>
-                  {canViewCost && <th className="py-2.5 px-3 text-right">Cost / Markup</th>}
-                  <th className="py-2.5 px-3 text-right">Stock</th>
-                  <th className="py-2.5 px-3 text-right">Actions</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Product / SKU</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Barcodes</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Retail / MRP</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Whl / VIP</th>
+                  {canViewCost && <th className="py-2.5 px-3 text-right whitespace-nowrap">Cost / Markup</th>}
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Stock</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -575,7 +575,7 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
                           </div>
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 tabular-nums">
+                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap">
                         <div>{p.barcodes[0]?.code ?? '—'}</div>
                         {p.barcodes.length > 1 && (
                           <div className="text-[10px] text-[#2563EB]">
@@ -583,25 +583,25 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums">
+                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
                         <div className="font-bold text-slate-900">{formatMoney(p.retailPrice)}</div>
                         <div className="text-[10px] text-slate-500">
                           MRP {formatMoney(p.mrp)}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums text-slate-700">
+                      <td className="py-2.5 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
                         <div>{formatMoney(p.wholesalePrice)}</div>
                         <div className="text-[10px] text-sky-700">VIP {formatMoney(p.vipPrice)}</div>
                       </td>
                       {canViewCost && (
-                        <td className="py-2.5 px-3 text-right tabular-nums">
+                        <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
                           <div className="text-slate-800">{formatMoney(p.costPrice)}</div>
                           <div className="text-[10px] text-[#2563EB]">
                             +{markup.toFixed(0)}%
                           </div>
                         </td>
                       )}
-                      <td className="py-2.5 px-3 text-right tabular-nums">
+                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
                         <div
                           className={`font-bold ${
                             lowStock ? 'text-amber-700' : 'text-[#2563EB]'
@@ -618,7 +618,7 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-right">
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"

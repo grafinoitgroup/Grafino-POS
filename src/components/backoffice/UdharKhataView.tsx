@@ -11,6 +11,8 @@ import {
   Printer,
   Search,
   UserPlus,
+  Users,
+  X,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import type { Entity, PaymentMethod } from '../../types/pos';
@@ -46,6 +48,7 @@ export const UdharKhataView: React.FC = () => {
   const [filterMode, setFilterMode] = useState<'all' | 'due' | 'overdue'>('all');
   const [rightTab, setRightTab] = useState<'bills' | 'ledger'>('bills');
   const [showNewCustomerForm, setShowNewCustomerForm] = useState(false);
+  const [mobileCustomerDrawerOpen, setMobileCustomerDrawerOpen] = useState(false);
 
   // New customer quick-add state
   const [newName, setNewName] = useState('');
@@ -250,12 +253,22 @@ export const UdharKhataView: React.FC = () => {
         <BackOfficeHeader
           title="Customer Udhar / Credit Khata"
           subtitle="Track unpaid customer bills, collect partial installments, and update promised payment dates."
+          onOpenSidebar={() => setMobileCustomerDrawerOpen(true)}
+          sidebarAriaLabel="Open customer list"
         />
       </div>
 
       {/* Portfolio Summary Strip */}
-      <div className="no-print px-5 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 shrink-0">
-        <div className="flex flex-wrap items-center gap-3 text-xs">
+      <div className="no-print px-3 py-2.5 lg:px-5 lg:py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 lg:gap-4 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 lg:gap-3 text-xs">
+          <button
+            type="button"
+            onClick={() => setMobileCustomerDrawerOpen(true)}
+            className="lg:hidden px-3 py-1.5 rounded-lg bg-[#EFF6FF] border border-[#2563EB]/30 text-[#1D4ED8] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Customers ({filteredCustomerRows.length})</span>
+          </button>
           <div className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200">
             <span className="text-slate-500">Customers Owing: </span>
             <strong className="font-mono text-slate-900">{portfolioTotals.customersOwing}</strong>
@@ -285,9 +298,36 @@ export const UdharKhataView: React.FC = () => {
       </div>
 
       {/* Full-Screen Master-Detail Split Workspace */}
-      <main className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-        {/* Left Pane: Searchable Customer List + Quick-Add */}
-        <aside className="no-print lg:col-span-4 xl:col-span-3 bg-white border-r border-slate-200 flex flex-col min-h-0">
+      <main className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden relative">
+        {/* Mobile Backdrop for Customer Drawer (< lg) */}
+        {mobileCustomerDrawerOpen && (
+          <div
+            className="no-print fixed inset-0 z-40 bg-slate-900/45 backdrop-blur-[1px] lg:hidden"
+            onClick={() => setMobileCustomerDrawerOpen(false)}
+          />
+        )}
+
+        {/* Left Pane: Searchable Customer List + Quick-Add (Slide-over drawer < lg, fixed column lg+) */}
+        <aside
+          className={`no-print ${
+            mobileCustomerDrawerOpen
+              ? 'fixed inset-y-0 left-0 z-50 w-80 max-w-[88vw] flex shadow-2xl'
+              : 'hidden'
+          } lg:static lg:z-auto lg:w-auto lg:max-w-none lg:shadow-none lg:flex lg:col-span-4 xl:col-span-3 bg-white border-r border-slate-200 flex-col min-h-0`}
+        >
+          <div className="lg:hidden h-12 px-3.5 border-b border-slate-200 flex items-center justify-between shrink-0 bg-slate-50">
+            <span className="font-display text-xs font-bold text-slate-900">
+              Select Customer ({filteredCustomerRows.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setMobileCustomerDrawerOpen(false)}
+              aria-label="Close customer list"
+              className="w-8 h-8 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-600 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
           <div className="p-3.5 border-b border-slate-200 space-y-2.5 shrink-0">
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
@@ -418,6 +458,7 @@ export const UdharKhataView: React.FC = () => {
                       setSelectedCustomerId(customer.id);
                       setShowPaymentForm(false);
                       setFormError(null);
+                      setMobileCustomerDrawerOpen(false);
                     }}
                     className={`w-full px-4 py-3 text-left transition-colors flex items-center justify-between gap-3 cursor-pointer ${
                       isActive
@@ -482,7 +523,7 @@ export const UdharKhataView: React.FC = () => {
               Select a customer from the left to view their Credit / Udhar Khata.
             </div>
           ) : (
-            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+            <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 space-y-4 lg:space-y-5">
               {/* Printable Store Statement Banner */}
               {printMode && (
                 <div className="bg-white border border-slate-200 rounded-lg p-4 mb-2">
@@ -496,7 +537,7 @@ export const UdharKhataView: React.FC = () => {
               )}
 
               {/* Customer Header Card */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-4 lg:p-5 flex flex-wrap items-center justify-between gap-3 lg:gap-4">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h2 className="font-display text-xl font-bold text-slate-900">
@@ -543,7 +584,7 @@ export const UdharKhataView: React.FC = () => {
                   )}
                 </div>
 
-                <div className="no-print flex items-center gap-2.5 shrink-0">
+                <div className="no-print flex flex-wrap items-center gap-2 lg:gap-2.5 shrink-0">
                   <button
                     type="button"
                     onClick={handlePrintStatement}
@@ -566,7 +607,7 @@ export const UdharKhataView: React.FC = () => {
               </div>
 
               {/* 3 KPI Summary Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 lg:gap-4">
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                     Total Udhar Billed
@@ -755,7 +796,7 @@ export const UdharKhataView: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="text-xs text-slate-500">
                       {Number.parseFloat(payAmount) > 0 &&
                       roundMoney(
@@ -794,11 +835,11 @@ export const UdharKhataView: React.FC = () => {
 
               {/* Sub-Tabs: Udhar Bills vs Chronological Ledger */}
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="no-print px-4 pt-3 border-b border-slate-200 flex items-center gap-2 bg-slate-50/70">
+                <div className="no-print px-3 lg:px-4 pt-3 border-b border-slate-200 flex items-center gap-2 bg-slate-50/70 overflow-x-auto">
                   <button
                     type="button"
                     onClick={() => setRightTab('bills')}
-                    className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                       rightTab === 'bills'
                         ? 'border-[#2563EB] text-[#2563EB]'
                         : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -810,7 +851,7 @@ export const UdharKhataView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setRightTab('ledger')}
-                    className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                       rightTab === 'ledger'
                         ? 'border-[#2563EB] text-[#2563EB]'
                         : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -822,18 +863,18 @@ export const UdharKhataView: React.FC = () => {
                 </div>
 
                 {rightTab === 'bills' ? (
-                  <div className="overflow-x-auto">
+                  <div className="w-full overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                          <th className="py-2.5 px-4">Invoice #</th>
-                          <th className="py-2.5 px-3">Sale Date</th>
-                          <th className="py-2.5 px-3">Promised Date</th>
-                          <th className="py-2.5 px-3 text-right">Bill Total</th>
-                          <th className="py-2.5 px-3 text-right">Paid</th>
-                          <th className="py-2.5 px-3 text-right">Remaining</th>
-                          <th className="py-2.5 px-3">Status</th>
-                          <th className="no-print py-2.5 px-4 text-right">Action</th>
+                          <th className="py-2.5 px-4 whitespace-nowrap">Invoice #</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Sale Date</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Promised Date</th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">Bill Total</th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">Paid</th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">Remaining</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
+                          <th className="no-print py-2.5 px-4 text-right whitespace-nowrap">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-xs">
@@ -846,27 +887,27 @@ export const UdharKhataView: React.FC = () => {
                         ) : (
                           selectedSummary.allUdharInvoices.map(({ doc, status }) => (
                             <tr key={doc.id} className="hover:bg-slate-50/80">
-                              <td className="py-3 px-4 font-mono font-semibold text-slate-900">
+                              <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
                                 {doc.documentNumber}
                               </td>
-                              <td className="py-3 px-3 font-mono text-slate-600">
+                              <td className="py-3 px-3 font-mono text-slate-600 whitespace-nowrap">
                                 {doc.createdAt.slice(0, 10)}
                               </td>
-                              <td className="py-3 px-3 font-mono text-slate-700">
+                              <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
                                 {doc.dueDate || '—'}
                               </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900">
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
                                 {formatMoney(status.grandTotal)}
                               </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700">
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">
                                 {formatMoney(status.collectedAmount)}
                               </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-amber-700">
+                              <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-amber-700 whitespace-nowrap">
                                 {formatMoney(status.remainingDue)}
                               </td>
-                              <td className="py-3 px-3">
+                              <td className="py-3 px-3 whitespace-nowrap">
                                 <span
-                                  className={`inline-flex px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                  className={`inline-flex px-2 py-0.5 rounded text-[11px] font-semibold whitespace-nowrap ${
                                     status.displayStatus === 'Paid'
                                       ? 'bg-emerald-100 text-emerald-800'
                                       : status.displayStatus === 'Overdue'
@@ -879,19 +920,19 @@ export const UdharKhataView: React.FC = () => {
                                   {status.displayStatus}
                                 </span>
                               </td>
-                              <td className="no-print py-3 px-4 text-right">
+                              <td className="no-print py-3 px-4 text-right whitespace-nowrap">
                                 {status.remainingDue > 0.005 ? (
                                   <button
                                     type="button"
                                     onClick={() =>
                                       openReceivePaymentForm(doc.id, status.remainingDue)
                                     }
-                                    className="px-3 py-1 rounded-md bg-[#EFF6FF] hover:bg-blue-100 border border-[#2563EB]/30 text-[#1D4ED8] text-[11px] font-semibold cursor-pointer"
+                                    className="px-3 py-1 rounded-md bg-[#EFF6FF] hover:bg-blue-100 border border-[#2563EB]/30 text-[#1D4ED8] text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                                   >
                                     Collect
                                   </button>
                                 ) : (
-                                  <span className="text-[11px] text-emerald-600 font-medium">
+                                  <span className="text-[11px] text-emerald-600 font-medium whitespace-nowrap">
                                     Settled
                                   </span>
                                 )}
@@ -903,16 +944,16 @@ export const UdharKhataView: React.FC = () => {
                     </table>
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div className="w-full overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                          <th className="py-2.5 px-4">Date</th>
-                          <th className="py-2.5 px-3">Invoice / Ref</th>
+                          <th className="py-2.5 px-4 whitespace-nowrap">Date</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Invoice / Ref</th>
                           <th className="py-2.5 px-3">Description</th>
-                          <th className="py-2.5 px-3 text-right">+ Udhar Bill</th>
-                          <th className="py-2.5 px-3 text-right">- Paid</th>
-                          <th className="py-2.5 px-4 text-right">Running Balance</th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">+ Udhar Bill</th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">- Paid</th>
+                          <th className="py-2.5 px-4 text-right whitespace-nowrap">Running Balance</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-xs">
@@ -932,13 +973,13 @@ export const UdharKhataView: React.FC = () => {
                                 {entry.documentNumber}
                               </td>
                               <td className="py-3 px-3 text-slate-700">{entry.description}</td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums text-amber-700 font-semibold">
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-amber-700 font-semibold whitespace-nowrap">
                                 {entry.udharAmount > 0 ? `+${formatMoney(entry.udharAmount)}` : '—'}
                               </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 font-semibold">
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 font-semibold whitespace-nowrap">
                                 {entry.paidAmount > 0 ? `-${formatMoney(entry.paidAmount)}` : '—'}
                               </td>
-                              <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-slate-900">
+                              <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
                                 {formatMoney(entry.runningBalance)}
                               </td>
                             </tr>

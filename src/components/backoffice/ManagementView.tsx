@@ -342,8 +342,8 @@ export const ManagementView: React.FC = () => {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <header className="no-print h-14 px-4 lg:px-5 bg-white border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="no-print h-14 px-3 sm:px-4 lg:px-5 bg-white border-b border-slate-200 flex items-center justify-between gap-2 lg:gap-3 shrink-0">
+          <div className="flex items-center gap-2 lg:gap-2.5 min-w-0">
             <button
               type="button"
               data-testid="mobile-sidebar-toggle"
@@ -351,7 +351,7 @@ export const ManagementView: React.FC = () => {
               aria-label="Open back-office modules"
               className="lg:hidden w-9 h-9 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700 cursor-pointer shrink-0"
             >
-              <PanelLeftOpen className="w-4 h-4" />
+              <Menu className="w-4 h-4" />
             </button>
             <h1 className="font-display text-sm font-bold text-slate-900 truncate">
               {SIDEBAR_MODULES.find((m) => m.id === activeManagementModule)?.label ?? 'Management'}
@@ -371,7 +371,7 @@ export const ManagementView: React.FC = () => {
           </button>
         </header>
 
-        <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 lg:p-5">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-5">
           {renderModule()}
         </main>
       </div>

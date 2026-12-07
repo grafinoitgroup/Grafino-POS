@@ -440,8 +440,8 @@ export const DocumentsLedgerModule: React.FC = () => {
       {activeTabId === 'view' && (
         <div className="space-y-3">
           {/* Top Action Toolbar */}
-          <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="bg-white border border-slate-200 rounded-xl px-3 lg:px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 lg:gap-1.5">
               <button
                 type="button"
                 data-testid="docs-add-btn"
@@ -531,7 +531,7 @@ export const DocumentsLedgerModule: React.FC = () => {
             onSubmit={handleApplyFilters}
             className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs"
           >
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-2.5 text-xs items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 text-xs items-end">
               <div className="lg:col-span-3">
                 <label htmlFor="flt-product" className="block text-[11px] font-semibold text-slate-600 mb-1">
                   Product
@@ -707,7 +707,7 @@ export const DocumentsLedgerModule: React.FC = () => {
 
           {/* Top Table: Documents List */}
           <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
+            <div className="px-3.5 lg:px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-display font-bold text-slate-900">
                 Documents ({filteredDocs.length})
               </span>
@@ -716,7 +716,7 @@ export const DocumentsLedgerModule: React.FC = () => {
               </span>
             </div>
 
-            <div className="overflow-x-auto max-h-[300px] overflow-y-auto">
+            <div className="w-full overflow-x-auto max-h-[300px] overflow-y-auto">
               <table className="w-full text-xs border-collapse">
                 <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                   <tr>
@@ -731,18 +731,18 @@ export const DocumentsLedgerModule: React.FC = () => {
                         className="rounded border-slate-300 text-[#2563EB]"
                       />
                     </th>
-                    <th className="py-2 px-2.5 text-left">ID</th>
-                    <th className="py-2 px-2.5 text-left">Number</th>
-                    <th className="py-2 px-2.5 text-left">External Doc</th>
-                    <th className="py-2 px-2.5 text-left">Document Type</th>
-                    <th className="py-2 px-2.5 text-left">Paid Status</th>
-                    <th className="py-2 px-2.5 text-left">Supplier / Customer</th>
-                    <th className="py-2 px-2.5 text-left">Date</th>
-                    <th className="py-2 px-2.5 text-left">Due Date</th>
-                    <th className="py-2 px-2.5 text-right">Total</th>
-                    <th className="py-2 px-2.5 text-right">Paid Amount</th>
-                    <th className="py-2 px-2.5 text-right">Remaining Balance</th>
-                    <th className="py-2 px-2.5 text-left">User</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">ID</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">Number</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">External Doc</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">Document Type</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">Paid Status</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">Supplier / Customer</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">Date</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">Due Date</th>
+                    <th className="py-2 px-2.5 text-right whitespace-nowrap">Total</th>
+                    <th className="py-2 px-2.5 text-right whitespace-nowrap">Paid Amount</th>
+                    <th className="py-2 px-2.5 text-right whitespace-nowrap">Remaining Balance</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">User</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 font-mono tabular-nums">
@@ -839,8 +839,8 @@ export const DocumentsLedgerModule: React.FC = () => {
 
           {/* Bottom Table: Document Items Preview */}
           <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2">
+            <div className="px-3.5 lg:px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="font-display font-bold text-slate-900">
                   Document Items ({selectedDoc?.items.length ?? 0})
                 </span>
@@ -852,7 +852,7 @@ export const DocumentsLedgerModule: React.FC = () => {
                 )}
               </div>
               {selectedDoc && (
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => openExistingDocumentTab(selectedDoc, 'payments')}
@@ -871,19 +871,19 @@ export const DocumentsLedgerModule: React.FC = () => {
               )}
             </div>
 
-            <div className="overflow-x-auto max-h-[240px] overflow-y-auto">
+            <div className="w-full overflow-x-auto max-h-[240px] overflow-y-auto">
               <table className="w-full text-xs border-collapse">
                 <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                   <tr>
-                    <th className="py-2 px-3 text-left">Code</th>
-                    <th className="py-2 px-3 text-left">Name</th>
-                    <th className="py-2 px-3 text-left">Unit</th>
-                    <th className="py-2 px-3 text-right">Quantity</th>
-                    <th className="py-2 px-3 text-right">Price Before Tax</th>
-                    <th className="py-2 px-3 text-right">Tax</th>
-                    <th className="py-2 px-3 text-right">Price</th>
-                    <th className="py-2 px-3 text-right">Discount</th>
-                    <th className="py-2 px-3 text-right">Total</th>
+                    <th className="py-2 px-3 text-left whitespace-nowrap">Code</th>
+                    <th className="py-2 px-3 text-left whitespace-nowrap">Name</th>
+                    <th className="py-2 px-3 text-left whitespace-nowrap">Unit</th>
+                    <th className="py-2 px-3 text-right whitespace-nowrap">Quantity</th>
+                    <th className="py-2 px-3 text-right whitespace-nowrap">Price Before Tax</th>
+                    <th className="py-2 px-3 text-right whitespace-nowrap">Tax</th>
+                    <th className="py-2 px-3 text-right whitespace-nowrap">Price</th>
+                    <th className="py-2 px-3 text-right whitespace-nowrap">Discount</th>
+                    <th className="py-2 px-3 text-right whitespace-nowrap">Total</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 font-mono tabular-nums">
@@ -896,30 +896,30 @@ export const DocumentsLedgerModule: React.FC = () => {
                   ) : (
                     selectedDoc.items.map((line) => (
                       <tr key={line.lineId} className="hover:bg-slate-50">
-                        <td className="py-2 px-3 text-slate-600">{line.sku}</td>
+                        <td className="py-2 px-3 text-slate-600 whitespace-nowrap">{line.sku}</td>
                         <td className="py-2 px-3 font-sans font-semibold text-slate-900">
                           {line.name}
                           {line.expiryDate && (
-                            <span className="ml-2 text-[10px] font-mono text-amber-700">
+                            <span className="ml-2 text-[10px] font-mono text-amber-700 whitespace-nowrap">
                               (Exp {line.expiryDate})
                             </span>
                           )}
                         </td>
-                        <td className="py-2 px-3 text-slate-600">{line.unit}</td>
-                        <td className="py-2 px-3 text-right font-semibold text-slate-900">
+                        <td className="py-2 px-3 text-slate-600 whitespace-nowrap">{line.unit}</td>
+                        <td className="py-2 px-3 text-right font-semibold text-slate-900 whitespace-nowrap">
                           {line.quantity}
                         </td>
-                        <td className="py-2 px-3 text-right text-slate-700">
+                        <td className="py-2 px-3 text-right text-slate-700 whitespace-nowrap">
                           {fmtMoney(line.priceBeforeTax ?? line.unitPrice)}
                         </td>
-                        <td className="py-2 px-3 text-right text-slate-600">{line.taxRate}%</td>
-                        <td className="py-2 px-3 text-right text-slate-700">
+                        <td className="py-2 px-3 text-right text-slate-600 whitespace-nowrap">{line.taxRate}%</td>
+                        <td className="py-2 px-3 text-right text-slate-700 whitespace-nowrap">
                           {fmtMoney(line.unitPrice)}
                         </td>
-                        <td className="py-2 px-3 text-right text-amber-700">
+                        <td className="py-2 px-3 text-right text-amber-700 whitespace-nowrap">
                           {line.discountAmount > 0 ? `-${fmtMoney(line.discountAmount)}` : '0.00'}
                         </td>
-                        <td className="py-2 px-3 text-right font-bold text-[#1D4ED8]">
+                        <td className="py-2 px-3 text-right font-bold text-[#1D4ED8] whitespace-nowrap">
                           {fmtMoney(line.lineTotal)}
                         </td>
                       </tr>

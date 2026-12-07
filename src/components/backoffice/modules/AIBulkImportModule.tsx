@@ -565,7 +565,7 @@ export const AIBulkImportModule: React.FC = () => {
   return (
     <div className="space-y-4">
       {/* Top Module Header & Live Quota Strip */}
-      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-white border border-slate-200 rounded-xl px-3.5 lg:px-4 py-3 lg:py-3.5 flex flex-wrap items-center justify-between gap-3 lg:gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-lg bg-[#2563EB] text-white flex items-center justify-center shrink-0">
             <Bot className="w-5 h-5" />
@@ -574,14 +574,14 @@ export const AIBulkImportModule: React.FC = () => {
             <h2 className="font-display font-bold text-base text-slate-900 truncate">
               {AI_DISPLAY_NAME} Bulk Import Assistant
             </h2>
-            <p className="text-xs text-slate-500 truncate">
+            <p className="text-xs text-slate-500 sm:truncate">
               Upload supplier bill photos, PDFs, or CSV price lists in chat, review extracted items, and add products in one batch.
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="min-w-[210px] space-y-1">
+        <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+          <div className="w-full sm:w-auto sm:min-w-[210px] space-y-1">
             <div className="flex items-center justify-between gap-3 text-xs tabular-nums">
               <span className={`font-bold ${quotaToneText}`}>
                 {quota.remainingCredits} / {quota.monthlyCredits} Credits Left
@@ -598,7 +598,7 @@ export const AIBulkImportModule: React.FC = () => {
 
           <div className="h-7 w-px bg-slate-200 hidden sm:block" />
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleClearChat}
@@ -660,7 +660,7 @@ export const AIBulkImportModule: React.FC = () => {
           }`}
         >
           {/* Chat Pane Sub-header */}
-          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 shrink-0">
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="text-xs font-bold text-slate-900">{AI_DISPLAY_NAME} Chat</div>
             <div className="text-[11px] text-slate-500">
               JPG · PNG · WEBP · PDF · CSV · Text
@@ -868,7 +868,7 @@ export const AIBulkImportModule: React.FC = () => {
                 placeholder="Paste a wholesale product list, or upload a supplier bill photo / PDF / CSV and add instructions (e.g. add 15% markup)..."
                 className="w-full px-3 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 resize-none focus:outline-none bg-transparent"
               />
-              <div className="px-2.5 py-2 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between gap-2">
+              <div className="px-2.5 py-2 border-t border-slate-100 bg-slate-50/60 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -931,7 +931,7 @@ export const AIBulkImportModule: React.FC = () => {
           )}
           {/* Staging Header */}
           <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="font-bold text-slate-900">
                 Staged Products ({stagedRows.length})
               </span>
@@ -987,7 +987,7 @@ export const AIBulkImportModule: React.FC = () => {
 
           {/* Staging Body */}
           {stagedRows.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+            <div className="flex-1 flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8 text-center">
               {lastCommittedCount !== null ? (
                 <div className="max-w-sm space-y-3">
                   <div className="w-12 h-12 mx-auto rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center">
@@ -999,7 +999,7 @@ export const AIBulkImportModule: React.FC = () => {
                   <p className="text-xs text-slate-500 leading-relaxed">
                     Your imported items are now live across POS Register, Stock &amp; Expiry, and Barcode Labels. Upload another bill on the left or inspect your catalog.
                   </p>
-                  <div className="flex items-center justify-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
@@ -1031,7 +1031,7 @@ export const AIBulkImportModule: React.FC = () => {
                       Upload a supplier bill photo, PDF, or CSV in the chat on the left. Every extracted product can be reviewed and edited here before saving to your store database.
                     </p>
                   </div>
-                  <div className="grid grid-cols-3 gap-2 text-left pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-left pt-1">
                     <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
                       <div className="text-[11px] font-bold text-slate-900">1. Upload or Paste</div>
                       <p className="text-[11px] text-slate-500 mt-0.5">
@@ -1064,7 +1064,7 @@ export const AIBulkImportModule: React.FC = () => {
             </div>
           ) : (
             <>
-              <div className="flex-1 overflow-auto">
+              <div className="w-full flex-1 overflow-x-auto overflow-y-auto">
                 <datalist id="grafino-ai-chat-categories">
                   {categories.map((cat) => (
                     <option key={cat.id} value={cat.name} />
@@ -1073,7 +1073,7 @@ export const AIBulkImportModule: React.FC = () => {
                 <table className="w-full text-left border-collapse text-xs min-w-[820px]">
                   <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase">
                     <tr>
-                      <th className="py-2.5 px-2.5 w-9 text-center">
+                      <th className="py-2.5 px-2.5 w-9 text-center whitespace-nowrap">
                         <input
                           type="checkbox"
                           checked={allSelected}
@@ -1082,16 +1082,16 @@ export const AIBulkImportModule: React.FC = () => {
                           className="rounded border-slate-300 accent-[#2563EB] cursor-pointer"
                         />
                       </th>
-                      <th className="py-2.5 px-2">Product Name</th>
-                      <th className="py-2.5 px-2 w-28">SKU</th>
-                      <th className="py-2.5 px-2 w-36">EAN-13 Barcode</th>
-                      <th className="py-2.5 px-2 w-28">Category</th>
-                      <th className="py-2.5 px-2 w-24 text-right">Cost</th>
-                      <th className="py-2.5 px-2 w-24 text-right">Sale</th>
-                      <th className="py-2.5 px-2 w-20 text-right">Stock</th>
-                      <th className="py-2.5 px-2 w-20">Unit</th>
-                      <th className="py-2.5 px-2 w-32">Expiry</th>
-                      <th className="py-2.5 px-2 w-9" />
+                      <th className="py-2.5 px-2 whitespace-nowrap">Product Name</th>
+                      <th className="py-2.5 px-2 w-28 whitespace-nowrap">SKU</th>
+                      <th className="py-2.5 px-2 w-36 whitespace-nowrap">EAN-13 Barcode</th>
+                      <th className="py-2.5 px-2 w-28 whitespace-nowrap">Category</th>
+                      <th className="py-2.5 px-2 w-24 text-right whitespace-nowrap">Cost</th>
+                      <th className="py-2.5 px-2 w-24 text-right whitespace-nowrap">Sale</th>
+                      <th className="py-2.5 px-2 w-20 text-right whitespace-nowrap">Stock</th>
+                      <th className="py-2.5 px-2 w-20 whitespace-nowrap">Unit</th>
+                      <th className="py-2.5 px-2 w-32 whitespace-nowrap">Expiry</th>
+                      <th className="py-2.5 px-2 w-9 whitespace-nowrap" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">

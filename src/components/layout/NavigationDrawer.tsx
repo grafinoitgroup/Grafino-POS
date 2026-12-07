@@ -53,8 +53,8 @@ export const NavigationDrawer: React.FC = () => {
       />
 
       {/* Light-Theme Slide-Over Drawer */}
-      <aside className="w-80 max-w-[85vw] bg-white border-l border-slate-200 h-full flex flex-col shadow-2xl text-slate-900">
-        <div className="h-14 px-5 border-b border-slate-200 flex items-center justify-between">
+      <aside className="w-80 max-w-[90vw] sm:max-w-[85vw] bg-white border-l border-slate-200 h-full flex flex-col shadow-2xl text-slate-900">
+        <div className="h-14 px-4 lg:px-5 border-b border-slate-200 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-7 h-7 rounded-md bg-[#2563EB] flex items-center justify-center text-white">
               <Store className="w-4 h-4 stroke-[2.25]" />

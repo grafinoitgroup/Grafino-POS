@@ -37,7 +37,7 @@ export const ZReportView: React.FC = () => {
         subtitle="Full shift financial summary, tax totals, payment breakdown, and cash drawer reconciliation."
       />
 
-      <main className="flex-1 max-w-6xl w-full mx-auto p-6 space-y-6">
+      <main className="flex-1 max-w-6xl w-full mx-auto p-3 sm:p-4 lg:p-6 space-y-4 lg:space-y-6">
         {shiftClosedBanner && (
           <div className="p-4 rounded-xl bg-[#EFF6FF] border border-[#2563EB]/40 flex items-center gap-3 text-sm text-emerald-200">
             <CheckCircle2 className="w-5 h-5 text-[#2563EB] shrink-0" />
@@ -49,7 +49,7 @@ export const ZReportView: React.FC = () => {
         )}
 
         {/* Top KPI Row */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">
           <div className="p-4 rounded-xl bg-white border border-slate-200">
             <div className="text-xs text-slate-500">Net Sales (Incl. Tax)</div>
             <div className="mt-1.5 font-mono tabular-nums text-2xl font-extrabold text-[#2563EB]">
@@ -92,10 +92,10 @@ export const ZReportView: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6">
           {/* Printable Z-Report Sheet */}
-          <section className="lg:col-span-7 printable-area bg-white text-slate-900 rounded-xl p-6 shadow-xl font-mono text-xs space-y-5">
-            <div className="flex items-start justify-between border-b border-slate-300 pb-4">
+          <section className="lg:col-span-7 printable-area bg-white text-slate-900 rounded-xl p-4 lg:p-6 shadow-xl font-mono text-xs space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-300 pb-4">
               <div>
                 <div className="font-display text-lg font-extrabold text-slate-900 flex items-center gap-2">
                   <FileBarChart2 className="w-5 h-5 text-emerald-700" />
@@ -206,7 +206,7 @@ export const ZReportView: React.FC = () => {
           {/* Drawer Count & Close Shift Form */}
           <form
             onSubmit={handleCloseShift}
-            className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4 h-fit"
+            className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 lg:p-6 space-y-4 h-fit"
           >
             <h2 className="font-display text-base font-bold text-slate-900">
               Blind Cash Count & Close Shift
@@ -230,7 +230,7 @@ export const ZReportView: React.FC = () => {
               />
             </div>
 
-            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between">
+            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-slate-500">Cash Variance (Over / Short)</span>
               <span
                 className={`font-mono tabular-nums text-base font-bold ${

@@ -183,7 +183,7 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({
           </div>
         </div>
 
-        <div className="divide-y divide-slate-200 max-h-[540px] overflow-y-auto">
+        <div className="divide-y divide-slate-200 max-h-[260px] lg:max-h-[540px] overflow-y-auto">
           {filteredSuppliers.map((sup) => {
             const sum = supplierSummaries.get(sup.id);
             const active = activeSupplier?.id === sup.id;
@@ -270,7 +270,7 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({
             </div>
 
             {/* 3 Khata Summary Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
                 <div className="text-xs font-semibold text-slate-500">Total Purchases</div>
                 <div className="mt-1.5 font-mono tabular-nums text-2xl font-extrabold text-slate-900">
@@ -330,7 +330,7 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({
 
             {/* Chronological Ledger Table */}
             <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div className="px-3.5 lg:px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-display text-sm font-bold text-slate-900">
                     Chronological Khata Ledger
@@ -339,22 +339,22 @@ export const SupplierKhataView: React.FC<SupplierKhataViewProps> = ({
                     Click any row to jump directly to that document&apos;s Payments tab and record the next installment.
                   </p>
                 </div>
-                <span className="text-xs font-mono text-slate-500">
+                <span className="text-xs font-mono text-slate-500 whitespace-nowrap">
                   {activeSummary.entries.length} entry(s)
                 </span>
               </div>
 
-              <div className="overflow-x-auto">
+              <div className="w-full overflow-x-auto">
                 <table className="w-full text-xs border-collapse">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                     <tr>
-                      <th className="py-2.5 px-3 text-left">Date</th>
-                      <th className="py-2.5 px-3 text-left">Document #</th>
-                      <th className="py-2.5 px-3 text-left">Ledger Entry</th>
-                      <th className="py-2.5 px-3 text-right">+ Bill Amount</th>
-                      <th className="py-2.5 px-3 text-right">- Paid Amount</th>
-                      <th className="py-2.5 px-3 text-right">Running Balance</th>
-                      <th className="py-2.5 px-3 text-right">Action</th>
+                      <th className="py-2.5 px-3 text-left whitespace-nowrap">Date</th>
+                      <th className="py-2.5 px-3 text-left whitespace-nowrap">Document #</th>
+                      <th className="py-2.5 px-3 text-left whitespace-nowrap">Ledger Entry</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">+ Bill Amount</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">- Paid Amount</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Running Balance</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 font-mono tabular-nums">

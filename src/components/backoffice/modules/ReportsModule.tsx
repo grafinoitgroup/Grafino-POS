@@ -349,7 +349,7 @@ export const ReportsModule: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* Left Pane: Select report to view or print */}
           <section className="lg:col-span-8 bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden flex flex-col">
-            <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="px-3.5 lg:px-5 py-3 lg:py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-base font-bold text-slate-900">
                   Select report to view or print
@@ -381,7 +381,7 @@ export const ReportsModule: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-4 max-h-[650px] overflow-y-auto space-y-5">
+            <div className="p-3 lg:p-4 max-h-[340px] lg:max-h-[650px] overflow-y-auto space-y-5">
               {REPORT_SECTIONS.map((section) => {
                 const items = filteredCatalog.filter((r) => r.section === section);
                 if (items.length === 0) return null;
@@ -610,7 +610,7 @@ export const ReportsModule: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label htmlFor="rep-flt-from" className="block text-[10px] font-semibold text-slate-500 mb-1">
                       From
@@ -637,7 +637,7 @@ export const ReportsModule: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-4 gap-1">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
                   {(
                     [
                       { id: 'today', label: 'Today' },
@@ -702,7 +702,7 @@ export const ReportsModule: React.FC = () => {
       {activeOpenTab && activeGeneratedReport && (
         <div className="space-y-4">
           {/* Viewer Toolbar & Filter Chips */}
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5 lg:p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
                 <span className="px-2 py-0.5 rounded bg-[#EFF6FF] border border-[#2563EB]/25 text-[#2563EB] text-[10px] font-bold uppercase">
@@ -761,7 +761,7 @@ export const ReportsModule: React.FC = () => {
           </div>
 
           {/* KPI Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {activeGeneratedReport.kpis.map((kpi) => (
               <div
                 key={kpi.label}
@@ -787,16 +787,16 @@ export const ReportsModule: React.FC = () => {
 
           {/* Report Data Table */}
           <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-slate-800">
                 {activeGeneratedReport.description}
               </span>
-              <span className="font-mono text-slate-500">
+              <span className="font-mono text-slate-500 whitespace-nowrap">
                 {activeGeneratedReport.rows.length} row(s)
               </span>
             </div>
 
-            <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
+            <div className="w-full overflow-x-auto max-h-[460px] overflow-y-auto">
               <table className="w-full text-xs border-collapse">
                 <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                   <tr>

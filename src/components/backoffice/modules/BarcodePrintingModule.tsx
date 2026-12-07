@@ -713,7 +713,7 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
   return (
     <div data-testid="barcode-printing-screen" className="flex flex-col gap-3.5">
       {/* Compact Top Header Bar */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-xs">
+      <div className="no-print bg-white border border-slate-200 rounded-xl px-3 lg:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-xs">
         <div className="flex items-center gap-2.5 min-w-0">
           {cameFromProducts && onBackToProducts && (
             <button
@@ -764,7 +764,7 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             data-testid="btn-reset-label-defaults"
@@ -817,7 +817,7 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
       >
         {/* Component 1: Product & Barcode Selection (Formatted Horizontally) */}
         <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-3 shadow-xs flex flex-col justify-between gap-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
               Product &amp; Barcode
             </div>
@@ -945,7 +945,7 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
 
         {/* Component 2: Desktop / Browser Printer Selection */}
         <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-3 shadow-xs flex flex-col justify-between gap-2">
-          <div className="flex items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
               <Printer className="w-3.5 h-3.5 text-[#2563EB]" />
               <span>Printer Selection</span>
@@ -986,7 +986,7 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
           </select>
 
           {desktopMode ? (
-            <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] text-emerald-800 flex items-center justify-between gap-2">
+            <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] text-emerald-800 flex flex-wrap items-center justify-between gap-2">
               <div className="font-semibold flex items-center gap-1.5 min-w-0 truncate">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
@@ -1267,7 +1267,7 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
           </div>
 
           {/* Center Paper Canvas with Subtle Dot Grid */}
-          <div className="flex-1 overflow-auto p-5 flex justify-center items-start bg-[#E9EEF5] bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:16px_16px]">
+          <div className="w-full flex-1 overflow-auto p-3 lg:p-5 flex justify-start sm:justify-center items-start bg-[#E9EEF5] bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:16px_16px]">
             <div
               style={{
                 transform: previewZoom === 100 ? undefined : `scale(${previewZoom / 100})`,
@@ -1376,7 +1376,7 @@ export const BarcodePrintingModule: React.FC<BarcodePrintingModuleProps> = ({
           {/* Compact Preview Bottom Status Strip (NO duplicate Save button) */}
           <div
             data-testid="preview-status-strip"
-            className="no-print px-3.5 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-600 shrink-0"
+            className="no-print px-3.5 py-2 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 shrink-0"
           >
             <span className="truncate">
               Output:{' '}

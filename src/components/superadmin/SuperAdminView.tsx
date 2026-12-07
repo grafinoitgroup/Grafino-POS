@@ -30,7 +30,6 @@ import {
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import {
-  generateUniqueShopCode,
   parseClientFirebaseConfigJson,
   testClientFirebaseConnection,
 } from '../../lib/firebase';
@@ -50,6 +49,42 @@ import {
 } from '../../utils/aiImportEngine';
 import { getStoreQuotaUsage } from '../../utils/posEngine';
 import { IncreaseAIQuotaModal } from '../modals/IncreaseAIQuotaModal';
+
+const SHOP_CODE_CHARSET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+
+function generateSecureShopCode(existingStores: StoreTenant[]): string {
+  const used = new Set(
+    existingStores.map((s) => (s.shopCode || s.code || '').trim().toUpperCase())
+  );
+  const maxUnbiasedByte = 256 - (256 % SHOP_CODE_CHARSET.length); // 252
+
+  const randomSegment = (length: number): string => {
+    const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+    let out = '';
+    while (out.length < length) {
+      if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+        const buf = new Uint8Array(length * 2);
+        cryptoObj.getRandomValues(buf);
+        for (let i = 0; i < buf.length && out.length < length; i++) {
+          if (buf[i] < maxUnbiasedByte) {
+            out += SHOP_CODE_CHARSET[buf[i] % SHOP_CODE_CHARSET.length];
+          }
+        }
+      } else {
+        out += SHOP_CODE_CHARSET[Math.floor(Math.random() * SHOP_CODE_CHARSET.length)];
+      }
+    }
+    return out;
+  };
+
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const candidate = `GRF-${randomSegment(4)}-${randomSegment(4)}`;
+    if (!used.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `GRF-${randomSegment(4)}-${randomSegment(4)}`;
+}
 
 const LICENSE_STATUS_OPTIONS: Array<{ value: LicenseStatus; label: string }> = [
   { value: 'active', label: 'Active' },
@@ -92,7 +127,7 @@ export const SuperAdminView: React.FC = () => {
 
   // Create Store Form State
   const [storeName, setStoreName] = useState('');
-  const [storeCode, setStoreCode] = useState(() => generateUniqueShopCode(stores));
+  const [storeCode, setStoreCode] = useState(() => generateSecureShopCode(stores));
   const [address, setAddress] = useState('');
   const [phone, setPhone] = useState('');
   const [taxNumber, setTaxNumber] = useState('');
@@ -168,7 +203,7 @@ export const SuperAdminView: React.FC = () => {
       const taken = stores.some(
         (s) => (s.shopCode || s.code).toUpperCase() === prev.trim().toUpperCase()
       );
-      return !prev.trim() || taken ? generateUniqueShopCode(stores) : prev;
+      return !prev.trim() || taken ? generateSecureShopCode(stores) : prev;
     });
   }, [stores]);
 
@@ -296,7 +331,7 @@ export const SuperAdminView: React.FC = () => {
           clientProjectId: clientFirebaseConfig?.projectId,
         });
         setStoreName('');
-        setStoreCode(generateUniqueShopCode([...stores, ...(result.store ? [result.store] : [])]));
+        setStoreCode(generateSecureShopCode([...stores, ...(result.store ? [result.store] : [])]));
         setAddress('');
         setPhone('');
         setTaxNumber('');
@@ -402,29 +437,29 @@ export const SuperAdminView: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#F4F6F9] text-[#0F172A] flex flex-col">
       {/* Top Bar */}
-      <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between sticky top-0 z-20">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[#2563EB] text-white flex items-center justify-center shadow-sm">
+      <header className="min-h-16 lg:h-16 bg-white border-b border-slate-200 px-3 sm:px-4 lg:px-6 py-2 lg:py-0 flex flex-wrap items-center justify-between gap-2 sticky top-0 z-20">
+        <div className="flex items-center gap-2.5 lg:gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-[#2563EB] text-white flex items-center justify-center shadow-sm shrink-0">
             <ShieldCheck className="w-5 h-5" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-display font-bold text-lg text-slate-900 tracking-tight">
+              <span className="font-display font-bold text-base lg:text-lg text-slate-900 tracking-tight">
                 Grafino POS
               </span>
               <span className="text-slate-300">·</span>
-              <span className="text-sm font-semibold text-[#2563EB]">
+              <span className="text-xs lg:text-sm font-semibold text-[#2563EB]">
                 Super Admin Licensing Console
               </span>
             </div>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-500 hidden sm:block">
               Firebase POS Control Plane · Master DB stores licensing only, each shop owns its
               operational Firebase
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 lg:gap-3 shrink-0">
           <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 border border-blue-200 text-xs font-medium text-blue-800">
             <Database className="w-3.5 h-3.5 text-[#2563EB]" />
             <span>Master DB:</span>
@@ -439,7 +474,7 @@ export const SuperAdminView: React.FC = () => {
           <button
             type="button"
             onClick={() => void logoutCompletely()}
-            className="h-9 px-3.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="h-9 px-3 lg:px-3.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Sign Out</span>
@@ -447,9 +482,9 @@ export const SuperAdminView: React.FC = () => {
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-5 py-6 space-y-6">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-4 lg:px-5 py-4 lg:py-6 space-y-5 lg:space-y-6">
         {/* KPI Strip */}
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
             <div className="flex items-center justify-between text-xs font-medium text-slate-500">
               <span>Registered Shops</span>
@@ -505,7 +540,7 @@ export const SuperAdminView: React.FC = () => {
         <section className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           {/* Left: Create New Shop & Link Client Firebase */}
           <div className="xl:col-span-4 bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70">
+            <div className="px-4 lg:px-5 py-3.5 lg:py-4 border-b border-slate-200 bg-slate-50/70">
               <div className="flex items-center gap-2">
                 <Plus className="w-4 h-4 text-[#2563EB]" />
                 <h2 className="font-display font-bold text-sm text-slate-900">
@@ -518,7 +553,7 @@ export const SuperAdminView: React.FC = () => {
               </p>
             </div>
 
-            <form onSubmit={handleCreateStore} className="p-5 space-y-4">
+            <form onSubmit={handleCreateStore} className="p-4 lg:p-5 space-y-4">
               {formError && (
                 <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
                   {formError}
@@ -535,7 +570,7 @@ export const SuperAdminView: React.FC = () => {
                     Share this <strong>Shop Code</strong> with <strong>{createdBanner.storeName}</strong>{' '}
                     to connect their POS terminal:
                   </div>
-                  <div className="flex items-center justify-between gap-2 bg-white border border-emerald-300 rounded-lg px-3 py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-emerald-300 rounded-lg px-3 py-2">
                     <span className="font-mono text-base font-bold tracking-wider text-slate-900">
                       {createdBanner.shopCode}
                     </span>
@@ -583,7 +618,7 @@ export const SuperAdminView: React.FC = () => {
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Unique Shop Code *
@@ -596,13 +631,13 @@ export const SuperAdminView: React.FC = () => {
                         onChange={(e) =>
                           setStoreCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))
                         }
-                        placeholder="SHOP-101"
+                        placeholder="GRF-A7K2-9XM4"
                         className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB]"
                       />
                       <button
                         type="button"
-                        title="Generate unique Shop Code"
-                        onClick={() => setStoreCode(generateUniqueShopCode(stores))}
+                        title="Generate random Shop Code"
+                        onClick={() => setStoreCode(generateSecureShopCode(stores))}
                         className="h-10 w-10 shrink-0 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
@@ -628,7 +663,7 @@ export const SuperAdminView: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Phone</label>
                     <input
@@ -700,8 +735,8 @@ export const SuperAdminView: React.FC = () => {
                   />
                 </div>
 
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="col-span-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Owner Password *
                     </label>
@@ -737,7 +772,7 @@ export const SuperAdminView: React.FC = () => {
                   <span>3. Quotas (Branches, Cashiers & Devices)</span>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div>
                     <label
                       htmlFor="create-max-branches"
@@ -803,7 +838,7 @@ export const SuperAdminView: React.FC = () => {
 
               {/* 4. Client Firebase Config (BYOF) */}
               <div className="pt-3 border-t border-slate-200 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-700">
                     <Flame className="w-3.5 h-3.5 text-amber-500" />
                     <span>4. Client Firebase Config (JSON)</span>
@@ -875,7 +910,7 @@ export const SuperAdminView: React.FC = () => {
           {/* Right: Provisioned Shops Table + Audit Logs */}
           <div className="xl:col-span-8 space-y-6">
             <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+              <div className="px-4 lg:px-5 py-3.5 lg:py-4 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-display font-bold text-sm text-slate-900">
                     Provisioned Shops, Licenses & Client Firebase Registry
@@ -885,19 +920,19 @@ export const SuperAdminView: React.FC = () => {
                     directly into any shop&apos;s POS.
                   </p>
                 </div>
-                <div className="text-xs font-semibold text-slate-500 tabular-nums">
+                <div className="text-xs font-semibold text-slate-500 tabular-nums whitespace-nowrap">
                   {stores.length} {stores.length === 1 ? 'Shop' : 'Shops'}
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
+              <div className="w-full overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                      <th className="py-3 px-3.5">Shop & Code</th>
-                      <th className="py-3 px-3">Client Firebase & Owner</th>
-                      <th className="py-3 px-3">Devices & Quotas</th>
-                      <th className="py-3 px-3.5 text-right">Actions</th>
+                      <th className="py-3 px-3.5 whitespace-nowrap">Shop & Code</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Client Firebase & Owner</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Devices & Quotas</th>
+                      <th className="py-3 px-3.5 text-right whitespace-nowrap">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-sm">
@@ -918,18 +953,18 @@ export const SuperAdminView: React.FC = () => {
 
                       return (
                         <tr key={store.id} className="hover:bg-slate-50/70 transition-colors">
-                          <td className="py-3.5 px-3.5 align-top">
+                          <td className="py-3.5 px-3.5 align-top min-w-[200px]">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-semibold text-slate-900">{store.name}</span>
                               <span
-                                className={`inline-flex items-center gap-1 text-[11px] font-semibold ${badge.text}`}
+                                className={`inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap ${badge.text}`}
                               >
                                 <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
                                 {badge.label}
                               </span>
                             </div>
 
-                            <div className="mt-1.5 flex items-center gap-1.5">
+                            <div className="mt-1.5 flex items-center gap-1.5 whitespace-nowrap">
                               <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-xs font-bold text-slate-900">
                                 {code}
                               </span>
@@ -951,7 +986,7 @@ export const SuperAdminView: React.FC = () => {
                             <div className="text-[11px] text-slate-400 mt-1">{store.address}</div>
                           </td>
 
-                          <td className="py-3.5 px-3 align-top">
+                          <td className="py-3.5 px-3 align-top min-w-[210px]">
                             <div className="mb-1.5">
                               {store.clientFirebaseConfig?.projectId ? (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-mono font-semibold text-emerald-800">
@@ -998,7 +1033,7 @@ export const SuperAdminView: React.FC = () => {
                             )}
                           </td>
 
-                          <td className="py-3.5 px-3 align-top w-[170px]">
+                          <td className="py-3.5 px-3 align-top w-[170px] whitespace-nowrap">
                             <div className="space-y-2 text-xs">
                               <div>
                                 <div className="flex items-center justify-between tabular-nums">
@@ -1105,19 +1140,19 @@ export const SuperAdminView: React.FC = () => {
 
             {/* Global Licensing Audit Logs */}
             <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
+              <div className="px-4 lg:px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Activity className="w-4 h-4 text-[#2563EB]" />
                   <h3 className="font-display font-bold text-sm text-slate-900">
                     Global Licensing & Terminal Audit Logs
                   </h3>
                 </div>
-                <span className="text-[11px] font-mono text-slate-500">
+                <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap">
                   Master DB · licensing_logs/
                 </span>
               </div>
               {licenseLogs.length === 0 ? (
-                <div className="p-5 text-xs text-slate-500">
+                <div className="p-4 lg:p-5 text-xs text-slate-500">
                   No licensing events recorded yet. Provisioning shops, changing licenses, or
                   connecting POS terminals will appear here automatically.
                 </div>
@@ -1126,7 +1161,7 @@ export const SuperAdminView: React.FC = () => {
                   {licenseLogs.slice(0, 20).map((log) => (
                     <div
                       key={log.id}
-                      className="px-5 py-2.5 flex items-start justify-between gap-3 text-xs"
+                      className="px-4 lg:px-5 py-2.5 flex flex-wrap sm:flex-nowrap items-start justify-between gap-2 sm:gap-3 text-xs"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -1159,9 +1194,9 @@ export const SuperAdminView: React.FC = () => {
           aria-label="Edit Shop License, Client Firebase and Devices"
         >
           <div className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
-              <div>
-                <div className="flex items-center gap-2">
+            <div className="px-4 lg:px-5 py-3.5 lg:py-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50 shrink-0">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
                   <h3 className="font-display font-bold text-sm text-slate-900">
                     {editingStore.name}
                   </h3>
@@ -1176,7 +1211,7 @@ export const SuperAdminView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setEditingStoreId(null)}
-                className="w-8 h-8 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer"
+                className="w-8 h-8 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1184,7 +1219,7 @@ export const SuperAdminView: React.FC = () => {
 
             <form
               onSubmit={handleSaveEditStore}
-              className="p-5 space-y-5 overflow-y-auto flex-1"
+              className="p-4 lg:p-5 space-y-5 overflow-y-auto flex-1"
             >
               {editFormError && (
                 <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
@@ -1253,7 +1288,7 @@ export const SuperAdminView: React.FC = () => {
                 <div className="text-[11px] font-bold uppercase tracking-wider text-[#2563EB]">
                   Quotas & Device Limits
                 </div>
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label
                       htmlFor="edit-max-branches"
@@ -1319,7 +1354,7 @@ export const SuperAdminView: React.FC = () => {
 
               {/* Client Firebase Config JSON */}
               <div className="pt-3 border-t border-slate-200 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-700">
                     <Flame className="w-3.5 h-3.5 text-amber-500" />
                     <span>Client Firebase Config (JSON)</span>
@@ -1384,7 +1419,7 @@ export const SuperAdminView: React.FC = () => {
                     <Cpu className="w-3.5 h-3.5" />
                     <span>{AI_DISPLAY_NAME} Configuration</span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setQuotaModalStoreId(editingStore.id)}
@@ -1421,7 +1456,7 @@ export const SuperAdminView: React.FC = () => {
                         : '[&::-webkit-progress-value]:bg-emerald-500 [&::-moz-progress-bar]:bg-emerald-500';
                   return (
                     <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
-                      <div className="flex items-center justify-between tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between gap-1 tabular-nums">
                         <span className="font-semibold text-slate-700">
                           {liveQuota.remainingCredits} / {liveQuota.monthlyCredits} Credits Left (
                           {liveQuota.usedCredits} used)
@@ -1571,7 +1606,7 @@ export const SuperAdminView: React.FC = () => {
                     {editingStore.registeredDevices.map((dev) => (
                       <div
                         key={dev.deviceId}
-                        className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 text-xs"
+                        className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs"
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
@@ -1630,7 +1665,7 @@ export const SuperAdminView: React.FC = () => {
                 )}
               </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200">
                 <button
                   type="button"
                   onClick={() => setEditingStoreId(null)}

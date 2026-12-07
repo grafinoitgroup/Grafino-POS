@@ -294,7 +294,7 @@ export const BranchesCashiersModule: React.FC = () => {
       </div>
 
       {/* Super Admin Quota Overview Strip (3 Cards) */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 lg:gap-4">
         {/* Branch Quota Card */}
         <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
           <div className="flex items-start justify-between gap-2">
@@ -463,8 +463,8 @@ export const BranchesCashiersModule: React.FC = () => {
               </div>
             )}
 
-            <div className="grid grid-cols-3 gap-2.5">
-              <div className="col-span-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="sm:col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">Branch Name *</label>
                 <input
                   type="text"
@@ -505,7 +505,7 @@ export const BranchesCashiersModule: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Phone</label>
                 <input
@@ -585,7 +585,7 @@ export const BranchesCashiersModule: React.FC = () => {
 
         {/* Store Branches & 1:1 Counters List */}
         <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-          <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+          <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
               <MapPin className="w-4 h-4 text-[#2563EB]" />
               <span>Active Store Branches ({branches.length})</span>
@@ -600,7 +600,7 @@ export const BranchesCashiersModule: React.FC = () => {
               const assignedCashiers = storeCashiers.filter((c) => c.branchId === branch.id);
               return (
                 <div key={branch.id} className="p-4 hover:bg-slate-50/70 transition-colors">
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2.5 sm:gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-sm font-bold text-slate-900">{branch.name}</h3>
@@ -722,7 +722,7 @@ export const BranchesCashiersModule: React.FC = () => {
 
       {/* Section 2: Store Cashiers Management (1 Counter = 1 Cashier & 1 Device Login Lock) */}
       <section className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 space-y-3">
+        <div className="px-3.5 lg:px-5 py-3.5 lg:py-4 border-b border-slate-200 bg-slate-50 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -754,7 +754,7 @@ export const BranchesCashiersModule: React.FC = () => {
 
           <form
             onSubmit={handleCreateCashier}
-            className="grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 text-xs"
           >
             <input
               type="text"
@@ -764,7 +764,7 @@ export const BranchesCashiersModule: React.FC = () => {
               onChange={(e) => setCashierName(e.target.value)}
               placeholder="Cashier Full Name *"
               aria-label="New Cashier Full Name"
-              className="md:col-span-2 h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
+              className="lg:col-span-2 h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
             />
             <input
               type="email"
@@ -774,7 +774,7 @@ export const BranchesCashiersModule: React.FC = () => {
               onChange={(e) => setCashierEmail(e.target.value)}
               placeholder="Cashier Email *"
               aria-label="New Cashier Email"
-              className="md:col-span-2 h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
+              className="lg:col-span-2 h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
             />
             <input
               type="password"
@@ -784,7 +784,7 @@ export const BranchesCashiersModule: React.FC = () => {
               onChange={(e) => setCashierPassword(e.target.value)}
               placeholder="Password *"
               aria-label="New Cashier Password"
-              className="md:col-span-2 h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
+              className="lg:col-span-2 h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
             />
             <select
               disabled={!activeStoreQuota.canCreateCashier}
@@ -794,7 +794,7 @@ export const BranchesCashiersModule: React.FC = () => {
                 setCashierRegisterId('');
               }}
               aria-label="Assign Cashier Branch"
-              className="md:col-span-2 h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-900 font-medium focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
+              className="lg:col-span-2 h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-900 font-medium focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
             >
               {branches.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -807,7 +807,7 @@ export const BranchesCashiersModule: React.FC = () => {
               value={effectiveCashierRegisterSelection}
               onChange={(e) => setCashierRegisterId(e.target.value)}
               aria-label="Assign Cashier Counter"
-              className="md:col-span-2 h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-900 font-medium focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
+              className="lg:col-span-2 h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-900 font-medium focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
             >
               {availableCountersForSelectedBranch.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -834,7 +834,7 @@ export const BranchesCashiersModule: React.FC = () => {
               onChange={(e) => setCashierPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
               placeholder="PIN"
               aria-label="New Cashier 4-Digit PIN"
-              className="md:col-span-1 h-9 px-2 rounded-lg border border-slate-300 bg-white text-slate-900 font-mono text-center focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
+              className="lg:col-span-1 h-9 px-2 rounded-lg border border-slate-300 bg-white text-slate-900 font-mono text-center focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
             />
             <button
               type="submit"
@@ -843,7 +843,7 @@ export const BranchesCashiersModule: React.FC = () => {
                 creatingCashier ||
                 !effectiveCashierRegisterSelection
               }
-              className={`md:col-span-1 h-9 px-2.5 rounded-lg font-semibold flex items-center justify-center gap-1 transition-colors ${
+              className={`lg:col-span-1 h-9 px-2.5 rounded-lg font-semibold flex items-center justify-center gap-1 transition-colors ${
                 !activeStoreQuota.canCreateCashier || !effectiveCashierRegisterSelection
                   ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
                   : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white cursor-pointer'
@@ -861,16 +861,16 @@ export const BranchesCashiersModule: React.FC = () => {
           </form>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="w-full overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] font-bold border-b border-slate-200">
               <tr>
-                <th className="py-2.5 px-4">Cashier</th>
-                <th className="py-2.5 px-4">Login Credentials</th>
-                <th className="py-2.5 px-4">Dedicated Counter (1:1)</th>
-                <th className="py-2.5 px-4">Device Login Lock (1 Max)</th>
-                <th className="py-2.5 px-3">PIN</th>
-                <th className="py-2.5 px-4 text-right">Remove</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Cashier</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Login Credentials</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Dedicated Counter (1:1)</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Device Login Lock (1 Max)</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">PIN</th>
+                <th className="py-2.5 px-4 text-right whitespace-nowrap">Remove</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -889,9 +889,9 @@ export const BranchesCashiersModule: React.FC = () => {
 
                   return (
                     <tr key={cashier.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4 font-semibold text-slate-900">{cashier.name}</td>
+                      <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">{cashier.name}</td>
 
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <div className="font-mono text-[#2563EB]">{cashier.email ?? '—'}</div>
                         <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500">
                           <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-600">
@@ -913,7 +913,7 @@ export const BranchesCashiersModule: React.FC = () => {
                         </div>
                       </td>
 
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <select
                           value={cashier.registerId ?? ''}
                           onChange={(e) =>
@@ -930,7 +930,7 @@ export const BranchesCashiersModule: React.FC = () => {
                         </select>
                       </td>
 
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         {cashier.activeDeviceId ? (
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold text-[11px]">
@@ -954,11 +954,11 @@ export const BranchesCashiersModule: React.FC = () => {
                         )}
                       </td>
 
-                      <td className="py-3 px-3 font-mono font-semibold text-slate-500">
+                      <td className="py-3 px-3 font-mono font-semibold text-slate-500 whitespace-nowrap">
                         ••••
                       </td>
 
-                      <td className="py-3 px-4 text-right">
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => void deleteStaffMember(cashier.id)}

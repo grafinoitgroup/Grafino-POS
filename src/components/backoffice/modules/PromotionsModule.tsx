@@ -88,7 +88,7 @@ export const PromotionsModule: React.FC = () => {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => setType('happy_hour')}
@@ -114,7 +114,7 @@ export const PromotionsModule: React.FC = () => {
           </div>
 
           {type === 'happy_hour' ? (
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div>
                 <label className="block text-slate-500 mb-1">Start Time</label>
                 <input
@@ -146,7 +146,7 @@ export const PromotionsModule: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div>
                 <label className="block text-slate-500 mb-1">Buy Quantity (X)</label>
                 <input
@@ -170,7 +170,7 @@ export const PromotionsModule: React.FC = () => {
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div>
               <label className="block text-slate-500 mb-1">Target Category (Optional)</label>
               <select
@@ -226,10 +226,10 @@ export const PromotionsModule: React.FC = () => {
               return (
                 <div
                   key={promo.id}
-                  className="p-4 flex items-center justify-between gap-3 hover:bg-white/[0.02]"
+                  className="p-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 hover:bg-white/[0.02]"
                 >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-sm text-slate-900">{promo.name}</span>
                       <span
                         className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
@@ -289,19 +289,19 @@ export const PromotionsModule: React.FC = () => {
             value={tierSearch}
             onChange={(e) => setTierSearch(e.target.value)}
             placeholder="Filter catalog..."
-            className="h-8 px-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 w-48"
+            className="h-8 px-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 w-full sm:w-48"
           />
         </div>
-        <div className="overflow-x-auto max-h-[340px] overflow-y-auto">
+        <div className="w-full overflow-x-auto max-h-[340px] overflow-y-auto">
           <table className="w-full text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] sticky top-0 border-b border-slate-200">
               <tr>
-                <th className="py-2 px-3 text-left">SKU / Product</th>
-                <th className="py-2 px-3 text-right">MRP</th>
-                <th className="py-2 px-3 text-right">Retail Tier</th>
-                <th className="py-2 px-3 text-right">VIP Tier</th>
-                <th className="py-2 px-3 text-right">Wholesale Tier</th>
-                <th className="py-2 px-3 text-right">Wholesale Savings</th>
+                <th className="py-2 px-3 text-left whitespace-nowrap">SKU / Product</th>
+                <th className="py-2 px-3 text-right whitespace-nowrap">MRP</th>
+                <th className="py-2 px-3 text-right whitespace-nowrap">Retail Tier</th>
+                <th className="py-2 px-3 text-right whitespace-nowrap">VIP Tier</th>
+                <th className="py-2 px-3 text-right whitespace-nowrap">Wholesale Tier</th>
+                <th className="py-2 px-3 text-right whitespace-nowrap">Wholesale Savings</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -312,23 +312,23 @@ export const PromotionsModule: React.FC = () => {
                     : 0;
                 return (
                   <tr key={p.id} className="hover:bg-white/[0.03]">
-                    <td className="py-2 px-3">
+                    <td className="py-2 px-3 whitespace-nowrap">
                       <span className="font-semibold text-slate-900">{p.name}</span>
                       <span className="ml-2 text-[11px] font-mono text-slate-500">{p.sku}</span>
                     </td>
-                    <td className="py-2 px-3 text-right tabular-nums text-slate-500">
+                    <td className="py-2 px-3 text-right tabular-nums text-slate-500 whitespace-nowrap">
                       {formatMoney(p.mrp)}
                     </td>
-                    <td className="py-2 px-3 text-right tabular-nums font-bold text-slate-900">
+                    <td className="py-2 px-3 text-right tabular-nums font-bold text-slate-900 whitespace-nowrap">
                       {formatMoney(p.retailPrice)}
                     </td>
-                    <td className="py-2 px-3 text-right tabular-nums font-semibold text-sky-700">
+                    <td className="py-2 px-3 text-right tabular-nums font-semibold text-sky-700 whitespace-nowrap">
                       {formatMoney(p.vipPrice)}
                     </td>
-                    <td className="py-2 px-3 text-right tabular-nums font-semibold text-[#2563EB]">
+                    <td className="py-2 px-3 text-right tabular-nums font-semibold text-[#2563EB] whitespace-nowrap">
                       {formatMoney(p.wholesalePrice)}
                     </td>
-                    <td className="py-2 px-3 text-right tabular-nums text-amber-700">
+                    <td className="py-2 px-3 text-right tabular-nums text-amber-700 whitespace-nowrap">
                       -{whlDiff}%
                     </td>
                   </tr>

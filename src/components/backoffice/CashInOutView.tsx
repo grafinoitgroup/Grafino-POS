@@ -40,9 +40,9 @@ export const CashInOutView: React.FC = () => {
         subtitle="Record mid-shift drawer float additions, safe drops, and supplier payouts."
       />
 
-      <main className="flex-1 max-w-6xl w-full mx-auto p-6 space-y-6">
+      <main className="flex-1 max-w-6xl w-full mx-auto p-3 sm:p-4 lg:p-6 space-y-4 lg:space-y-6">
         {/* Summary Metrics Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">
           <div className="p-4 rounded-xl bg-white border border-slate-200">
             <div className="text-xs text-slate-500">Opening Float</div>
             <div className="mt-1.5 font-mono tabular-nums text-xl font-bold text-slate-900">
@@ -69,13 +69,13 @@ export const CashInOutView: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6">
           {/* Cash Entry Form */}
           <form
             onSubmit={handleSubmit}
-            className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4 h-fit"
+            className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 lg:p-6 space-y-4 h-fit"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-display text-base font-bold text-slate-900">Record Drawer Entry</h2>
               <button
                 type="button"
@@ -87,7 +87,7 @@ export const CashInOutView: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -190,42 +190,44 @@ export const CashInOutView: React.FC = () => {
                 No cash in/out adjustments logged yet in this shift.
               </div>
             ) : (
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500">
-                    <th className="py-2.5 px-4">Type & Reason</th>
-                    <th className="py-2.5 px-4">Cashier / Time</th>
-                    <th className="py-2.5 px-4 text-right">Amount</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 text-sm">
-                  {cashMovements.map((m) => (
-                    <tr key={m.id}>
-                      <td className="py-3 px-4">
-                        <div className="font-medium text-slate-900">{m.reason}</div>
-                        {m.note && <div className="text-xs text-slate-500">{m.note}</div>}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-500">
-                        <div>{m.cashierName}</div>
-                        <div className="font-mono tabular-nums">
-                          {new Date(m.createdAt).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </div>
-                      </td>
-                      <td
-                        className={`py-3 px-4 text-right font-mono tabular-nums font-bold ${
-                          m.type === 'cash_in' ? 'text-[#2563EB]' : 'text-amber-700'
-                        }`}
-                      >
-                        {m.type === 'cash_in' ? '+' : '-'}
-                        {formatMoney(m.amount)}
-                      </td>
+              <div className="w-full overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500">
+                      <th className="py-2.5 px-4 whitespace-nowrap">Type & Reason</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Cashier / Time</th>
+                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Amount</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 text-sm">
+                    {cashMovements.map((m) => (
+                      <tr key={m.id}>
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-slate-900">{m.reason}</div>
+                          {m.note && <div className="text-xs text-slate-500">{m.note}</div>}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-500 whitespace-nowrap">
+                          <div>{m.cashierName}</div>
+                          <div className="font-mono tabular-nums">
+                            {new Date(m.createdAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
+                        </td>
+                        <td
+                          className={`py-3 px-4 text-right font-mono tabular-nums font-bold whitespace-nowrap ${
+                            m.type === 'cash_in' ? 'text-[#2563EB]' : 'text-amber-700'
+                          }`}
+                        >
+                          {m.type === 'cash_in' ? '+' : '-'}
+                          {formatMoney(m.amount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
         </div>

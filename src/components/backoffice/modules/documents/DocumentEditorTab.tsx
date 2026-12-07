@@ -497,11 +497,11 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
   return (
     <div className="flex flex-col bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
       {/* Header Fields Grid (Aronium Layout in Crisp Light Theme) */}
-      <div className="p-4 bg-slate-50 border-b border-slate-200 grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
+      <div className="p-3 lg:p-4 bg-slate-50 border-b border-slate-200 grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
         {/* Left Column: Number, External Doc, Supplier */}
         <div className="lg:col-span-6 space-y-2.5">
-          <div className="grid grid-cols-12 items-center gap-2">
-            <label htmlFor="doc-ed-num" className="col-span-4 font-semibold text-slate-600">
+          <div className="grid grid-cols-1 sm:grid-cols-12 items-start sm:items-center gap-1 sm:gap-2">
+            <label htmlFor="doc-ed-num" className="sm:col-span-4 font-semibold text-slate-600">
               Number
             </label>
             <input
@@ -512,12 +512,12 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
                 setDocNumber(e.target.value);
                 markDirty();
               }}
-              className="col-span-8 h-9 px-3 rounded-lg bg-white border border-slate-200 font-mono font-bold text-slate-900"
+              className="sm:col-span-8 w-full h-9 px-3 rounded-lg bg-white border border-slate-200 font-mono font-bold text-slate-900"
             />
           </div>
 
-          <div className="grid grid-cols-12 items-center gap-2">
-            <label htmlFor="doc-ed-ext" className="col-span-4 font-semibold text-slate-600">
+          <div className="grid grid-cols-1 sm:grid-cols-12 items-start sm:items-center gap-1 sm:gap-2">
+            <label htmlFor="doc-ed-ext" className="sm:col-span-4 font-semibold text-slate-600">
               External document
             </label>
             <input
@@ -529,20 +529,20 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
                 markDirty();
               }}
               placeholder="Supplier invoice # (e.g. INV-8841)"
-              className="col-span-8 h-9 px-3 rounded-lg bg-white border border-slate-200 font-mono text-slate-900"
+              className="sm:col-span-8 w-full h-9 px-3 rounded-lg bg-white border border-slate-200 font-mono text-slate-900"
             />
           </div>
 
-          <div className="grid grid-cols-12 items-center gap-2 relative">
-            <label className="col-span-4 font-semibold text-slate-600">
+          <div className="grid grid-cols-1 sm:grid-cols-12 items-start sm:items-center gap-1 sm:gap-2 relative">
+            <label className="sm:col-span-4 font-semibold text-slate-600">
               {isSupplierDoc ? 'Supplier *' : 'Customer / Party'}
             </label>
-            <div className="col-span-8 flex items-center gap-1.5 relative">
+            <div className="sm:col-span-8 w-full flex items-center gap-1.5 relative">
               <button
                 type="button"
                 aria-label={isSupplierDoc ? 'Select supplier' : 'Select customer'}
                 onClick={() => setSupplierPickerOpen((v) => !v)}
-                className="flex-1 h-9 px-3 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] text-left flex items-center justify-between text-slate-900 cursor-pointer"
+                className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] text-left flex items-center justify-between text-slate-900 cursor-pointer"
               >
                 <span className="truncate font-medium">
                   {selectedEntity ? `${selectedEntity.name} (${selectedEntity.code})` : isSupplierDoc ? 'Select supplier...' : 'Walk-in customer'}
@@ -601,9 +601,9 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
           {quickAddSupplierOpen && (
             <form
               onSubmit={handleQuickAddSupplier}
-              className="p-3 rounded-lg bg-[#EFF6FF] border border-[#2563EB]/30 grid grid-cols-12 gap-2 items-end"
+              className="p-3 rounded-lg bg-[#EFF6FF] border border-[#2563EB]/30 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end"
             >
-              <div className="col-span-5">
+              <div className="sm:col-span-5">
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                   New Supplier Name *
                 </label>
@@ -616,7 +616,7 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
                   className="w-full h-8 px-2.5 rounded bg-white border border-slate-200 text-xs text-slate-900"
                 />
               </div>
-              <div className="col-span-4">
+              <div className="sm:col-span-4">
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                   Phone
                 </label>
@@ -628,7 +628,7 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
                   className="w-full h-8 px-2.5 rounded bg-white border border-slate-200 text-xs text-slate-900"
                 />
               </div>
-              <div className="col-span-3 flex gap-1">
+              <div className="sm:col-span-3 flex gap-1">
                 <button
                   type="submit"
                   className="flex-1 h-8 rounded bg-[#2563EB] text-white font-bold text-xs cursor-pointer"
@@ -649,8 +649,8 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
 
         {/* Right Column: Date, Due Date, Stock Date, Paid Status Toggle */}
         <div className="lg:col-span-6 space-y-2.5">
-          <div className="grid grid-cols-12 items-center gap-2">
-            <label htmlFor="doc-ed-date" className="col-span-3 font-semibold text-slate-600">
+          <div className="grid grid-cols-1 sm:grid-cols-12 items-start sm:items-center gap-1.5 sm:gap-2">
+            <label htmlFor="doc-ed-date" className="sm:col-span-3 font-semibold text-slate-600">
               Date
             </label>
             <input
@@ -661,9 +661,9 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
                 setDocDate(e.target.value);
                 markDirty();
               }}
-              className="col-span-4 h-9 px-2.5 rounded-lg bg-white border border-slate-200 font-mono text-slate-900"
+              className="sm:col-span-4 w-full h-9 px-2.5 rounded-lg bg-white border border-slate-200 font-mono text-slate-900"
             />
-            <div className="col-span-5 flex items-center justify-end gap-2">
+            <div className="sm:col-span-5 flex items-center justify-start sm:justify-end gap-2">
               <div
                 className="inline-flex items-center gap-2 px-3 h-9 rounded-lg border bg-white border-slate-200"
                 title="Automatically updates from Payments total vs Document total"
@@ -683,8 +683,8 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-12 items-center gap-2">
-            <label htmlFor="doc-ed-due" className="col-span-3 font-semibold text-slate-600">
+          <div className="grid grid-cols-1 sm:grid-cols-12 items-start sm:items-center gap-1.5 sm:gap-2">
+            <label htmlFor="doc-ed-due" className="sm:col-span-3 font-semibold text-slate-600">
               Due date
             </label>
             <input
@@ -695,16 +695,16 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
                 setDueDate(e.target.value);
                 markDirty();
               }}
-              className="col-span-4 h-9 px-2.5 rounded-lg bg-white border border-slate-200 font-mono text-slate-900"
+              className="sm:col-span-4 w-full h-9 px-2.5 rounded-lg bg-white border border-slate-200 font-mono text-slate-900"
             />
-            <div className="col-span-5 text-right text-[11px] font-mono tabular-nums text-slate-500">
+            <div className="sm:col-span-5 text-left sm:text-right text-[11px] font-mono tabular-nums text-slate-500">
               Type:{' '}
               <strong className="text-slate-800">{typeInfo?.label ?? initialDoc.type}</strong>
             </div>
           </div>
 
-          <div className="grid grid-cols-12 items-center gap-2">
-            <label htmlFor="doc-ed-stockdate" className="col-span-3 font-semibold text-slate-600">
+          <div className="grid grid-cols-1 sm:grid-cols-12 items-start sm:items-center gap-1.5 sm:gap-2">
+            <label htmlFor="doc-ed-stockdate" className="sm:col-span-3 font-semibold text-slate-600">
               Stock date
             </label>
             <input
@@ -715,9 +715,9 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
                 setStockDate(e.target.value);
                 markDirty();
               }}
-              className="col-span-5 h-9 px-2.5 rounded-lg bg-white border border-slate-200 font-mono text-slate-900"
+              className="sm:col-span-5 w-full h-9 px-2.5 rounded-lg bg-white border border-slate-200 font-mono text-slate-900"
             />
-            <div className="col-span-4 text-right text-[11px] font-mono tabular-nums">
+            <div className="sm:col-span-4 text-left sm:text-right text-[11px] font-mono tabular-nums">
               Bal:{' '}
               <strong
                 className={
@@ -732,11 +732,11 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
       </div>
 
       {/* Sub-Tabs Bar: Document items | Payments */}
-      <div className="px-4 pt-2.5 bg-slate-50/70 border-b border-slate-200 flex items-center gap-1">
+      <div className="px-3 lg:px-4 pt-2.5 bg-slate-50/70 border-b border-slate-200 flex items-center gap-1 overflow-x-auto">
         <button
           type="button"
           onClick={() => setSubTab('items')}
-          className={`px-4 py-2 rounded-t-lg text-xs font-bold border-b-2 transition-colors cursor-pointer ${
+          className={`px-4 py-2 rounded-t-lg text-xs font-bold border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
             subTab === 'items'
               ? 'bg-white text-[#2563EB] border-[#2563EB]'
               : 'text-slate-600 hover:text-slate-900 border-transparent'
@@ -747,7 +747,7 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
         <button
           type="button"
           onClick={() => setSubTab('payments')}
-          className={`px-4 py-2 rounded-t-lg text-xs font-bold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
+          className={`px-4 py-2 rounded-t-lg text-xs font-bold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
             subTab === 'payments'
               ? 'bg-white text-[#2563EB] border-[#2563EB]'
               : 'text-slate-600 hover:text-slate-900 border-transparent'
@@ -766,9 +766,9 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
       {subTab === 'items' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[430px]">
           {/* Left Sidebar: Product Search + Category Tree */}
-          <aside className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/50 flex flex-col max-h-[540px]">
+          <aside className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/50 flex flex-col max-h-[280px] lg:max-h-[540px]">
             <div className="p-2.5 border-b border-slate-200 space-y-2 bg-white">
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-1">
                 {(
                   [
                     { id: 'all', label: 'All', icon: Layers },
@@ -907,21 +907,21 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
             </div>
 
             {/* Items Table */}
-            <div className="flex-1 overflow-x-auto min-h-[210px]">
+            <div className="w-full flex-1 overflow-x-auto min-h-[210px]">
               <table className="w-full text-xs border-collapse">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                   <tr>
-                    <th className="py-2 px-2.5 text-left">#</th>
-                    <th className="py-2 px-2.5 text-left">Code</th>
-                    <th className="py-2 px-2.5 text-left">Name</th>
-                    <th className="py-2 px-2.5 text-left">Unit</th>
-                    <th className="py-2 px-2.5 text-right">Quantity</th>
-                    <th className="py-2 px-2.5 text-right">Price before tax</th>
-                    <th className="py-2 px-2.5 text-right">Tax</th>
-                    <th className="py-2 px-2.5 text-right">Price</th>
-                    <th className="py-2 px-2.5 text-right">Discount</th>
-                    <th className="py-2 px-2.5 text-right">Total before tax</th>
-                    <th className="py-2 px-2.5 text-right">Total</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">#</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">Code</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">Name</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">Unit</th>
+                    <th className="py-2 px-2.5 text-right whitespace-nowrap">Quantity</th>
+                    <th className="py-2 px-2.5 text-right whitespace-nowrap">Price before tax</th>
+                    <th className="py-2 px-2.5 text-right whitespace-nowrap">Tax</th>
+                    <th className="py-2 px-2.5 text-right whitespace-nowrap">Price</th>
+                    <th className="py-2 px-2.5 text-right whitespace-nowrap">Discount</th>
+                    <th className="py-2 px-2.5 text-right whitespace-nowrap">Total before tax</th>
+                    <th className="py-2 px-2.5 text-right whitespace-nowrap">Total</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 font-mono tabular-nums">
@@ -947,40 +947,40 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
                             active ? 'bg-[#EFF6FF]' : 'hover:bg-slate-50'
                           }`}
                         >
-                          <td className="py-2 px-2.5 text-slate-500">{idx + 1}</td>
-                          <td className="py-2 px-2.5 text-slate-600">{line.sku}</td>
+                          <td className="py-2 px-2.5 text-slate-500 whitespace-nowrap">{idx + 1}</td>
+                          <td className="py-2 px-2.5 text-slate-600 whitespace-nowrap">{line.sku}</td>
                           <td className="py-2 px-2.5 font-sans font-semibold text-slate-900">
                             {line.name}
                             {line.expiryDate && (
-                              <span className="ml-1.5 text-[10px] font-mono text-amber-700">
+                              <span className="ml-1.5 text-[10px] font-mono text-amber-700 whitespace-nowrap">
                                 (Exp {line.expiryDate})
                               </span>
                             )}
                           </td>
-                          <td className="py-2 px-2.5 text-slate-600">{line.unit}</td>
-                          <td className="py-2 px-2.5 text-right font-semibold text-slate-900">
+                          <td className="py-2 px-2.5 text-slate-600 whitespace-nowrap">{line.unit}</td>
+                          <td className="py-2 px-2.5 text-right font-semibold text-slate-900 whitespace-nowrap">
                             {line.quantity}
                           </td>
-                          <td className="py-2 px-2.5 text-right text-slate-700">
+                          <td className="py-2 px-2.5 text-right text-slate-700 whitespace-nowrap">
                             {fmtMoney(line.priceBeforeTax ?? line.unitPrice)}
                           </td>
-                          <td className="py-2 px-2.5 text-right text-slate-600">
+                          <td className="py-2 px-2.5 text-right text-slate-600 whitespace-nowrap">
                             {line.taxRate}%
                           </td>
-                          <td className="py-2 px-2.5 text-right text-slate-700">
+                          <td className="py-2 px-2.5 text-right text-slate-700 whitespace-nowrap">
                             {fmtMoney(line.unitPrice)}
                           </td>
-                          <td className="py-2 px-2.5 text-right text-amber-700">
+                          <td className="py-2 px-2.5 text-right text-amber-700 whitespace-nowrap">
                             {line.discount
                               ? line.discount.type === 'percent'
                                 ? `${line.discount.value}%`
                                 : fmtMoney(line.discount.value)
                               : '0%'}
                           </td>
-                          <td className="py-2 px-2.5 text-right text-slate-700">
+                          <td className="py-2 px-2.5 text-right text-slate-700 whitespace-nowrap">
                             {fmtMoney(line.netBeforeTax)}
                           </td>
-                          <td className="py-2 px-2.5 text-right font-bold text-[#1D4ED8]">
+                          <td className="py-2 px-2.5 text-right font-bold text-[#1D4ED8] whitespace-nowrap">
                             {fmtMoney(line.lineTotal)}
                           </td>
                         </tr>
@@ -1033,23 +1033,23 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
               </div>
 
               <div className="flex flex-col items-end font-mono tabular-nums text-xs space-y-1">
-                <div className="flex items-center justify-between w-64 text-slate-600">
+                <div className="flex items-center justify-between w-full sm:w-64 text-slate-600">
                   <span>Total before tax:</span>
                   <span className="font-semibold text-slate-900">
                     {fmtMoney(totals.totalBeforeTax)}
                   </span>
                 </div>
-                <div className="flex items-center justify-between w-64 text-slate-600">
+                <div className="flex items-center justify-between w-full sm:w-64 text-slate-600">
                   <span>Tax:</span>
                   <span>{fmtMoney(totals.taxTotal)}</span>
                 </div>
                 {totals.docDiscountAmount > 0 && (
-                  <div className="flex items-center justify-between w-64 text-amber-700">
+                  <div className="flex items-center justify-between w-full sm:w-64 text-amber-700">
                     <span>Document discount:</span>
                     <span>-{fmtMoney(totals.docDiscountAmount)}</span>
                   </div>
                 )}
-                <div className="flex items-center justify-between w-64 text-base font-extrabold text-slate-900 pt-1.5 border-t border-slate-200">
+                <div className="flex items-center justify-between w-full sm:w-64 text-base font-extrabold text-slate-900 pt-1.5 border-t border-slate-200">
                   <span>Grand Total:</span>
                   <span className="text-[#2563EB]">{fmtMoney(totals.grandTotal)}</span>
                 </div>
@@ -1098,8 +1098,8 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
       {/* SUB-TAB 2: PAYMENTS (PARTIAL & INSTALLMENT PAYMENTS) */}
       {subTab === 'payments' && (
         <div className="flex flex-col min-h-[430px]">
-          <div className="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <div className="px-3 lg:px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={openNewPaymentForm}
@@ -1242,17 +1242,17 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
           )}
 
           {/* Payments Table */}
-          <div className="flex-1 overflow-x-auto">
+          <div className="w-full flex-1 overflow-x-auto">
             <table className="w-full text-xs border-collapse">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                 <tr>
-                  <th className="py-2.5 px-4 text-left">ID</th>
-                  <th className="py-2.5 px-4 text-center">Status</th>
-                  <th className="py-2.5 px-4 text-left">Payment Type</th>
-                  <th className="py-2.5 px-4 text-left">Date</th>
-                  <th className="py-2.5 px-4 text-left">Reference / Note</th>
-                  <th className="py-2.5 px-4 text-right">Amount</th>
-                  <th className="py-2.5 px-4 text-right">Rounding Adjustment</th>
+                  <th className="py-2.5 px-4 text-left whitespace-nowrap">ID</th>
+                  <th className="py-2.5 px-4 text-center whitespace-nowrap">Status</th>
+                  <th className="py-2.5 px-4 text-left whitespace-nowrap">Payment Type</th>
+                  <th className="py-2.5 px-4 text-left whitespace-nowrap">Date</th>
+                  <th className="py-2.5 px-4 text-left whitespace-nowrap">Reference / Note</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Amount</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Rounding Adjustment</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 font-mono tabular-nums">
@@ -1273,23 +1273,23 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
                           active ? 'bg-[#EFF6FF]' : 'hover:bg-slate-50'
                         }`}
                       >
-                        <td className="py-2.5 px-4 text-slate-500">{idx + 1}</td>
-                        <td className="py-2.5 px-4 text-center">
+                        <td className="py-2.5 px-4 text-slate-500 whitespace-nowrap">{idx + 1}</td>
+                        <td className="py-2.5 px-4 text-center whitespace-nowrap">
                           <CheckCircle2 className="w-4 h-4 text-emerald-600 inline-block" />
                         </td>
-                        <td className="py-2.5 px-4 font-sans font-semibold text-slate-900">
+                        <td className="py-2.5 px-4 font-sans font-semibold text-slate-900 whitespace-nowrap">
                           {formatPaymentTypeLabel(p.method)}
                         </td>
-                        <td className="py-2.5 px-4 text-slate-700">
+                        <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">
                           {p.date || docDate}
                         </td>
                         <td className="py-2.5 px-4 font-sans text-slate-600">
                           {p.reference || p.note || '—'}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-bold text-slate-900">
+                        <td className="py-2.5 px-4 text-right font-bold text-slate-900 whitespace-nowrap">
                           {fmtMoney(p.amount)}
                         </td>
-                        <td className="py-2.5 px-4 text-right text-slate-600">
+                        <td className="py-2.5 px-4 text-right text-slate-600 whitespace-nowrap">
                           {fmtMoney(p.roundingAdjustment ?? 0)}
                         </td>
                       </tr>
@@ -1302,15 +1302,15 @@ export const DocumentEditorTab: React.FC<DocumentEditorTabProps> = ({
 
           {/* Payments Footer Totals */}
           <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col items-end font-mono tabular-nums text-xs space-y-1.5">
-            <div className="flex items-center justify-between w-72 text-slate-600">
+            <div className="flex items-center justify-between w-full sm:w-72 text-slate-600">
               <span>Document total:</span>
               <span className="font-bold text-slate-900">{fmtMoney(totals.grandTotal)}</span>
             </div>
-            <div className="flex items-center justify-between w-72 text-emerald-700">
+            <div className="flex items-center justify-between w-full sm:w-72 text-emerald-700">
               <span>Payments total:</span>
               <span className="font-bold">{fmtMoney(paySummary.totalPaid)}</span>
             </div>
-            <div className="flex items-center justify-between w-72 text-sm font-extrabold pt-1.5 border-t border-slate-200">
+            <div className="flex items-center justify-between w-full sm:w-72 text-sm font-extrabold pt-1.5 border-t border-slate-200">
               <span className="text-slate-700">Remaining Balance:</span>
               <span
                 className={

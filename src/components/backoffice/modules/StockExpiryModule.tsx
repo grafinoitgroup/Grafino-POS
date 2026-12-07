@@ -242,7 +242,7 @@ export const StockExpiryModule: React.FC = () => {
       {/* TAB 1: Batches & 1-Click Clearance */}
       {subTab === 'batches' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+          <div className="px-3.5 lg:px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-900 flex items-center gap-2">
               <Warehouse className="w-4 h-4 text-[#2563EB]" />
               FEFO Active Product Batches ({productBatches.length})
@@ -251,17 +251,17 @@ export const StockExpiryModule: React.FC = () => {
               1-click Clearance automatically applies a POS line discount to fast-move expiring stock
             </span>
           </div>
-          <div className="overflow-x-auto">
+          <div className="w-full overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] border-b border-slate-200">
                 <tr>
-                  <th className="py-2.5 px-3 text-left">Product</th>
-                  <th className="py-2.5 px-3 text-left">Batch #</th>
-                  <th className="py-2.5 px-3 text-left">Expiry Date</th>
-                  <th className="py-2.5 px-3 text-right">Batch Qty</th>
-                  <th className="py-2.5 px-3 text-right">Unit Cost</th>
-                  <th className="py-2.5 px-3 text-left">Status</th>
-                  <th className="py-2.5 px-3 text-right">1-Click Clearance</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Product</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Batch #</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Expiry Date</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Batch Qty</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Unit Cost</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Status</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">1-Click Clearance</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -283,22 +283,22 @@ export const StockExpiryModule: React.FC = () => {
                       <td className="py-2.5 px-3 font-semibold text-slate-900">
                         {prod?.name ?? b.productId}
                       </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-700">
+                      <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
                         <div>{b.batchNumber}</div>
                         {b.manufactureDate && (
                           <div className="text-[10px] text-slate-500">MFG {b.manufactureDate}</div>
                         )}
                       </td>
-                      <td className={`py-2.5 px-3 font-mono tabular-nums font-semibold ${urgencyColor}`}>
+                      <td className={`py-2.5 px-3 font-mono tabular-nums font-semibold whitespace-nowrap ${urgencyColor}`}>
                         {b.expiryDate} ({daysLeft <= 0 ? 'EXPIRED' : `${daysLeft}d`})
                       </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums text-slate-900 font-semibold">
+                      <td className="py-2.5 px-3 text-right tabular-nums text-slate-900 font-semibold whitespace-nowrap">
                         {b.quantity} {prod?.unit ?? ''}
                       </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums text-slate-700">
+                      <td className="py-2.5 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
                         {formatMoney(b.costPrice)}
                       </td>
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-3 whitespace-nowrap">
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
                             b.status === 'active'
@@ -314,7 +314,7 @@ export const StockExpiryModule: React.FC = () => {
                           </span>
                         ) : null}
                       </td>
-                      <td className="py-2.5 px-3 text-right">
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
@@ -346,15 +346,15 @@ export const StockExpiryModule: React.FC = () => {
       {subTab === 'ledger' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="p-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <label htmlFor="ledger-prod-select" className="text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <label htmlFor="ledger-prod-select" className="text-xs text-slate-500 whitespace-nowrap">
                 Product Filter:
               </label>
               <select
                 id="ledger-prod-select"
                 value={selectedLedgerProductId}
                 onChange={(e) => setSelectedLedgerProductId(e.target.value)}
-                className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900"
+                className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 max-w-full"
               >
                 <option value="">All Products</option>
                 {products.map((p) => (
@@ -364,40 +364,40 @@ export const StockExpiryModule: React.FC = () => {
                 ))}
               </select>
             </div>
-            <span className="text-xs text-slate-500 tabular-nums">{ledgerRows.length} movement(s)</span>
+            <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap">{ledgerRows.length} movement(s)</span>
           </div>
-          <div className="overflow-x-auto">
+          <div className="w-full overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] border-b border-slate-200">
                 <tr>
-                  <th className="py-2.5 px-3 text-left">Timestamp</th>
-                  <th className="py-2.5 px-3 text-left">Document #</th>
-                  <th className="py-2.5 px-3 text-left">Type</th>
-                  <th className="py-2.5 px-3 text-right">Qty Delta</th>
-                  <th className="py-2.5 px-3 text-right">Unit Cost</th>
-                  <th className="py-2.5 px-3 text-left">Staff</th>
-                  <th className="py-2.5 px-3 text-left">Ref / Note</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Timestamp</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Document #</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Type</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Qty Delta</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Unit Cost</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Staff</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Ref / Note</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {ledgerRows.map((row) => (
                   <tr key={row.id} className="hover:bg-white/[0.03]">
-                    <td className="py-2 px-3 text-slate-500 tabular-nums">
+                    <td className="py-2 px-3 text-slate-500 tabular-nums whitespace-nowrap">
                       {new Date(row.date).toLocaleString()}
                     </td>
-                    <td className="py-2 px-3 font-mono font-semibold text-slate-900">{row.docNumber}</td>
-                    <td className="py-2 px-3 text-slate-700">{row.docType}</td>
+                    <td className="py-2 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">{row.docNumber}</td>
+                    <td className="py-2 px-3 text-slate-700 whitespace-nowrap">{row.docType}</td>
                     <td
-                      className={`py-2 px-3 text-right font-bold tabular-nums ${
+                      className={`py-2 px-3 text-right font-bold tabular-nums whitespace-nowrap ${
                         row.delta >= 0 ? 'text-[#2563EB]' : 'text-red-700'
                       }`}
                     >
                       {row.delta >= 0 ? `+${row.delta}` : row.delta}
                     </td>
-                    <td className="py-2 px-3 text-right tabular-nums text-slate-700">
+                    <td className="py-2 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
                       {formatMoney(row.unitCost)}
                     </td>
-                    <td className="py-2 px-3 text-slate-700">{row.actor}</td>
+                    <td className="py-2 px-3 text-slate-700 whitespace-nowrap">{row.actor}</td>
                     <td className="py-2 px-3 text-slate-500 truncate max-w-[200px]">{row.note}</td>
                   </tr>
                 ))}
@@ -426,34 +426,34 @@ export const StockExpiryModule: React.FC = () => {
                 Enter physical shelf counts for audited items; Grafino posts an atomic 300-XXXXX variance document and updates live stock.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <input
                 type="text"
                 value={countNote}
                 onChange={(e) => setCountNote(e.target.value)}
                 placeholder="Audit note (e.g. Aisle 2 weekly audit)"
-                className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 w-56"
+                className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 w-full sm:w-56"
               />
               <button
                 type="button"
                 disabled={submittingCount}
                 onClick={handleSubmitInventoryCount}
-                className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-bold text-white cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 {submittingCount ? 'Posting...' : 'Post Count (300)'}
               </button>
             </div>
           </div>
 
-          <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
+          <div className="w-full overflow-x-auto max-h-[460px] overflow-y-auto">
             <table className="w-full text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] sticky top-0 border-b border-slate-200">
                 <tr>
-                  <th className="py-2.5 px-3 text-left">Product</th>
-                  <th className="py-2.5 px-3 text-right">System Expected</th>
-                  <th className="py-2.5 px-3 text-right">Physical Counted</th>
-                  <th className="py-2.5 px-3 text-right">Variance</th>
-                  <th className="py-2.5 px-3 text-right">Cost Impact</th>
+                  <th className="py-2.5 px-3 text-left whitespace-nowrap">Product</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">System Expected</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Physical Counted</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Variance</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Cost Impact</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -468,12 +468,12 @@ export const StockExpiryModule: React.FC = () => {
                     <tr key={p.id} className="hover:bg-white/[0.03]">
                       <td className="py-2 px-3">
                         <span className="font-semibold text-slate-900">{p.name}</span>
-                        <span className="ml-2 text-[11px] font-mono text-slate-500">{p.sku}</span>
+                        <span className="ml-2 text-[11px] font-mono text-slate-500 whitespace-nowrap">{p.sku}</span>
                       </td>
-                      <td className="py-2 px-3 text-right tabular-nums text-slate-700">
+                      <td className="py-2 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
                         {p.stockQty} {p.unit}
                       </td>
-                      <td className="py-2 px-3 text-right">
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
                         <input
                           type="number"
                           step={p.isWeighed ? '0.01' : '1'}
@@ -487,7 +487,7 @@ export const StockExpiryModule: React.FC = () => {
                         />
                       </td>
                       <td
-                        className={`py-2 px-3 text-right font-bold tabular-nums ${
+                        className={`py-2 px-3 text-right font-bold tabular-nums whitespace-nowrap ${
                           variance > 0
                             ? 'text-[#2563EB]'
                             : variance < 0
@@ -496,7 +496,7 @@ export const StockExpiryModule: React.FC = () => {
                       >
                         {variance === 0 ? '—' : variance > 0 ? `+${variance}` : variance}
                       </td>
-                      <td className="py-2 px-3 text-right tabular-nums text-slate-700">
+                      <td className="py-2 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
                         {variance === 0 ? '—' : formatMoney(impact)}
                       </td>
                     </tr>
@@ -512,7 +512,7 @@ export const StockExpiryModule: React.FC = () => {
       {subTab === 'loss-damage' && (
         <form
           onSubmit={handleSubmitLossDamage}
-          className="bg-white border border-slate-200 rounded-xl p-5 max-w-xl space-y-4"
+          className="bg-white border border-slate-200 rounded-xl p-4 lg:p-5 max-w-xl space-y-4"
         >
           <div className="flex items-center gap-2 text-red-700">
             <AlertTriangle className="w-5 h-5" />
@@ -538,7 +538,7 @@ export const StockExpiryModule: React.FC = () => {
                 ))}
               </select>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="loss-qty" className="block text-slate-700 mb-1">
                   Write-Off Quantity

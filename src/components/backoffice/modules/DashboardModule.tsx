@@ -238,11 +238,14 @@ const SalesChartCanvas: React.FC<BarOrLineChartProps> = ({
           </div>
         )}
 
-        <div
-          className={`relative z-0 flex-1 flex items-end ${
-            points.length > 20 ? 'gap-1' : 'gap-1.5 sm:gap-2'
-          } pb-1`}
-        >
+        <div className="w-full overflow-x-auto flex-1 flex">
+          <div
+            className={`relative z-0 flex-1 flex items-end ${
+              points.length > 14 ? 'min-w-[440px] sm:min-w-0' : 'w-full'
+            } ${
+              points.length > 20 ? 'gap-1' : 'gap-1.5 sm:gap-2'
+            } pb-1`}
+          >
           {points.map((point, idx) => {
             const pct =
               point.total > 0
@@ -286,6 +289,7 @@ const SalesChartCanvas: React.FC<BarOrLineChartProps> = ({
               </div>
             );
           })}
+          </div>
         </div>
       </div>
 
@@ -422,10 +426,10 @@ export const DashboardModule: React.FC = () => {
     <div className="space-y-4">
       {/* ROW 1: HERO SALES CHART (Monthly / Daily / Yearly) + TOTAL SALES SUMMARY */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-9 bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col">
+        <section className="lg:col-span-9 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
             <div>
-              <h2 className="font-display text-lg font-bold text-slate-900 leading-tight">
+              <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 leading-tight">
                 {heroSeries.title}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">{heroSeries.subtitle}</p>
@@ -436,7 +440,7 @@ export const DashboardModule: React.FC = () => {
               <div
                 role="group"
                 aria-label="Primary sales timeframe"
-                className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200"
+                className="inline-flex flex-wrap items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200"
               >
                 {(
                   [
@@ -541,10 +545,10 @@ export const DashboardModule: React.FC = () => {
         </section>
 
         {/* Right Hero Card: Total Sales + Top Performing Period */}
-        <section className="lg:col-span-3 bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col justify-between">
+        <section className="lg:col-span-3 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col justify-between">
           <div>
             <div className="text-sm font-semibold text-slate-600">Total Sales</div>
-            <div className="mt-2 font-mono tabular-nums text-3xl font-extrabold text-slate-900 tracking-tight">
+            <div className="mt-2 font-mono tabular-nums text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
               {formatDashMoney(heroSeries.totalSales)}
             </div>
             <div className="mt-1.5 text-xs text-slate-500 font-mono tabular-nums">
@@ -567,8 +571,8 @@ export const DashboardModule: React.FC = () => {
       </div>
 
       {/* ROW 2: PERIODIC REPORTS HEADER BAR */}
-      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+      <div className="bg-white border border-slate-200 rounded-xl px-3.5 lg:px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-2.5 lg:gap-3">
+        <div className="flex items-center gap-2 min-w-0">
           <Calendar className="w-4 h-4 text-[#2563EB] shrink-0" />
           <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
             Periodic Reports{' '}
@@ -582,7 +586,7 @@ export const DashboardModule: React.FC = () => {
           <div
             role="group"
             aria-label="Periodic report range presets"
-            className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200"
+            className="inline-flex flex-wrap items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200"
           >
             {(
               [
@@ -609,7 +613,7 @@ export const DashboardModule: React.FC = () => {
             ))}
           </div>
 
-          <div className="flex items-center gap-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <label className="sr-only" htmlFor="periodic-start-date">
               From date
             </label>
@@ -644,7 +648,7 @@ export const DashboardModule: React.FC = () => {
       {/* ROW 3: PERIODIC REPORTS MIDDLE 3-COLUMN GRID */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Box 1: Top Products */}
-        <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col">
+        <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
           <div className="flex items-center justify-between mb-3">
             <div>
               <h3 className="font-display text-base font-bold text-slate-900">Top Products</h3>
@@ -694,7 +698,7 @@ export const DashboardModule: React.FC = () => {
         </section>
 
         {/* Box 2: Interactive Sales Graph (Hourly | By Day | Monthly | Yearly) */}
-        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col">
+        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
             <div>
               <h3 className="font-display text-base font-bold text-slate-900">
@@ -706,7 +710,7 @@ export const DashboardModule: React.FC = () => {
             <div
               role="group"
               aria-label="Secondary sales chart granularity"
-              className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200"
+              className="inline-flex flex-wrap items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200"
             >
               {(
                 [
@@ -754,7 +758,7 @@ export const DashboardModule: React.FC = () => {
         </section>
 
         {/* Box 3: Total Sales (Amount) Big Hero Display */}
-        <section className="lg:col-span-3 bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col justify-between">
+        <section className="lg:col-span-3 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col justify-between">
           <div>
             <h3 className="font-display text-base font-bold text-slate-900">
               Total Sales (Amount)
@@ -762,8 +766,8 @@ export const DashboardModule: React.FC = () => {
             <p className="text-xs text-slate-500">Net of returns in selected period</p>
           </div>
 
-          <div className="my-6 flex flex-col items-center justify-center text-center">
-            <div className="font-mono tabular-nums text-4xl xl:text-[38px] font-extrabold text-[#2563EB] tracking-tight leading-none">
+          <div className="my-5 lg:my-6 flex flex-col items-center justify-center text-center">
+            <div className="font-mono tabular-nums text-3xl sm:text-4xl xl:text-[38px] font-extrabold text-[#2563EB] tracking-tight leading-none">
               {formatDashMoney(periodicSummary.totalSales)}
             </div>
             {periodicSummary.refundsTotal > 0 && (
@@ -805,7 +809,7 @@ export const DashboardModule: React.FC = () => {
       {/* ROW 4: TOP PRODUCT GROUPS (Donut Chart) + TOP CUSTOMERS (Top 5) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Top Product Groups */}
-        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col">
+        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
           <div className="mb-4">
             <h3 className="font-display text-base font-bold text-slate-900">
               Top Product Groups
@@ -889,7 +893,7 @@ export const DashboardModule: React.FC = () => {
         </section>
 
         {/* Top Customers (Top 5) */}
-        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col">
+        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
           <div className="mb-4">
             <h3 className="font-display text-base font-bold text-slate-900">Top Customers</h3>
             <p className="text-xs text-slate-500">
@@ -940,8 +944,8 @@ export const DashboardModule: React.FC = () => {
 
       {/* ROW 5: OPERATIONAL ALERTS (LOW-STOCK + EXPIRING SOON FEFO BATCHES) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
-          <div className="flex items-center justify-between mb-4">
+        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-700" />
               <h3 className="font-display text-sm font-bold text-slate-900">
@@ -983,8 +987,8 @@ export const DashboardModule: React.FC = () => {
           )}
         </section>
 
-        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 lg:gap-3 mb-4">
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-red-700" />
               <h3 className="font-display text-sm font-bold text-slate-900">
@@ -992,7 +996,7 @@ export const DashboardModule: React.FC = () => {
               </h3>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
                   {
@@ -1032,7 +1036,7 @@ export const DashboardModule: React.FC = () => {
                 return (
                   <div
                     key={batch.id}
-                    className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                    className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3"
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-slate-900 truncate">
