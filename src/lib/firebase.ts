@@ -13,6 +13,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   getFirestore,
   increment,
@@ -233,12 +234,121 @@ export function getSavedClientBinding(): SavedClientBinding | null {
   }
 }
 
+export const LICENSE_OFFLINE_GRACE_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
+export const LICENSE_CLOCK_SKEW_TOLERANCE_MS = 60_000; // 60 seconds
+export const LICENSE_LAST_ONLINE_VERIFIED_KEY = 'lastOnlineVerifiedAt';
+export const LICENSE_LAST_SEEN_KEY = 'lastSeenAt';
+export const LICENSE_INTERNET_REQUIRED_MESSAGE =
+  'Internet connection required to verify license';
+
+export interface LicenseVerificationTimestamps {
+  lastOnlineVerifiedAt: number | null;
+  lastSeenAt: number | null;
+}
+
+export interface OfflineLicensePolicyResult {
+  ok: boolean;
+  locked: boolean;
+  code?: 'missing_verification' | 'offline_expired' | 'clock_rollback';
+  reason?: string;
+}
+
+export function getLicenseVerificationTimestamps(): LicenseVerificationTimestamps {
+  if (typeof window === 'undefined') {
+    return { lastOnlineVerifiedAt: null, lastSeenAt: null };
+  }
+  try {
+    const rawVerified = window.localStorage.getItem(LICENSE_LAST_ONLINE_VERIFIED_KEY);
+    const rawSeen = window.localStorage.getItem(LICENSE_LAST_SEEN_KEY);
+    const parsedVerified = rawVerified !== null ? Number(rawVerified) : Number.NaN;
+    const parsedSeen = rawSeen !== null ? Number(rawSeen) : Number.NaN;
+    return {
+      lastOnlineVerifiedAt:
+        Number.isFinite(parsedVerified) && parsedVerified > 0 ? parsedVerified : null,
+      lastSeenAt: Number.isFinite(parsedSeen) && parsedSeen > 0 ? parsedSeen : null,
+    };
+  } catch {
+    return { lastOnlineVerifiedAt: null, lastSeenAt: null };
+  }
+}
+
+export function recordLicenseOnlineVerified(nowMs: number = Date.now()): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const safeNow = Math.floor(nowMs);
+    window.localStorage.setItem(LICENSE_LAST_ONLINE_VERIFIED_KEY, String(safeNow));
+    window.localStorage.setItem(LICENSE_LAST_SEEN_KEY, String(safeNow));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function touchLicenseLastSeen(nowMs: number = Date.now()): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const safeNow = Math.floor(nowMs);
+    const { lastSeenAt } = getLicenseVerificationTimestamps();
+    if (lastSeenAt === null || safeNow > lastSeenAt) {
+      window.localStorage.setItem(LICENSE_LAST_SEEN_KEY, String(safeNow));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearLicenseVerificationTimestamps(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LICENSE_LAST_ONLINE_VERIFIED_KEY);
+    window.localStorage.removeItem(LICENSE_LAST_SEEN_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function checkOfflineLicensePolicy(
+  nowMs: number = Date.now()
+): OfflineLicensePolicyResult {
+  const { lastOnlineVerifiedAt, lastSeenAt } = getLicenseVerificationTimestamps();
+
+  if (lastOnlineVerifiedAt === null) {
+    return {
+      ok: false,
+      locked: true,
+      code: 'missing_verification',
+      reason: `${LICENSE_INTERNET_REQUIRED_MESSAGE}. Connect to the internet to verify this terminal against the licensing server.`,
+    };
+  }
+
+  if (lastSeenAt !== null && nowMs < lastSeenAt - LICENSE_CLOCK_SKEW_TOLERANCE_MS) {
+    return {
+      ok: false,
+      locked: true,
+      code: 'clock_rollback',
+      reason: `${LICENSE_INTERNET_REQUIRED_MESSAGE}. System clock moved backwards — restore the device date/time and reconnect online to verify your license.`,
+    };
+  }
+
+  if (nowMs - lastOnlineVerifiedAt > LICENSE_OFFLINE_GRACE_MS) {
+    return {
+      ok: false,
+      locked: true,
+      code: 'offline_expired',
+      reason: `${LICENSE_INTERNET_REQUIRED_MESSAGE}. This terminal has been offline for more than 3 days.`,
+    };
+  }
+
+  touchLicenseLastSeen(nowMs);
+  return { ok: true, locked: false };
+}
+
 export function clearClientBinding(): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(CLIENT_SHOP_CODE_KEY);
     window.localStorage.removeItem(CLIENT_CONFIG_STORAGE_KEY);
     window.localStorage.removeItem(CLIENT_SHOP_META_STORAGE_KEY);
+    clearLicenseVerificationTimestamps();
   } catch {
     // Ignore
   }
@@ -1245,56 +1355,60 @@ export function subscribeMasterLicenseLogs(
 }
 
 /**
- * Queries Master Firebase for a single shop by its unique Shop Code (never lists other shops).
+ * Queries Master Firebase LIVE from server (`getDocFromServer`) for a single shop
+ * by its unique Shop Code. Never falls back to local/offline cached shop records.
  */
 export async function fetchShopByCodeFromMaster(shopCode: string): Promise<{
   shop: StoreTenant | null;
-  source: 'master' | 'local' | 'none';
+  source: 'master' | 'none';
   networkError?: string;
 }> {
   const code = normalizeShopCode(shopCode);
   if (!code) return { shop: null, source: 'none' };
 
-  if (masterDb && (typeof navigator === 'undefined' || navigator.onLine)) {
-    try {
-      await ensureMasterAuthSession();
-      const snap = await getDoc(doc(masterDb, MASTER_SHOPS_COLLECTION, code));
-      if (snap.exists()) {
-        const shop = applyLocalAIUsedFloor(
-          normalizeStoreTenant({
-            ...(snap.data() as StoreTenant),
-            code,
-            shopCode: code,
-          })
-        );
-        return { shop, source: 'master' };
-      }
-    } catch (err) {
-      const networkError = err instanceof Error ? err.message : String(err);
-      const localMatch = readLocalMasterShops().find(
-        (s) => normalizeShopCode(s.shopCode || s.code) === code
-      );
-      if (localMatch) return { shop: applyLocalAIUsedFloor(localMatch), source: 'local', networkError };
-      return { shop: null, source: 'none', networkError };
-    }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      shop: null,
+      source: 'none',
+      networkError: LICENSE_INTERNET_REQUIRED_MESSAGE,
+    };
   }
 
-  // Fallback to local cached shops (supports demo codes like STR-001 or offline re-checks)
-  const localMatch = readLocalMasterShops().find(
-    (s) => normalizeShopCode(s.shopCode || s.code) === code
-  );
-  if (localMatch) return { shop: applyLocalAIUsedFloor(localMatch), source: 'local' };
+  if (!masterDb) {
+    return {
+      shop: null,
+      source: 'none',
+      networkError: 'Master licensing server is unavailable.',
+    };
+  }
 
-  return { shop: null, source: 'none' };
+  try {
+    await ensureMasterAuthSession();
+    const snap = await getDocFromServer(doc(masterDb, MASTER_SHOPS_COLLECTION, code));
+    if (snap.exists()) {
+      const shop = applyLocalAIUsedFloor(
+        normalizeStoreTenant({
+          ...(snap.data() as StoreTenant),
+          code,
+          shopCode: code,
+        })
+      );
+      return { shop, source: 'master' };
+    }
+    return { shop: null, source: 'none' };
+  } catch (err) {
+    const networkError = err instanceof Error ? err.message : String(err);
+    return { shop: null, source: 'none', networkError };
+  }
 }
 
 /**
- * Shopkeeper Terminal Binding Flow:
- * 1. Queries Master DB for the Shop Code.
+ * Strict First-Time Shopkeeper Terminal Binding Flow:
+ * 1. Requires a live internet connection & live Master DB (`masterDb`) lookup (NO offline/local fallback).
  * 2. Verifies licenseStatus === 'active' (or 'trial').
  * 3. Checks device blocklist & device quota (maxDevices).
- * 4. Registers this terminal deviceId in Master DB.
- * 5. Returns the shop record + clientFirebaseConfig for dynamic client init.
+ * 4. Strictly persists this terminal's deviceId registration to Master DB.
+ * 5. Records `lastOnlineVerifiedAt` and `lastSeenAt` in localStorage upon success.
  */
 export async function verifyAndRegisterTerminalDevice(
   rawShopCode: string,
@@ -1310,13 +1424,27 @@ export async function verifyAndRegisterTerminalDevice(
     return { ok: false, error: 'Please enter a valid Shop Code (e.g. SHOP-101).' };
   }
 
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      error: `${LICENSE_INTERNET_REQUIRED_MESSAGE}. Connect to the internet to register this terminal.`,
+    };
+  }
+
+  if (!masterDb) {
+    return {
+      ok: false,
+      error: `${LICENSE_INTERNET_REQUIRED_MESSAGE}. Master licensing database is not connected.`,
+    };
+  }
+
   const lookup = await fetchShopByCodeFromMaster(code);
-  if (!lookup.shop) {
+  if (!lookup.shop || lookup.source !== 'master') {
     return {
       ok: false,
       error: lookup.networkError
-        ? `Could not verify Shop Code "${code}" with Master Licensing Server: ${lookup.networkError}`
-        : `Shop Code "${code}" was not found. Double-check the code provided by your administrator.`,
+        ? `${LICENSE_INTERNET_REQUIRED_MESSAGE}: ${lookup.networkError}`
+        : `Shop Code "${code}" was not found on the Master Licensing Server. Double-check the code provided by your administrator.`,
     };
   }
 
@@ -1382,22 +1510,27 @@ export async function verifyAndRegisterTerminalDevice(
     updatedAt: nowIso,
   };
 
-  // Persist device registration to Master DB (targeted merge on registeredDevices & updatedAt)
-  if (masterDb && lookup.source === 'master') {
-    try {
-      await ensureMasterAuthSession();
-      await setDoc(
-        doc(masterDb, MASTER_SHOPS_COLLECTION, code),
-        sanitizeForFirestore({
-          registeredDevices: nextDevices,
-          updatedAt: nowIso,
-        }),
-        { merge: true }
-      );
-    } catch (err) {
-      console.warn('Could not write registeredDevices to Master DB:', err);
-    }
+  // Strictly persist device registration to live Master DB (no silent offline fallback)
+  try {
+    await ensureMasterAuthSession();
+    await setDoc(
+      doc(masterDb, MASTER_SHOPS_COLLECTION, code),
+      sanitizeForFirestore({
+        registeredDevices: nextDevices,
+        updatedAt: nowIso,
+      }),
+      { merge: true }
+    );
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: `${LICENSE_INTERNET_REQUIRED_MESSAGE}. Failed to register this device on Master server: ${detail}`,
+    };
   }
+
+  // Record fresh online verification timestamps in localStorage
+  recordLicenseOnlineVerified(Date.now());
 
   // Update local cache copy of master shops too
   const localShops = readLocalMasterShops();
@@ -1423,8 +1556,11 @@ export async function verifyAndRegisterTerminalDevice(
 }
 
 /**
- * Re-verifies a previously bound terminal's license & device lock against Master DB on startup.
- * If offline or network drops temporarily, allows graceful offline continuation.
+ * Re-verifies a previously bound terminal's license & device lock against live Master DB.
+ * - When online & Master DB responds: enforces active status & device registration, then updates
+ *   `lastOnlineVerifiedAt` and `lastSeenAt` in localStorage.
+ * - When offline or Master DB unreachable: enforces the 3-day offline grace limit and backwards
+ *   system clock check via `checkOfflineLicensePolicy()`.
  */
 export async function reverifySavedTerminalLicense(
   shopCode: string,
@@ -1436,15 +1572,36 @@ export async function reverifySavedTerminalLicense(
   offline?: boolean;
   shop?: StoreTenant;
 }> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return { ok: true, offline: true };
+  const code = normalizeShopCode(shopCode);
+  if (!code) {
+    return {
+      ok: false,
+      locked: true,
+      reason: `${LICENSE_INTERNET_REQUIRED_MESSAGE}. No Shop Code is registered on this terminal.`,
+    };
   }
 
-  const code = normalizeShopCode(shopCode);
+  const evaluateOfflineFallback = () => {
+    const policy = checkOfflineLicensePolicy(Date.now());
+    if (policy.locked) {
+      return {
+        ok: false,
+        locked: true,
+        offline: true,
+        reason: policy.reason || LICENSE_INTERNET_REQUIRED_MESSAGE,
+      };
+    }
+    return { ok: true, offline: true };
+  };
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return evaluateOfflineFallback();
+  }
+
   const lookup = await fetchShopByCodeFromMaster(code);
-  if (!lookup.shop) {
+  if (!lookup.shop || lookup.source !== 'master') {
     if (lookup.networkError) {
-      return { ok: true, offline: true };
+      return evaluateOfflineFallback();
     }
     return {
       ok: false,
@@ -1485,18 +1642,19 @@ export async function reverifySavedTerminalLicense(
     };
   }
 
-  // If the shop has registered devices in Master DB and this device was explicitly revoked while quota is full
-  const maxDevices = Math.max(1, shop.maxDevices || Math.max(1, shop.maxCashiers || 1));
-  if (lookup.source === 'master' && devices.length > 0 && !devRecord && devices.length >= maxDevices) {
+  if (!devRecord) {
     return {
       ok: false,
       locked: true,
-      reason: `This terminal (${deviceId}) was removed from "${shop.name}" and the device limit (${maxDevices}) is full.`,
+      reason: `This terminal (${deviceId}) is not registered for "${shop.name}". Re-connect with your Shop Code while online.`,
       shop,
     };
   }
 
-  return { ok: true, shop };
+  // Live online verification succeeded against masterDb — refresh both timestamps in localStorage
+  recordLicenseOnlineVerified(Date.now());
+
+  return { ok: true, offline: false, shop };
 }
 
 /**

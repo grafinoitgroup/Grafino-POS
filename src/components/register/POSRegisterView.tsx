@@ -1551,18 +1551,21 @@ export const POSRegisterView: React.FC = () => {
 
       {cameraScannerOpen && (
         <CameraBarcodeScannerModal
+          defaultContinuous={true}
+          cartItemCount={cartTotals.itemCount}
+          cartTotalFormatted={formatMoney(cartTotals.grandTotal)}
           onScan={(barcode) => {
             const clean = barcode.trim();
-            if (!clean) return;
+            if (!clean) return { ok: false, message: 'Empty barcode' };
             const scanRes = scanBarcode(clean);
             if (scanRes.ok) {
               setSearchQuery('');
               setDropdownOpen(false);
               setHighlightedIndex(0);
             } else {
-              setSearchQuery(clean);
               showToast('warning', scanRes.message);
             }
+            return scanRes;
           }}
           onClose={() => {
             setCameraScannerOpen(false);

@@ -6,6 +6,7 @@ import {
   Folder,
   FolderPlus,
   Layers,
+  PackagePlus,
   Plus,
   Search,
   Tag,
@@ -20,6 +21,7 @@ import {
   isAIConfiguredAndEnabled,
 } from '../../../utils/aiImportEngine';
 import {
+  computeComboAvailableStock,
   computeMarkupPercent,
   formatMoney,
   generateInternalEan13,
@@ -29,6 +31,7 @@ import {
   AIBulkImportModal,
   AIQuotaExceededModal,
 } from '../../modals/AIBulkImportModal';
+import { ComboBuilderModal } from '../../modals/ComboBuilderModal';
 import { ProductEditorModal } from './ProductEditorModal';
 
 interface ProductsModuleProps {
@@ -92,6 +95,8 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
   const [newCatColor, setNewCatColor] = useState('#10B981');
   const [aiImportOpen, setAiImportOpen] = useState(false);
   const [aiQuotaModalOpen, setAiQuotaModalOpen] = useState(false);
+  const [comboBuilderOpen, setComboBuilderOpen] = useState(false);
+  const [editingCombo, setEditingCombo] = useState<Product | null>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
 
   const aiEnabled = isAIConfiguredAndEnabled(aiConfig);
@@ -341,6 +346,17 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
           )}
           <button
             type="button"
+            onClick={() => {
+              setEditingCombo(null);
+              setComboBuilderOpen(true);
+            }}
+            className="h-9 px-3.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold text-emerald-700 flex items-center gap-1.5 cursor-pointer"
+          >
+            <PackagePlus className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Create Combo</span>
+          </button>
+          <button
+            type="button"
             onClick={() =>
               setEditingProduct(
                 makeBlankProduct(
@@ -518,7 +534,10 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
               <tbody className="divide-y divide-slate-200">
                 {filteredProducts.map((p) => {
                   const markup = computeMarkupPercent(p.costPrice, p.retailPrice);
-                  const lowStock = p.stockQty <= p.minStock;
+                  const displayStock = p.isCombo
+                    ? computeComboAvailableStock(p, products)
+                    : p.stockQty;
+                  const lowStock = displayStock <= p.minStock;
                   const activeBatchCount = productBatches.filter(
                     (b) => b.productId === p.id && b.status === 'active'
                   ).length;
@@ -534,9 +553,16 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
                             {p.name.slice(0, 2).toUpperCase()}
                           </span>
                           <div className="min-w-0">
-                            <p className="font-semibold text-slate-900 truncate max-w-[200px]">
-                              {p.name}
-                            </p>
+                            <div className="flex items-center gap-1.5">
+                              <p className="font-semibold text-slate-900 truncate max-w-[200px]">
+                                {p.name}
+                              </p>
+                              {p.isCombo && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700 shrink-0">
+                                  COMBO · {p.comboItems?.length ?? 0}
+                                </span>
+                              )}
+                            </div>
                             <p className="text-[11px] text-slate-500 font-mono tabular-nums">
                               {p.sku}
                               {p.plu ? ` · PLU ${p.plu}` : ''}
@@ -581,8 +607,11 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
                             lowStock ? 'text-amber-700' : 'text-[#2563EB]'
                           }`}
                         >
-                          {p.isWeighed ? p.stockQty.toFixed(1) : p.stockQty} {p.unit}
+                          {p.isWeighed ? displayStock.toFixed(1) : displayStock} {p.unit}
                         </div>
+                        {p.isCombo && (
+                          <div className="text-[10px] text-emerald-700">from child stock</div>
+                        )}
                         {activeBatchCount > 0 && (
                           <div className="text-[10px] text-slate-500">
                             {activeBatchCount} batch(es)
@@ -607,8 +636,15 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setEditingProduct(p)}
-                            title="Edit Product (5 Tabs)"
+                            onClick={() => {
+                              if (p.isCombo) {
+                                setEditingCombo(p);
+                                setComboBuilderOpen(true);
+                              } else {
+                                setEditingProduct(p);
+                              }
+                            }}
+                            title={p.isCombo ? 'Edit Combo Bundle' : 'Edit Product (5 Tabs)'}
                             className="p-1.5 rounded-md bg-slate-100 hover:bg-[#1D4ED8]/20 text-[#2563EB] cursor-pointer"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
@@ -653,6 +689,33 @@ export const ProductsModule: React.FC<ProductsModuleProps> = ({
             setEditingProduct(null);
           }}
           onClose={() => setEditingProduct(null)}
+        />
+      )}
+
+      {/* Combo Builder Modal */}
+      {comboBuilderOpen && (
+        <ComboBuilderModal
+          products={products}
+          categories={categories}
+          initialCombo={editingCombo}
+          defaultCategoryId={
+            selectedCategoryId === 'all'
+              ? categories[0]?.id ?? 'cat-groceries'
+              : selectedCategoryId
+          }
+          onSave={async (comboProduct) => {
+            await saveProduct(comboProduct);
+            setComboBuilderOpen(false);
+            setEditingCombo(null);
+            showToast(
+              'success',
+              `${editingCombo ? 'Updated' : 'Created'} combo "${comboProduct.name}" (${comboProduct.barcodes[0]?.code ?? ''})`
+            );
+          }}
+          onClose={() => {
+            setComboBuilderOpen(false);
+            setEditingCombo(null);
+          }}
         />
       )}
 

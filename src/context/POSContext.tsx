@@ -8,7 +8,9 @@ import React, {
   useState,
 } from 'react';
 import {
+  LICENSE_INTERNET_REQUIRED_MESSAGE,
   bootstrapShopDataInClientDb,
+  checkOfflineLicensePolicy,
   createPOSDataProvider,
   deductShopAICreditsInMaster,
   disconnectClientFirebase,
@@ -81,16 +83,22 @@ import {
   calculateCartTotals,
   calculatePaymentSummary,
   computeZReport,
+  deriveTerminalShortCode,
   formatMoney,
   formatQuantity,
+  generateUniqueDocumentId,
   getDefaultPermissionsForRole,
   getStoreQuotaUsage,
   isAuthorizedSuperAdminUser,
+  isUuid,
+  prefixDocumentNumber,
   prepareStaffMemberForStorage,
   resolveScannedInput,
   roundMoney,
   roundWeight,
   setActiveCurrencySymbol,
+  setActiveTerminalPrefix,
+  stripTerminalPrefix,
   validateBranchCreationQuota,
   validateCashierCounterBinding,
   validateCashierCreationQuota,
@@ -447,7 +455,7 @@ interface POSContextValue {
 const POSContext = createContext<POSContextValue | null>(null);
 
 function makeId(prefix: string): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  return `${prefix}-${generateUniqueDocumentId()}`;
 }
 
 function getAutostartFlag(): boolean {
@@ -570,7 +578,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // Startup Hydration: Reconnect saved Client Firebase & re-verify license against Master DB
+  // Startup Hydration: Reconnect saved Client Firebase & enforce license / offline-grace / clock-rollback check
   useEffect(() => {
     let cancelled = false;
     const saved = getSavedClientBinding();
@@ -600,18 +608,24 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setAuthStage((prev) => (prev === 'login' ? 'terminal-setup' : prev));
         }
 
-        // Re-verify license status & device lock online against Master Firebase
+        // Immediate local check for >3 days offline or system clock rollback before awaiting network
+        const immediatePolicy = checkOfflineLicensePolicy();
+        if (immediatePolicy.locked) {
+          setLicenseLockReason(immediatePolicy.reason || LICENSE_INTERNET_REQUIRED_MESSAGE);
+        }
+
+        // Re-verify license status & device lock live against Master Firebase
         const verify = await reverifySavedTerminalLicense(saved.shopCode, currentDeviceId);
         if (cancelled) return;
 
         if (verify.locked) {
           setLicenseLockReason(
-            verify.reason || 'This terminal license has been suspended or revoked.'
+            verify.reason || LICENSE_INTERNET_REQUIRED_MESSAGE
           );
           return;
         }
 
-        if (verify.ok && verify.shop) {
+        if (verify.ok && !verify.offline && verify.shop) {
           const verifiedShop = verify.shop;
           setLicenseLockReason(null);
           setBoundShop(verifiedShop);
@@ -636,9 +650,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } else {
             saveClientBinding(saved.shopCode, remoteCfg, verify.shop);
           }
+        } else if (verify.ok && verify.offline) {
+          setLicenseLockReason(null);
         }
       } catch (err) {
         console.warn('Terminal startup hydration warning:', err);
+        const fallbackPolicy = checkOfflineLicensePolicy();
+        if (!cancelled && fallbackPolicy.locked) {
+          setLicenseLockReason(fallbackPolicy.reason || LICENSE_INTERNET_REQUIRED_MESSAGE);
+        }
       } finally {
         if (!cancelled) setLicenseVerifying(false);
       }
@@ -649,6 +669,75 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cancelled = true;
     };
   }, [autostart, currentDeviceId]);
+
+  // Periodic License Guard: every 30 minutes (and on network reconnect), enforce 3-day offline limit
+  // and backwards clock detection, locking the POS until re-verified online against masterDb.
+  useEffect(() => {
+    if (!boundShopCode || isSuperAdmin) return;
+    let cancelled = false;
+    const THIRTY_MINUTES_MS = 30 * 60 * 1000;
+
+    const runLicenseGuardCheck = async () => {
+      const localPolicy = checkOfflineLicensePolicy();
+      if (localPolicy.locked && !cancelled) {
+        setLicenseLockReason(localPolicy.reason || LICENSE_INTERNET_REQUIRED_MESSAGE);
+      }
+
+      try {
+        const verify = await reverifySavedTerminalLicense(boundShopCode, currentDeviceId);
+        if (cancelled) return;
+
+        if (verify.locked) {
+          setLicenseLockReason(verify.reason || LICENSE_INTERNET_REQUIRED_MESSAGE);
+          return;
+        }
+
+        if (verify.ok && !verify.offline && verify.shop) {
+          const verifiedShop = verify.shop;
+          setLicenseLockReason(null);
+          setBoundShop(verifiedShop);
+          setStores((prev) =>
+            prev.some((s) => s.id === verifiedShop.id)
+              ? prev.map((s) => (s.id === verifiedShop.id ? verifiedShop : s))
+              : [verifiedShop, ...prev]
+          );
+          const saved = getSavedClientBinding();
+          if (saved && normalizeShopCode(saved.shopCode) === normalizeShopCode(boundShopCode)) {
+            saveClientBinding(
+              saved.shopCode,
+              verifiedShop.clientFirebaseConfig ?? saved.clientConfig,
+              verifiedShop
+            );
+          }
+        } else if (verify.ok && verify.offline) {
+          const postPolicy = checkOfflineLicensePolicy();
+          if (postPolicy.locked) {
+            setLicenseLockReason(postPolicy.reason || LICENSE_INTERNET_REQUIRED_MESSAGE);
+          }
+        }
+      } catch {
+        const postPolicy = checkOfflineLicensePolicy();
+        if (!cancelled && postPolicy.locked) {
+          setLicenseLockReason(postPolicy.reason || LICENSE_INTERNET_REQUIRED_MESSAGE);
+        }
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void runLicenseGuardCheck();
+    }, THIRTY_MINUTES_MS);
+
+    const handleOnlineReconnect = () => {
+      void runLicenseGuardCheck();
+    };
+    window.addEventListener('online', handleOnlineReconnect);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', handleOnlineReconnect);
+    };
+  }, [boundShopCode, currentDeviceId, isSuperAdmin]);
 
   // Master Firebase Subscriptions (ONLY shops/tenants & global licensing logs — NEVER operational POS data)
   useEffect(() => {
@@ -897,6 +986,18 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [activeBranch, activeRegisterId]
   );
 
+  const terminalShortCode = useMemo(
+    () => deriveTerminalShortCode(activeRegister.code, currentDeviceId),
+    [activeRegister.code, currentDeviceId]
+  );
+
+  // Keep module-level terminal prefix synced immediately for all receipt/invoice formatters
+  setActiveTerminalPrefix(terminalShortCode);
+
+  useEffect(() => {
+    setActiveTerminalPrefix(terminalShortCode);
+  }, [terminalShortCode]);
+
   const syncStatus: SyncStatus = useMemo(() => {
     if (!isOnline) return 'offline';
     if (provider.mode === 'demo') return 'demo';
@@ -1022,7 +1123,13 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const verify = await reverifySavedTerminalLicense(code, currentDeviceId);
       if (verify.locked) {
-        const reason = verify.reason || 'License is still suspended or locked.';
+        const reason = verify.reason || LICENSE_INTERNET_REQUIRED_MESSAGE;
+        setLicenseLockReason(reason);
+        showToast('error', reason);
+        return { ok: false, locked: true, reason };
+      }
+      if (verify.offline && licenseLockReason) {
+        const reason = `${LICENSE_INTERNET_REQUIRED_MESSAGE}. Connect to the internet to unlock this terminal.`;
         setLicenseLockReason(reason);
         showToast('error', reason);
         return { ok: false, locked: true, reason };
@@ -1038,12 +1145,12 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setClientDbVersion((v) => v + 1);
         }
       }
-      showToast('success', 'License verified and active.');
+      showToast('success', 'License verified online against Master server.');
       return { ok: true };
     } finally {
       setLicenseVerifying(false);
     }
-  }, [boundShopCode, currentDeviceId, showToast]);
+  }, [boundShopCode, currentDeviceId, licenseLockReason, showToast]);
 
   const openShopCodeSetup = useCallback(() => {
     setIsSuperAdmin(false);
@@ -1117,6 +1224,13 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await provider.upsert('staff', lockedUser);
         }
 
+        if (boundShopCode) {
+          const policy = checkOfflineLicensePolicy();
+          if (policy.locked) {
+            setLicenseLockReason(policy.reason || LICENSE_INTERNET_REQUIRED_MESSAGE);
+          }
+        }
+
         setIsSuperAdmin(false);
         setActiveStoreId(localAuth.store.id);
         const storeBranches = allBranches.filter((b) => b.storeId === localAuth.store.id);
@@ -1165,7 +1279,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       return { ok: false, error: localAuth.error };
     },
-    [allStaff, stores, boundShop, allBranches, activeStore.id, loginWithFirebase, provider, showToast]
+    [allStaff, stores, boundShop, boundShopCode, allBranches, activeStore.id, loginWithFirebase, provider, showToast]
   );
 
   const enterDemoMode = useCallback(() => {
@@ -2203,7 +2317,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (referenceName: string, note?: string) => {
       if (cartItems.length === 0) return;
       const order: HeldOrder = {
-        id: makeId('held'),
+        id: generateUniqueDocumentId(),
         referenceName:
           referenceName.trim() ||
           `Order ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
@@ -2264,9 +2378,19 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const voidCurrentOrder = useCallback(
     async (supervisor: StaffMember, reason?: string) => {
       if (cartItems.length > 0) {
-        const voidNum = `VOID-${String(documents.length + 1).padStart(5, '0')}`;
+        const voidSeq =
+          documents.filter(
+            (d) =>
+              d.status === 'voided' &&
+              (!terminalShortCode ||
+                (d.documentNumber || '').trim().toUpperCase().startsWith(`${terminalShortCode}-`))
+          ).length + 1;
+        const voidNum = prefixDocumentNumber(
+          `VOID-${String(voidSeq).padStart(5, '0')}`,
+          terminalShortCode
+        );
         const voidedRecord: AroniumDocument = {
-          id: makeId('void'),
+          id: generateUniqueDocumentId(),
           documentNumber: voidNum,
           receiptNumber: voidNum,
           type: '200',
@@ -2308,7 +2432,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     [
       cartItems.length,
-      documents.length,
+      documents,
+      terminalShortCode,
       activeBranch,
       activeRegister,
       activeCashier,
@@ -2378,8 +2503,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? Math.floor(finalTotals.grandTotal * (settings.loyaltyEarnRate || 1))
         : 0;
 
+      setActiveTerminalPrefix(terminalShortCode);
+
       const draftDocument: Omit<AroniumDocument, 'documentNumber' | 'receiptNumber'> = {
-        id: makeId('doc-sale'),
+        id: generateUniqueDocumentId(),
         type: '200',
         status: 'completed',
         paidStatus,
@@ -2449,6 +2576,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       attachedCustomerId,
       activeBranch,
       activeRegister,
+      terminalShortCode,
       activeCashier,
       provider,
       clearCart,
@@ -2495,9 +2623,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           isWeighed: r.line.isWeighed,
         }));
 
+      setActiveTerminalPrefix(terminalShortCode);
+
       const docItem = await provider.executeRefundTransaction({
         draftDocument: {
-          id: makeId('doc-refund'),
+          id: generateUniqueDocumentId(),
           type: '220',
           status: 'completed',
           createdAt: new Date().toISOString(),
@@ -2549,7 +2679,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       return docItem;
     },
-    [activeBranch, activeRegister, activeCashier, provider, showToast]
+    [activeBranch, activeRegister, terminalShortCode, activeCashier, provider, showToast]
   );
 
   // --- Atomic Supplier Purchase / GRN (`100-XXXXX`) ---
@@ -2590,9 +2720,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const grandTotal = roundMoney(docLines.reduce((s, l) => s + l.lineTotal, 0));
 
+      setActiveTerminalPrefix(terminalShortCode);
+
       const docItem = await provider.executePurchaseGRNTransaction({
         draftDocument: {
-          id: makeId('doc-grn'),
+          id: generateUniqueDocumentId(),
           type: '100',
           status: 'completed',
           createdAt: new Date().toISOString(),
@@ -2637,7 +2769,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('success', `GRN ${docItem.documentNumber} posted · Stock & batches updated`);
       return docItem;
     },
-    [activeBranch, activeRegister, activeCashier, provider, showToast]
+    [activeBranch, activeRegister, terminalShortCode, activeCashier, provider, showToast]
   );
 
   // --- Atomic Inventory Count (`300-XXXXX`) ---
@@ -2678,9 +2810,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const grandTotal = roundMoney(docLines.reduce((s, l) => s + l.lineTotal, 0));
 
+      setActiveTerminalPrefix(terminalShortCode);
+
       const docItem = await provider.executeInventoryCountTransaction({
         draftDocument: {
-          id: makeId('doc-count'),
+          id: generateUniqueDocumentId(),
           type: '300',
           status: 'completed',
           createdAt: new Date().toISOString(),
@@ -2722,7 +2856,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('success', `Inventory Count ${docItem.documentNumber} reconciled`);
       return docItem;
     },
-    [activeBranch, activeRegister, activeCashier, provider, showToast]
+    [activeBranch, activeRegister, terminalShortCode, activeCashier, provider, showToast]
   );
 
   // --- Atomic Loss & Damage (`400-XXXXX`) ---
@@ -2760,9 +2894,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const grandTotal = roundMoney(docLines.reduce((s, l) => s + l.lineTotal, 0));
 
+      setActiveTerminalPrefix(terminalShortCode);
+
       const docItem = await provider.executeLossDamageTransaction({
         draftDocument: {
-          id: makeId('doc-loss'),
+          id: generateUniqueDocumentId(),
           type: '400',
           status: 'completed',
           createdAt: new Date().toISOString(),
@@ -2804,14 +2940,14 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('warning', `Loss & Damage ${docItem.documentNumber} recorded`);
       return docItem;
     },
-    [activeBranch, activeRegister, activeCashier, provider, showToast]
+    [activeBranch, activeRegister, terminalShortCode, activeCashier, provider, showToast]
   );
 
   // --- Cash Drawer & Shift ---
   const recordCashMovement = useCallback(
     async (type: 'cash_in' | 'cash_out', amount: number, reason: string, note?: string) => {
       const movement: CashMovement = {
-        id: makeId('cm'),
+        id: generateUniqueDocumentId(),
         type,
         amount: roundMoney(amount),
         reason: reason.trim(),
@@ -2849,8 +2985,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         typeof countedCash === 'number' ? roundMoney(countedCash) : zReport.expectedCashInDrawer;
       const variance = roundMoney(actualCount - zReport.expectedCashInDrawer);
       const archive: ZReportArchive = {
-        id: makeId('zrep'),
-        shiftNumber: `Z-${new Date().getFullYear()}-${String(zReportHistory.length + 143).padStart(4, '0')}`,
+        id: generateUniqueDocumentId(),
+        shiftNumber: prefixDocumentNumber(
+          `Z-${new Date().getFullYear()}-${String(zReportHistory.length + 143).padStart(4, '0')}`,
+          terminalShortCode
+        ),
         branchId: activeBranch.id,
         branchName: activeBranch.name,
         registerId: activeRegister.id,
@@ -2875,6 +3014,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [
       zReport,
       zReportHistory.length,
+      terminalShortCode,
       activeBranch,
       activeRegister,
       shiftStartedAt,
@@ -2890,13 +3030,37 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const docDate = new Date(draftDoc.createdAt || new Date().toISOString());
       let finalNumber = draftDoc.documentNumber?.trim() || '';
       if (!finalNumber || finalNumber.includes('?')) {
-        const nextSeq = getNextYearlyDocumentSequence(documents, draftDoc.type, docDate);
-        finalNumber = formatAroniumDocumentNumber(draftDoc.type, nextSeq, docDate);
+        const docsForTerminal = documents
+          .filter((d) => {
+            if (!terminalShortCode) return true;
+            return (d.documentNumber || '')
+              .trim()
+              .toUpperCase()
+              .startsWith(`${terminalShortCode}-`);
+          })
+          .map((d) => ({
+            ...d,
+            documentNumber: stripTerminalPrefix(d.documentNumber, terminalShortCode),
+          }));
+        const nextSeq = getNextYearlyDocumentSequence(docsForTerminal, draftDoc.type, docDate);
+        finalNumber = prefixDocumentNumber(
+          formatAroniumDocumentNumber(draftDoc.type, nextSeq, docDate),
+          terminalShortCode
+        );
+      } else if (!previousDoc) {
+        finalNumber = prefixDocumentNumber(finalNumber, terminalShortCode);
       }
+
+      const resolvedDocId = previousDoc
+        ? draftDoc.id
+        : isUuid(draftDoc.id)
+          ? draftDoc.id
+          : generateUniqueDocumentId();
 
       const paySummary = computeDocumentPaymentStatus(draftDoc.grandTotal, draftDoc.payments);
       const savedDoc: AroniumDocument = {
         ...draftDoc,
+        id: resolvedDocId,
         documentNumber: finalNumber,
         receiptNumber: finalNumber,
         status: draftDoc.status === 'draft' ? 'completed' : draftDoc.status,
@@ -2963,7 +3127,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       return savedDoc;
     },
-    [documents, products, provider, showToast]
+    [documents, products, provider, showToast, terminalShortCode]
   );
 
   const deleteManagedDocument: POSContextValue['deleteManagedDocument'] = useCallback(

@@ -4,6 +4,7 @@ import type {
   CartTotals,
   CashMovement,
   Category,
+  ComboItem,
   ComputedLineItem,
   Discount,
   DocumentType,
@@ -109,20 +110,148 @@ export function formatQuantity(quantity: number, isWeighed: boolean, unit: strin
   return Number.isInteger(quantity) ? `${quantity}` : `${roundWeight(quantity)}`;
 }
 
-/**
- * Formats sequential Aronium document numbers: e.g., 200-00001, 220-00001, 100-00001.
- */
-export function formatDocumentNumber(type: DocumentType, sequence: number): string {
-  const safeSeq = Math.max(1, Math.floor(sequence));
-  return `${type}-${String(safeSeq).padStart(5, '0')}`;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isUuid(value?: string | null): boolean {
+  return typeof value === 'string' && UUID_PATTERN.test(value.trim());
 }
 
-export function getNextDocumentSequence(documents: AroniumDocument[], type: DocumentType): number {
+/**
+ * Generates a collision-free UUID v4 for Firestore document IDs so offline terminals
+ * never overwrite each other's sales or inventory records on sync.
+ */
+export function generateUniqueDocumentId(): string {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID();
+  }
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  const randomHex = (len: number) =>
+    Array.from({ length: len }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+  return `${randomHex(8)}-${randomHex(4)}-4${randomHex(3)}-${((Math.floor(Math.random() * 4) + 8).toString(16))}${randomHex(3)}-${randomHex(12)}`;
+}
+
+let activeTerminalPrefix = '';
+
+function normalizeTerminalPrefix(prefix?: string | null): string {
+  if (!prefix) return '';
+  return prefix
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export function getActiveTerminalPrefix(): string {
+  return activeTerminalPrefix;
+}
+
+export function setActiveTerminalPrefix(prefix?: string | null): void {
+  activeTerminalPrefix = normalizeTerminalPrefix(prefix);
+}
+
+/**
+ * Derives a compact, offline-safe terminal prefix from the register code and device ID
+ * (e.g., POS-01 + DEV-A3F9K2 -> T1-9K2, MTR-01 + DEV-B2C4X7 -> M1-4X7, fallback -> last 3 chars of deviceId).
+ */
+export function deriveTerminalShortCode(
+  registerCode?: string | null,
+  deviceId?: string | null
+): string {
+  const rawReg = (registerCode || '').trim().toUpperCase();
+  let regShort = '';
+  if (rawReg) {
+    const posNumeric = /^(?:POS|REG|TERM|COUNTER|T)-?0*(\d+)$/.exec(rawReg);
+    const posTagged = /^POS-([A-Z]\d+)$/.exec(rawReg);
+    const alphaNumeric = /^([A-Z])[A-Z]*-0*(\d+)$/.exec(rawReg);
+    if (posNumeric) {
+      regShort = `T${Number(posNumeric[1])}`;
+    } else if (posTagged) {
+      regShort = posTagged[1];
+    } else if (alphaNumeric) {
+      regShort = `${alphaNumeric[1]}${Number(alphaNumeric[2])}`;
+    } else {
+      const compact = rawReg.replace(/[^A-Z0-9]/g, '');
+      regShort = compact.length <= 4 ? compact : compact.slice(0, 3);
+    }
+  }
+
+  const cleanedDevice = (deviceId || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const deviceSuffix = cleanedDevice.length >= 3 ? cleanedDevice.slice(-3) : cleanedDevice;
+
+  if (regShort && deviceSuffix && !regShort.endsWith(deviceSuffix)) {
+    return normalizeTerminalPrefix(`${regShort}-${deviceSuffix}`);
+  }
+  return normalizeTerminalPrefix(regShort || deviceSuffix || 'T1');
+}
+
+export function prefixDocumentNumber(rawNumber: string, terminalPrefix?: string): string {
+  const trimmed = rawNumber.trim();
+  if (!trimmed) return '';
+  const effectivePrefix = normalizeTerminalPrefix(
+    terminalPrefix !== undefined ? terminalPrefix : activeTerminalPrefix
+  );
+  if (!effectivePrefix) return trimmed;
+  if (trimmed.toUpperCase().startsWith(`${effectivePrefix}-`)) {
+    return trimmed;
+  }
+  return `${effectivePrefix}-${trimmed}`;
+}
+
+export function stripTerminalPrefix(documentNumber: string, terminalPrefix?: string): string {
+  const trimmed = (documentNumber || '').trim();
+  if (!trimmed) return '';
+  const effectivePrefix = normalizeTerminalPrefix(
+    terminalPrefix !== undefined ? terminalPrefix : activeTerminalPrefix
+  );
+  if (effectivePrefix && trimmed.toUpperCase().startsWith(`${effectivePrefix}-`)) {
+    return trimmed.slice(effectivePrefix.length + 1);
+  }
+  return trimmed;
+}
+
+/**
+ * Formats sequential Aronium document numbers:
+ * - Unprefixed (default when no active terminal prefix): e.g., 200-00001, 220-00001, 100-00001
+ * - With terminal prefix: e.g., T1-9K2-200-00001, M1-4X7-220-00001
+ */
+export function formatDocumentNumber(
+  type: DocumentType,
+  sequence: number,
+  terminalPrefix?: string
+): string {
+  const safeSeq = Math.max(1, Math.floor(sequence));
+  const baseNumber = `${type}-${String(safeSeq).padStart(5, '0')}`;
+  return prefixDocumentNumber(baseNumber, terminalPrefix);
+}
+
+export function getNextDocumentSequence(
+  documents: AroniumDocument[],
+  type: DocumentType,
+  terminalPrefix?: string
+): number {
   let maxSeq = 0;
-  const prefix = `${type}-`;
+  const effectivePrefix = normalizeTerminalPrefix(
+    terminalPrefix !== undefined ? terminalPrefix : activeTerminalPrefix
+  );
+  const fullPrefix = effectivePrefix ? `${effectivePrefix}-${type}-` : `${type}-`;
+  const upperFullPrefix = fullPrefix.toUpperCase();
+
   for (const docItem of documents) {
-    if (docItem.type === type && docItem.documentNumber.startsWith(prefix)) {
-      const parsed = Number.parseInt(docItem.documentNumber.slice(prefix.length), 10);
+    if (docItem.type !== type || !docItem.documentNumber) continue;
+    const rawNumber = docItem.documentNumber.trim();
+    if (rawNumber.toUpperCase().startsWith(upperFullPrefix)) {
+      const tail = rawNumber.slice(fullPrefix.length);
+      const parsed = Number.parseInt(tail, 10);
       if (!Number.isNaN(parsed) && parsed > maxSeq) {
         maxSeq = parsed;
       }
@@ -510,18 +639,214 @@ export function calculatePaymentSummary(grandTotal: number, payments: PaymentSpl
 }
 
 /**
+ * Computes how many complete combo packs can be assembled from current child stock levels.
+ */
+export function computeComboAvailableStock(
+  combo: Pick<Product, 'isCombo' | 'comboItems' | 'stockQty'>,
+  products: Product[]
+): number {
+  if (!combo.isCombo || !combo.comboItems || combo.comboItems.length === 0) {
+    return typeof combo.stockQty === 'number' ? combo.stockQty : 0;
+  }
+
+  const productById = new Map<string, Product>(products.map((p) => [p.id, p]));
+  let minBuildable = Number.POSITIVE_INFINITY;
+
+  for (const item of combo.comboItems) {
+    if (!item.qty || item.qty <= 0) continue;
+    const child = productById.get(item.productId);
+    if (!child) return 0;
+    const childStock = Math.max(0, typeof child.stockQty === 'number' ? child.stockQty : child.stock);
+    const buildable = Math.floor(childStock / item.qty);
+    if (buildable < minBuildable) {
+      minBuildable = buildable;
+    }
+  }
+
+  return Number.isFinite(minBuildable) ? Math.max(0, minBuildable) : 0;
+}
+
+/**
+ * Computes total component cost, regular retail value, savings, profit, and margin for a combo.
+ */
+export function computeComboEconomics(
+  comboItems: ComboItem[],
+  products: Product[],
+  comboSalePrice: number
+): {
+  totalCost: number;
+  totalRetailValue: number;
+  bundleSavings: number;
+  profit: number;
+  marginPercent: number;
+} {
+  const productById = new Map<string, Product>(products.map((p) => [p.id, p]));
+  let totalCost = 0;
+  let totalRetailValue = 0;
+
+  for (const item of comboItems) {
+    const qty = Math.max(0, item.qty);
+    const child = productById.get(item.productId);
+    if (!child || qty <= 0) continue;
+    totalCost = roundMoney(totalCost + (child.costPrice || 0) * qty);
+    totalRetailValue = roundMoney(totalRetailValue + (child.retailPrice || 0) * qty);
+  }
+
+  const safeSalePrice = roundMoney(Math.max(0, comboSalePrice));
+  const profit = roundMoney(safeSalePrice - totalCost);
+  const bundleSavings = roundMoney(Math.max(0, totalRetailValue - safeSalePrice));
+  const marginPercent = safeSalePrice > 0 ? roundMoney((profit / safeSalePrice) * 100) : 0;
+
+  return {
+    totalCost,
+    totalRetailValue,
+    bundleSavings,
+    profit,
+    marginPercent,
+  };
+}
+
+/**
+ * Expands sale or refund line items into per-product stock deltas.
+ * When a combo product (`isCombo && comboItems.length > 0`) is sold or refunded,
+ * deducts (mode === 'sale') or restores (mode === 'refund') each child product's stock
+ * by `child.qty * line.quantity`.
+ */
+export function expandComboStockDeltas(
+  lines: Array<{ productId: string; quantity: number }>,
+  products: Product[],
+  mode: 'sale' | 'refund' = 'sale'
+): Map<string, number> {
+  const productById = new Map<string, Product>(products.map((p) => [p.id, p]));
+  const deltas = new Map<string, number>();
+  const sign = mode === 'refund' ? 1 : -1;
+
+  const accumulate = (productId: string, qty: number, visited: Set<string>) => {
+    const safeQty = roundWeight(Math.max(0, qty));
+    if (safeQty <= 0) return;
+
+    const prod = productById.get(productId);
+    if (
+      prod?.isCombo &&
+      Array.isArray(prod.comboItems) &&
+      prod.comboItems.length > 0 &&
+      !visited.has(productId)
+    ) {
+      const nextVisited = new Set(visited);
+      nextVisited.add(productId);
+      for (const child of prod.comboItems) {
+        if (!child.productId || child.qty <= 0) continue;
+        accumulate(child.productId, roundWeight(child.qty * safeQty), nextVisited);
+      }
+      return;
+    }
+
+    const prev = deltas.get(productId) ?? 0;
+    deltas.set(productId, roundWeight(prev + sign * safeQty));
+  };
+
+  for (const line of lines) {
+    if (!line.productId || line.quantity <= 0) continue;
+    accumulate(line.productId, line.quantity, new Set());
+  }
+
+  return deltas;
+}
+
+/**
+ * Applies sale deductions or refund restorations to a product catalog, automatically
+ * deducting/restoring child product stock for combo items and refreshing combo availability.
+ */
+export function applyComboStockAdjustment(
+  products: Product[],
+  lines: Array<{ productId: string; quantity: number }>,
+  mode: 'sale' | 'refund'
+): { updatedProducts: Product[]; stockDeltas: Map<string, number> } {
+  const stockDeltas = expandComboStockDeltas(lines, products, mode);
+  if (stockDeltas.size === 0) {
+    return { updatedProducts: products, stockDeltas };
+  }
+
+  const afterDirectAdjust = products.map((prod) => {
+    const delta = stockDeltas.get(prod.id);
+    if (!delta) return prod;
+    const currentQty = typeof prod.stockQty === 'number' ? prod.stockQty : prod.stock;
+    const nextQty = roundWeight(Math.max(0, currentQty + delta));
+    return {
+      ...prod,
+      stock: nextQty,
+      stockQty: nextQty,
+    };
+  });
+
+  const updatedProducts = afterDirectAdjust.map((prod) => {
+    if (!prod.isCombo || !prod.comboItems || prod.comboItems.length === 0) {
+      return prod;
+    }
+    const touchesChild = prod.comboItems.some((c) => stockDeltas.has(c.productId));
+    if (!touchesChild) return prod;
+    const buildable = computeComboAvailableStock(prod, afterDirectAdjust);
+    return {
+      ...prod,
+      stock: buildable,
+      stockQty: buildable,
+    };
+  });
+
+  return { updatedProducts, stockDeltas };
+}
+
+export function deductComboSaleStock(
+  products: Product[],
+  lines: Array<{ productId: string; quantity: number }>
+): Product[] {
+  return applyComboStockAdjustment(products, lines, 'sale').updatedProducts;
+}
+
+export function restoreComboRefundStock(
+  products: Product[],
+  lines: Array<{ productId: string; quantity: number }>
+): Product[] {
+  return applyComboStockAdjustment(products, lines, 'refund').updatedProducts;
+}
+
+/**
  * FEFO (First-Expired, First-Out) batch deduction pure algorithm.
  * Deducts `quantityToDeduct` across oldest non-expired active batches for `productId`.
+ * When `products` is provided and `productId` is a combo, automatically deducts FEFO batches
+ * for each child product in `comboItems`.
  */
 export function deductBatchesFEFO(
   allBatches: ProductBatch[],
   productId: string,
   quantityToDeduct: number,
-  todayIso = new Date().toISOString().slice(0, 10)
+  todayIso = new Date().toISOString().slice(0, 10),
+  products?: Product[]
 ): { updatedBatches: ProductBatch[]; touchedBatchIds: string[] } {
   let remaining = roundWeight(Math.max(0, quantityToDeduct));
   if (remaining <= 0) {
     return { updatedBatches: allBatches, touchedBatchIds: [] };
+  }
+
+  if (products && products.length > 0) {
+    const combo = products.find((p) => p.id === productId);
+    if (combo?.isCombo && combo.comboItems && combo.comboItems.length > 0) {
+      const childDeltas = expandComboStockDeltas(
+        [{ productId, quantity: remaining }],
+        products,
+        'sale'
+      );
+      let workingBatches = allBatches;
+      const touched = new Set<string>();
+      for (const [childProductId, delta] of childDeltas.entries()) {
+        const qtyToTake = Math.abs(delta);
+        if (qtyToTake <= 0) continue;
+        const res = deductBatchesFEFO(workingBatches, childProductId, qtyToTake, todayIso);
+        workingBatches = res.updatedBatches;
+        for (const id of res.touchedBatchIds) touched.add(id);
+      }
+      return { updatedBatches: workingBatches, touchedBatchIds: Array.from(touched) };
+    }
   }
 
   const activeForProduct = allBatches

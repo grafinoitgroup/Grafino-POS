@@ -12,6 +12,7 @@ import {
   Monitor,
   RefreshCw,
   Store,
+  WifiOff,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import { GrafinoAIStatusCard } from '../ai/GrafinoAIStatusCard';
@@ -30,6 +31,7 @@ export const TerminalSetupScreen: React.FC = () => {
     clientProjectId,
     currentDeviceId,
     currentDeviceLabel,
+    isOnline,
     licenseVerifying,
     bindTerminalWithShopCode,
     unbindTerminalShop,
@@ -51,6 +53,8 @@ export const TerminalSetupScreen: React.FC = () => {
   useEffect(() => {
     if (boundShopCode) {
       setShowShopCodeStep(false);
+    } else {
+      setShowShopCodeStep(true);
     }
   }, [boundShopCode]);
 
@@ -79,6 +83,12 @@ export const TerminalSetupScreen: React.FC = () => {
   const handleBindShopCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setBindError(null);
+    if (!isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      setBindError(
+        'Internet connection required to verify license and register this terminal for the first time.'
+      );
+      return;
+    }
     const cleaned = shopCodeInput.trim().toUpperCase();
     if (!cleaned) {
       setBindError('Enter your Shop Code (for example: SHOP-101).');
@@ -187,6 +197,19 @@ export const TerminalSetupScreen: React.FC = () => {
               <span className="font-mono font-semibold text-slate-800">{currentDeviceLabel}</span>
             </div>
 
+            {!isOnline && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium flex items-start gap-2 leading-relaxed"
+              >
+                <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <span>
+                  Internet connection required to verify license. Connect this terminal to the
+                  internet to complete first-time registration with the Master Licensing Server.
+                </span>
+              </div>
+            )}
+
             {bindError && (
               <div
                 role="alert"
@@ -218,7 +241,7 @@ export const TerminalSetupScreen: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={licenseVerifying}
+                disabled={licenseVerifying || !isOnline}
                 className="h-11 px-6 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white font-display font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer shadow-sm"
               >
                 {licenseVerifying ? (

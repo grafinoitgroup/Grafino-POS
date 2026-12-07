@@ -136,6 +136,12 @@ export interface ProductBarcode {
   label: string; // e.g., "Single", "6-Pack", "Carton (12)"
 }
 
+export interface ComboItem {
+  productId: string;
+  name: string;
+  qty: number;
+}
+
 export interface Product {
   id: string;
   sku: string;
@@ -160,6 +166,8 @@ export interface Product {
   color: string;
   imageUrl?: string;
   barcodes: ProductBarcode[];
+  isCombo?: boolean;
+  comboItems?: ComboItem[];
   active: boolean;
 }
 
