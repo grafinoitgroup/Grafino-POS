@@ -25,14 +25,16 @@ import {
   logMasterLicenseEvent,
   masterFirebaseConfig,
   normalizeShopCode,
+  removeDeviceFromShop,
   resetShopAIMonthlyQuotaInMaster,
   reverifySavedTerminalLicense,
   saveClientBinding,
   signInAdminWithEmail,
   signOutAdmin,
   subscribeMasterLicenseLogs,
-  subscribeMasterShopByCode,
   subscribeMasterShops,
+  subscribeToMasterShop,
+  unbindClientTerminal,
   updateShopAIApiKeyOverrideInMaster,
   updateShopAIConfigInMaster,
   upsertMasterShop,
@@ -562,7 +564,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 4000);
+    const duration = toast.tone === 'error' ? 8000 : 4000;
+    const timer = window.setTimeout(() => setToast(null), duration);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -616,7 +619,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         // Re-verify license status & device lock live against Master Firebase
         const verify = await reverifySavedTerminalLicense(saved.shopCode, currentDeviceId);
-        if (cancelled) return;
+        if (cancelled || !getSavedClientBinding()) return;
 
         if (verify.locked) {
           setLicenseLockReason(
@@ -742,7 +745,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Master Firebase Subscriptions (ONLY shops/tenants & global licensing logs — NEVER operational POS data)
   useEffect(() => {
     const unsub = subscribeMasterShops((items) => {
-      if (items.length > 0) setStores(items);
+      setStores(items);
     }, isMasterFirebaseConfigured && isSuperAdmin);
     return () => unsub();
   }, [isSuperAdmin]);
@@ -754,27 +757,90 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => unsub();
   }, [isSuperAdmin]);
 
-  // Live single-shop listener on Master DB (`shops/{boundShopCode}`) so Super Admin
-  // Grafino AI 2.0 quota top-ups and config updates unlock terminals immediately without re-login.
+  // Real-time single-shop listener on Master DB (`shops/{boundShopCode}`) for bound terminals:
+  // 1. Immediately unbinds & resets POS if the shop is deleted (`null`) or this device is removed from `registeredDevices`.
+  // 2. Keeps shop metadata & Grafino AI 2.0 quota/config synced in real time without re-login.
   useEffect(() => {
-    if (!boundShopCode) return;
-    const unsub = subscribeMasterShopByCode(boundShopCode, (liveShop) => {
-      const liveCode = normalizeShopCode(liveShop.shopCode || liveShop.code);
-      setBoundShop(liveShop);
+    if (!boundShopCode || isSuperAdmin) return;
+    let handledRemoval = false;
+
+    const unsub = subscribeToMasterShop(boundShopCode, (shopData) => {
+      const registeredDevices: unknown[] = Array.isArray(shopData?.registeredDevices)
+        ? shopData.registeredDevices
+        : [];
+      const isDeviceStillRegistered = registeredDevices.some((entry) => {
+        if (typeof entry === 'string') return entry === currentDeviceId;
+        if (entry && typeof entry === 'object') {
+          const rec = entry as { deviceId?: unknown; id?: unknown };
+          return rec.deviceId === currentDeviceId || rec.id === currentDeviceId;
+        }
+        return false;
+      });
+
+      if (!shopData || !isDeviceStillRegistered) {
+        if (handledRemoval) return;
+        handledRemoval = true;
+        const removalMessage = !shopData
+          ? 'This shop or device was removed by the administrator.'
+          : 'This device was removed by the administrator.';
+
+        void (async () => {
+          await unbindClientTerminal();
+          setBoundShopCode(null);
+          setBoundShop(null);
+          setClientProjectId(null);
+          setLicenseLockReason(null);
+          setIsDemoMode(true);
+          setClientDbVersion((v) => v + 1);
+          setActiveCashier(null);
+          setActiveView('register');
+          setDrawerOpen(false);
+          setQuickReturnModalOpen(false);
+          setCashInOutModalOpen(false);
+          setZReportModalOpen(false);
+          setCartItems([]);
+          setSelectedLineId(null);
+          setCartDiscount(null);
+          setAttachedCustomerId(null);
+          setTaxExempt(false);
+          setPriceTier('retail');
+          setProducts([]);
+          setProductBatches([]);
+          setCategories([]);
+          setEntities([]);
+          setAllStaff([]);
+          setHeldOrders([]);
+          setDocuments([]);
+          setCashMovements([]);
+          setPromotions([]);
+          setZReportHistory([]);
+          setAuthStage('terminal-setup');
+          showToast('error', removalMessage);
+        })();
+        return;
+      }
+
+      const liveCode = normalizeShopCode(shopData.shopCode || shopData.code);
+      setBoundShop(shopData);
       setStores((prev) => {
         const matches = (s: StoreTenant) =>
-          s.id === liveShop.id || normalizeShopCode(s.shopCode || s.code) === liveCode;
+          s.id === shopData.id || normalizeShopCode(s.shopCode || s.code) === liveCode;
         return prev.some(matches)
-          ? prev.map((s) => (matches(s) ? liveShop : s))
-          : [liveShop, ...prev];
+          ? prev.map((s) => (matches(s) ? shopData : s))
+          : [shopData, ...prev];
       });
       const saved = getSavedClientBinding();
       if (saved && normalizeShopCode(saved.shopCode) === normalizeShopCode(boundShopCode)) {
-        saveClientBinding(saved.shopCode, liveShop.clientFirebaseConfig ?? saved.clientConfig, liveShop);
+        saveClientBinding(
+          saved.shopCode,
+          shopData.clientFirebaseConfig ?? saved.clientConfig,
+          shopData
+        );
       }
     });
+
     return () => unsub();
-  }, [boundShopCode]);
+  }, [boundShopCode, currentDeviceId, isSuperAdmin, showToast]);
 
   // Client POS Data Provider (100% of operational POS collections route strictly to Client Firebase or local cache)
   const provider: POSDataProvider = useMemo(
@@ -1101,7 +1167,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const unbindTerminalShop = useCallback(async () => {
-    await disconnectClientFirebase(true);
+    await unbindClientTerminal();
     setBoundShopCode(null);
     setBoundShop(null);
     setClientProjectId(null);
@@ -1777,15 +1843,23 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (storeId, deviceId, action) => {
       const targetStore = stores.find((s) => s.id === storeId);
       if (!targetStore) return;
+
+      if (action === 'remove') {
+        await removeDeviceFromShop(
+          targetStore.shopCode || targetStore.code,
+          deviceId,
+          adminEmail || 'SuperAdmin'
+        );
+        showToast('success', 'Device removed and logged out');
+        return;
+      }
+
       const existing = Array.isArray(targetStore.registeredDevices)
         ? targetStore.registeredDevices
         : [];
-      const nextDevices =
-        action === 'remove'
-          ? existing.filter((d) => d.deviceId !== deviceId)
-          : existing.map((d) =>
-              d.deviceId === deviceId ? { ...d, blocked: action === 'block' } : d
-            );
+      const nextDevices = existing.map((d) =>
+        d.deviceId === deviceId ? { ...d, blocked: action === 'block' } : d
+      );
 
       await upsertMasterShop({
         ...targetStore,
@@ -1795,19 +1869,14 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await logMasterLicenseEvent({
         shopCode: targetStore.shopCode || targetStore.code,
         shopName: targetStore.name,
-        action:
-          action === 'remove'
-            ? 'device_removed'
-            : action === 'block'
-              ? 'device_blocked'
-              : 'device_unblocked',
+        action: action === 'block' ? 'device_blocked' : 'device_unblocked',
         detail: `Terminal ${deviceId} ${action}ed by Super Admin`,
         actor: adminEmail || 'SuperAdmin',
       });
 
       showToast(
-        action === 'block' || action === 'remove' ? 'warning' : 'success',
-        `Terminal ${deviceId} ${action === 'remove' ? 'removed' : action === 'block' ? 'blocked' : 'unblocked'}`
+        action === 'block' ? 'warning' : 'success',
+        `Terminal ${deviceId} ${action === 'block' ? 'blocked' : 'unblocked'}`
       );
     },
     [stores, adminEmail, showToast]

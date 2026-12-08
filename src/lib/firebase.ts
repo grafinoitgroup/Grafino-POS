@@ -25,6 +25,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  terminate,
   updateDoc,
   where,
   writeBatch,
@@ -524,6 +525,66 @@ export async function disconnectClientFirebase(clearSaved = false): Promise<void
   }
 }
 
+const TERMINAL_SESSION_STORAGE_KEYS = [
+  'shopCode',
+  'clientFirebaseConfig',
+  'grafino_pos_active_cashier',
+  'grafino_pos_active_staff',
+  'grafino_pos_staff_session',
+  'grafino_pos_pin_session',
+  'activeStaff',
+  'activeCashier',
+  'pinSession',
+];
+
+/**
+ * Cleanly terminates and deletes the named 'client-pos' Firebase app and clears
+ * shopCode, clientFirebaseConfig, lastOnlineVerifiedAt, and active staff/PIN session keys
+ * from localStorage.
+ */
+export async function unbindClientTerminal(): Promise<void> {
+  const prevBinding = getSavedClientBinding();
+
+  if (clientDb) {
+    try {
+      await terminate(clientDb);
+    } catch {
+      // Ignore if Firestore instance was already terminated
+    }
+  }
+
+  const existing = getApps().find((a) => a.name === CLIENT_APP_NAME);
+  if (existing) {
+    try {
+      await deleteApp(existing);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
+  clientApp = null;
+  clientDb = null;
+  clientAuth = null;
+  activeClientProjectId = null;
+
+  clearClientBinding();
+
+  if (prevBinding?.shopCode) {
+    clearLocalAIUsedFloor(prevBinding.shopCode);
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      for (const key of TERMINAL_SESSION_STORAGE_KEYS) {
+        window.localStorage.removeItem(key);
+        window.sessionStorage?.removeItem(key);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+}
+
 /**
  * Verifies live Firestore connectivity for a client's Firebase config before saving in SuperAdmin.
  */
@@ -677,9 +738,9 @@ function normalizeStoreTenant(raw: StoreTenant): StoreTenant {
 function readLocalMasterShops(): StoreTenant[] {
   try {
     const raw = window.localStorage.getItem(MASTER_LOCAL_SHOPS_KEY);
-    if (raw) {
+    if (raw !== null) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         return parsed.map((s) => normalizeStoreTenant(s as StoreTenant));
       }
     }
@@ -805,6 +866,9 @@ export function subscribeMasterShops(
               }
             }
           }
+        } else if (!snapshot.metadata.fromCache) {
+          writeLocalMasterShops([]);
+          notifyMasterShopListeners([]);
         }
       },
       (err) => {
@@ -870,6 +934,153 @@ export async function upsertMasterShop(shop: StoreTenant): Promise<StoreTenant> 
   }
 
   return normalized;
+}
+
+/**
+ * Permanently deletes a shop document from Master Firestore (`shops/{shopCode}`),
+ * removes it from local cache, and logs a `shop_deleted` entry to `licensing_logs`.
+ */
+export async function deleteShopFromMaster(
+  shopCode: string,
+  shopName?: string,
+  actor?: string
+): Promise<void> {
+  const code = normalizeShopCode(shopCode);
+  if (!code) {
+    throw new Error('Invalid Shop Code.');
+  }
+
+  const existingLocal = readLocalMasterShops();
+  const matched = existingLocal.find(
+    (s) => normalizeShopCode(s.shopCode || s.code) === code
+  );
+  const resolvedName = shopName?.trim() || matched?.name || code;
+
+  if (masterDb) {
+    try {
+      await deleteDoc(doc(masterDb, MASTER_SHOPS_COLLECTION, code));
+    } catch (err) {
+      if (masterAuth?.currentUser && !masterAuth.currentUser.isAnonymous) {
+        throw err;
+      }
+      console.warn('Master Firestore deleteShopFromMaster warning (removing locally):', err);
+    }
+  }
+
+  clearLocalAIUsedFloor(code);
+
+  const remaining = existingLocal.filter(
+    (s) => normalizeShopCode(s.shopCode || s.code) !== code
+  );
+  writeLocalMasterShops(remaining);
+  notifyMasterShopListeners(remaining);
+
+  const deletedLog: LicenseAuditLog = {
+    id: `lic-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    shopCode: code,
+    shopName: resolvedName,
+    action: 'shop_deleted' as unknown as LicenseAuditLog['action'],
+    detail: `Shop ${code} (${resolvedName}) permanently deleted by Super Admin; all terminals unbound.`,
+    actor: actor || masterAuth?.currentUser?.email || 'SuperAdmin',
+    createdAt: new Date().toISOString(),
+  };
+
+  const nextLogs = [deletedLog, ...readLocalMasterLogs()].slice(0, 100);
+  writeLocalMasterLogs(nextLogs);
+  notifyMasterLogListeners(nextLogs);
+
+  if (masterDb) {
+    try {
+      await ensureMasterAuthSession();
+      await setDoc(
+        doc(masterDb, MASTER_LOGS_COLLECTION, deletedLog.id),
+        sanitizeForFirestore(deletedLog)
+      );
+    } catch {
+      // Non-fatal if Master rules disallow log write
+    }
+  }
+}
+
+function matchesRegisteredDeviceId(entry: unknown, targetDeviceId: string): boolean {
+  if (!targetDeviceId) return false;
+  if (typeof entry === 'string') return entry === targetDeviceId;
+  if (entry && typeof entry === 'object') {
+    const rec = entry as { deviceId?: unknown; id?: unknown };
+    return rec.deviceId === targetDeviceId || rec.id === targetDeviceId;
+  }
+  return false;
+}
+
+/**
+ * Removes a single registered terminal from `doc(masterDb, 'shops', shopCode)` without
+ * affecting other registered devices, updates `registeredDevices` + `updatedAt` via `updateDoc`,
+ * and records a `device_removed` entry in `licensing_logs`.
+ */
+export async function removeDeviceFromShop(
+  shopCode: string,
+  deviceIdToRemove: string,
+  actor?: string
+): Promise<RegisteredDevice[]> {
+  const code = normalizeShopCode(shopCode);
+  const targetId = deviceIdToRemove.trim();
+  if (!code || !targetId) {
+    throw new Error('Shop Code and Device ID are required.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const localMatch = readLocalMasterShops().find(
+    (s) => normalizeShopCode(s.shopCode || s.code) === code
+  );
+  let resolvedShopName = localMatch?.name || code;
+  let nextDevices: RegisteredDevice[] = (localMatch?.registeredDevices ?? []).filter(
+    (entry) => !matchesRegisteredDeviceId(entry, targetId)
+  );
+
+  if (masterDb) {
+    const shopRef = doc(masterDb, MASTER_SHOPS_COLLECTION, code);
+    try {
+      const snap = await getDoc(shopRef);
+      if (snap.exists()) {
+        const data = snap.data() as Partial<StoreTenant> & {
+          registeredDevices?: unknown[];
+        };
+        if (typeof data.name === 'string' && data.name.trim()) {
+          resolvedShopName = data.name.trim();
+        }
+        const currentDevices = Array.isArray(data.registeredDevices)
+          ? data.registeredDevices
+          : [];
+        nextDevices = currentDevices.filter(
+          (entry) => !matchesRegisteredDeviceId(entry, targetId)
+        ) as RegisteredDevice[];
+        await updateDoc(shopRef, {
+          registeredDevices: sanitizeForFirestore(nextDevices),
+          updatedAt: nowIso,
+        });
+      }
+    } catch (err) {
+      if (masterAuth?.currentUser && !masterAuth.currentUser.isAnonymous) {
+        throw err;
+      }
+      console.warn('Master Firestore removeDeviceFromShop warning (updating locally):', err);
+    }
+  }
+
+  updateLocalMasterShopCache(code, (shop) => ({
+    ...shop,
+    registeredDevices: nextDevices,
+  }));
+
+  await logMasterLicenseEvent({
+    shopCode: code,
+    shopName: resolvedShopName,
+    action: 'device_removed',
+    detail: `Terminal ${targetId} removed and logged out by Super Admin`,
+    actor: actor || masterAuth?.currentUser?.email || 'SuperAdmin',
+  });
+
+  return nextDevices;
 }
 
 const AI_USED_FLOOR_PREFIX = 'grafino_pos_ai_used_floor_v1_';
@@ -1031,6 +1242,86 @@ export function subscribeMasterShopByCode(
   return () => {
     active = false;
     masterShopListeners.delete(localListener);
+    if (cloudUnsub) cloudUnsub();
+  };
+}
+
+/**
+ * Real-time listener on `doc(masterDb, 'shops', shopCode)` so bound terminals
+ * receive instant updates and immediate deletion notifications (`null` when `!snap.exists()`).
+ */
+export function subscribeToMasterShop(
+  shopCode: string,
+  onUpdate: (shopData: StoreTenant | null) => void
+): Unsubscribe {
+  const code = normalizeShopCode(shopCode);
+  if (!code) return () => {};
+
+  let active = true;
+  let cloudUnsub: Unsubscribe | null = null;
+
+  const attachSnapshot = (firestore: Firestore) => {
+    if (!active) return;
+    cloudUnsub = onSnapshot(
+      doc(firestore, MASTER_SHOPS_COLLECTION, code),
+      (snap) => {
+        if (!active) return;
+        if (!snap.exists()) {
+          // Wait for authoritative server confirmation before treating as deleted
+          if (snap.metadata.fromCache) return;
+          const remaining = readLocalMasterShops().filter(
+            (s) => normalizeShopCode(s.shopCode || s.code) !== code
+          );
+          writeLocalMasterShops(remaining);
+          notifyMasterShopListeners(remaining);
+          onUpdate(null);
+          return;
+        }
+
+        const shop = applyLocalAIUsedFloor(
+          normalizeStoreTenant({
+            ...(snap.data() as StoreTenant),
+            code,
+            shopCode: code,
+          })
+        );
+        updateLocalMasterShopCache(code, () => shop, shop);
+        onUpdate(shop);
+      },
+      (err) => {
+        console.warn('Master shop real-time listener warning:', err.message);
+      }
+    );
+  };
+
+  if (masterDb) {
+    const firestore = masterDb;
+    if (!masterAuth || masterAuth.currentUser) {
+      attachSnapshot(firestore);
+    } else {
+      void ensureMasterAuthSession()
+        .then(() => {
+          attachSnapshot(firestore);
+        })
+        .catch(() => {
+          // Offline or anonymous auth unavailable
+        });
+    }
+  } else {
+    const localListener = (shops: StoreTenant[]) => {
+      if (!active) return;
+      const found = shops.find((s) => normalizeShopCode(s.shopCode || s.code) === code);
+      onUpdate(found ? applyLocalAIUsedFloor(found) : null);
+    };
+    masterShopListeners.add(localListener);
+    return () => {
+      active = false;
+      masterShopListeners.delete(localListener);
+    };
+  }
+
+  return () => {
+    active = false;
     if (cloudUnsub) cloudUnsub();
   };
 }
