@@ -33,8 +33,11 @@ function isAllowedSenderFrame(event) {
 function createWindow() {
   Menu.setApplicationMenu(null);
 
+  const iconPath = path.join(__dirname, '..', 'build', 'icon.ico');
+
   mainWindow = new BrowserWindow({
     title: 'Grafino POS',
+    ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
     width: 1280,
     height: 800,
     minWidth: 1024,

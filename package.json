@@ -25,10 +25,12 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "electron/preload.cjs"
+      "electron/preload.cjs",
+      "build/icon.ico"
     ],
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
@@ -68,6 +70,8 @@
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.25.0",
+    "png-to-ico": "^3.0.2",
+    "sharp": "^0.35.6",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
