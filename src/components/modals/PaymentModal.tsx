@@ -15,6 +15,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
   Trash2,
   UserPlus,
@@ -26,6 +27,8 @@ import { usePOS } from '../../context/POSContext';
 import type {
   AroniumDocument,
   Entity,
+  InvoicePaymentSplit,
+  InvoicePaymentSplitMethod,
   PaymentMethod,
   PaymentSplit,
   ReceiptPaperSize,
@@ -78,6 +81,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>(initialMethod);
   const [payments, setPayments] = useState<PaymentSplit[]>([]);
+  const [splitMode, setSplitMode] = useState(false);
+  const [splitCashInput, setSplitCashInput] = useState('');
+  const [splitDigitalMethod, setSplitDigitalMethod] = useState<
+    'easypaisa_jazzcash' | 'bank' | 'card'
+  >('easypaisa_jazzcash');
+  const [splitDigitalInput, setSplitDigitalInput] = useState('');
+  const [splitUdharInput, setSplitUdharInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [printingReceipt, setPrintingReceipt] = useState(false);
@@ -119,7 +129,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   }, [initialMethod, attachedCustomer]);
 
   const liveTotals = useMemo(
-    () => calculateCartTotals(cartItems, cartDiscount, priceTier, taxExempt, promotions),
+    () =>
+      calculateCartTotals(
+        cartItems,
+        cartDiscount,
+        priceTier,
+        taxExempt,
+        promotions
+      ),
     [cartItems, cartDiscount, priceTier, taxExempt, promotions]
   );
 
@@ -198,13 +215,27 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     ? roundMoney(Math.max(0, effectiveCustomer.creditLimit - effectiveCustomer.creditBalance))
     : 0;
 
-  const alreadyAllocatedCredit = roundMoney(
-    payments.filter((p) => p.method === 'credit').reduce((s, p) => s + p.amount, 0)
-  );
+  const splitCashAmt = roundMoney(Math.max(0, Number.parseFloat(splitCashInput) || 0));
+  const splitDigitalAmt = roundMoney(Math.max(0, Number.parseFloat(splitDigitalInput) || 0));
+  const splitUdharAmt = roundMoney(Math.max(0, Number.parseFloat(splitUdharInput) || 0));
+  const splitTotalAllocated = roundMoney(splitCashAmt + splitDigitalAmt + splitUdharAmt);
+  const splitRemaining = roundMoney(liveTotals.grandTotal - splitTotalAllocated);
+  const splitIsExactMatch =
+    liveTotals.grandTotal > 0 &&
+    splitTotalAllocated > 0 &&
+    Math.abs(splitRemaining) <= 0.01;
+  const splitNeedsCustomer = splitMode && splitUdharAmt > 0.005 && !effectiveCustomer;
+
+  const alreadyAllocatedCredit = splitMode
+    ? splitUdharAmt
+    : roundMoney(
+        payments.filter((p) => p.method === 'credit').reduce((s, p) => s + p.amount, 0)
+      );
   const alreadyAllocatedLoyalty = roundMoney(
     payments.filter((p) => p.method === 'loyalty').reduce((s, p) => s + p.amount, 0)
   );
-  const hasCreditIntent = selectedMethod === 'credit' || alreadyAllocatedCredit > 0;
+  const hasCreditIntent =
+    (!splitMode && selectedMethod === 'credit') || alreadyAllocatedCredit > 0.005;
 
   const getMethodIcon = (code: string) => {
     if (code === 'cash') return Banknote;
@@ -368,27 +399,149 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     }
   };
 
+  const handleFillSplitRemaining = (target: 'cash' | 'digital' | 'udhar') => {
+    setValidationError(null);
+    const otherSum =
+      target === 'cash'
+        ? roundMoney(splitDigitalAmt + splitUdharAmt)
+        : target === 'digital'
+          ? roundMoney(splitCashAmt + splitUdharAmt)
+          : roundMoney(splitCashAmt + splitDigitalAmt);
+    const fillVal = roundMoney(Math.max(0, liveTotals.grandTotal - otherSum));
+    const formatted = fillVal > 0 ? fillVal.toFixed(2) : '';
+    if (target === 'cash') setSplitCashInput(formatted);
+    else if (target === 'digital') setSplitDigitalInput(formatted);
+    else {
+      setSplitUdharInput(formatted);
+      if (fillVal > 0 && !effectiveCustomer) {
+        setShowCustomerPicker(true);
+      }
+    }
+  };
+
   const handleFinalize = async () => {
     setValidationError(null);
-    let finalPayments = payments;
-    if (!summary.isSettled) {
-      const val = Number.parseFloat(tenderInput);
-      if (!Number.isNaN(val) && val > 0) {
-        const split = validateAndBuildSplit(selectedMethod, val);
-        if (!split) return;
-        const candidate = [...payments, split];
-        const candidateSummary = calculatePaymentSummary(liveTotals.grandTotal, candidate);
-        if (!candidateSummary.isSettled) {
+    let finalPayments: PaymentSplit[] = payments;
+    let invoicePaymentSplits: InvoicePaymentSplit[] | undefined;
+
+    if (splitMode) {
+      if (!splitIsExactMatch) {
+        setValidationError(
+          splitRemaining > 0
+            ? `Split payments are short by ${formatMoney(splitRemaining)}. Total Paid must equal Grand Total (${formatMoney(liveTotals.grandTotal)}).`
+            : `Split payments exceed Grand Total by ${formatMoney(Math.abs(splitRemaining))}. Adjust amounts so Remaining is ${formatMoney(0)}.`
+        );
+        return;
+      }
+
+      if (splitUdharAmt > 0.005) {
+        if (!effectiveCustomer) {
+          setShowCustomerPicker(true);
+          setValidationError('Select or add a customer before putting any split amount on Udhar.');
+          return;
+        }
+        if (
+          effectiveCustomer.creditLimit > 0 &&
+          splitUdharAmt > availableCreditRoom + 0.01
+        ) {
           setValidationError(
-            `Still short by ${formatMoney(
-              candidateSummary.remainingDue
-            )}. Add another split or put the remaining balance on Credit / Udhar.`
+            `Udhar split (${formatMoney(splitUdharAmt)}) exceeds ${effectiveCustomer.name}'s available limit (${formatMoney(availableCreditRoom)}).`
           );
           return;
         }
-        finalPayments = candidate;
-      } else {
-        return;
+      }
+
+      const builtInvoiceSplits: InvoicePaymentSplit[] = [];
+      const builtPayments: PaymentSplit[] = [];
+      const ts = Date.now();
+
+      if (splitCashAmt > 0.005) {
+        builtInvoiceSplits.push({ method: 'cash', amount: splitCashAmt });
+        builtPayments.push({
+          id: `pay-split-cash-${ts}`,
+          method: 'cash',
+          label: 'Cash',
+          amount: splitCashAmt,
+        });
+      }
+
+      if (splitDigitalAmt > 0.005) {
+        builtInvoiceSplits.push({ method: splitDigitalMethod, amount: splitDigitalAmt });
+        const digitalPaymentMethod: PaymentMethod =
+          splitDigitalMethod === 'card'
+            ? 'card'
+            : splitDigitalMethod === 'bank'
+              ? 'bank_transfer'
+              : 'mobile';
+        const digitalLabel =
+          splitDigitalMethod === 'card'
+            ? 'Card'
+            : splitDigitalMethod === 'bank'
+              ? 'Bank Transfer'
+              : 'EasyPaisa / JazzCash';
+        builtPayments.push({
+          id: `pay-split-digital-${ts}`,
+          method: digitalPaymentMethod,
+          label: digitalLabel,
+          amount: splitDigitalAmt,
+          reference:
+            splitDigitalMethod === 'card'
+              ? 'EMV TERMINAL'
+              : splitDigitalMethod === 'bank'
+                ? 'BANK TRANSFER'
+                : 'EASYPAISA / JAZZCASH',
+        });
+      }
+
+      if (splitUdharAmt > 0.005) {
+        builtInvoiceSplits.push({ method: 'udhar', amount: splitUdharAmt });
+        builtPayments.push({
+          id: `pay-split-udhar-${ts}`,
+          method: 'credit',
+          label: 'Credit / Udhar',
+          amount: splitUdharAmt,
+          reference: `UDHAR · ${effectiveCustomer?.code ?? ''}${
+            promiseDate ? ` · Due ${promiseDate}` : ''
+          }`,
+          note: promiseNote.trim() || undefined,
+        });
+      }
+
+      invoicePaymentSplits = builtInvoiceSplits;
+      finalPayments = builtPayments;
+    } else {
+      if (!summary.isSettled) {
+        const val = Number.parseFloat(tenderInput);
+        if (!Number.isNaN(val) && val > 0) {
+          const split = validateAndBuildSplit(selectedMethod, val);
+          if (!split) return;
+          const candidate = [...payments, split];
+          const candidateSummary = calculatePaymentSummary(liveTotals.grandTotal, candidate);
+          if (!candidateSummary.isSettled) {
+            setValidationError(
+              `Still short by ${formatMoney(
+                candidateSummary.remainingDue
+              )}. Add another split or put the remaining balance on Credit / Udhar.`
+            );
+            return;
+          }
+          finalPayments = candidate;
+        } else {
+          return;
+        }
+      }
+
+      if (finalPayments.length > 1) {
+        const toSplitMethod = (m: PaymentMethod): InvoicePaymentSplitMethod => {
+          if (m === 'cash') return 'cash';
+          if (m === 'card') return 'card';
+          if (m === 'bank_transfer') return 'bank';
+          if (m === 'credit') return 'udhar';
+          return 'easypaisa_jazzcash';
+        };
+        invoicePaymentSplits = finalPayments
+          .filter((p) => p.amount > 0.005)
+          .map((p) => ({ method: toSplitMethod(p.method), amount: roundMoney(p.amount) }));
       }
     }
 
@@ -405,6 +558,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         dueDate: usesCredit ? promiseDate : undefined,
         promiseNote: usesCredit ? promiseNote : undefined,
         customerOverride: effectiveCustomer,
+        paymentSplits: invoicePaymentSplits,
       });
       onSaleCompleted(sale);
     } catch (err) {
@@ -415,11 +569,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   };
 
   const canFinalizeNow = useMemo(() => {
+    if (splitMode) {
+      return splitIsExactMatch && !splitNeedsCustomer;
+    }
     if (summary.isSettled) return true;
     const val = Number.parseFloat(tenderInput);
     if (Number.isNaN(val) || val <= 0) return false;
     return roundMoney(summary.totalPaid + val) >= liveTotals.grandTotal;
-  }, [summary, tenderInput, liveTotals.grandTotal]);
+  }, [splitMode, splitIsExactMatch, splitNeedsCustomer, summary, tenderInput, liveTotals.grandTotal]);
 
   const configuredPaperSize: ReceiptPaperSize = settings.receiptPaperSize || '80mm';
   const configuredPaperLabel =
@@ -717,23 +874,37 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                     : `Print Receipt (${configuredPaperLabel})`}
                 </span>
               </button>
+              <a
+                href={whatsAppShareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="btn-send-whatsapp-1tap"
+                onClick={() =>
+                  showToast(
+                    'success',
+                    whatsAppPhone.trim()
+                      ? `Opening WhatsApp for ${whatsAppPhone.trim()}`
+                      : 'Opening WhatsApp — select a contact to send receipt'
+                  )
+                }
+                className="h-11 px-3.5 rounded-lg bg-[#25D366] hover:bg-[#1FB859] text-white text-xs font-bold whitespace-nowrap inline-flex items-center justify-center gap-1.5 shadow-2xs transition-colors"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>Send on WhatsApp</span>
+              </a>
               <button
                 type="button"
                 data-testid="btn-whatsapp-receipt"
                 aria-expanded={whatsAppPanelOpen}
+                title="Edit WhatsApp number or preview message"
                 onClick={() => setWhatsAppPanelOpen((prev) => !prev)}
-                className={`h-11 px-3.5 rounded-lg border text-xs font-bold whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                className={`h-11 px-2.5 rounded-lg border text-xs font-semibold whitespace-nowrap flex items-center justify-center gap-1 cursor-pointer transition-colors ${
                   whatsAppPanelOpen
-                    ? 'bg-[#25D366] border-[#1FB859] text-white'
+                    ? 'bg-emerald-100 border-emerald-400 text-emerald-900'
                     : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-[#075E54]'
                 }`}
               >
-                <MessageCircle
-                  className={`w-4 h-4 shrink-0 ${
-                    whatsAppPanelOpen ? 'text-white' : 'text-[#25D366]'
-                  }`}
-                />
-                <span>WhatsApp</span>
+                <span>Edit #</span>
               </button>
               <button
                 type="button"
@@ -812,13 +983,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               {enabledMethods.map((m) => {
                 const Icon = getMethodIcon(m.code);
                 const isCredit = m.code === 'credit';
-                const isSelected = selectedMethod === m.code;
+                const isSelected = !splitMode && selectedMethod === m.code;
                 return (
                   <button
                     key={m.id}
                     type="button"
                     data-testid={`payment-method-${m.code}`}
                     onClick={() => {
+                      setSplitMode(false);
                       setSelectedMethod(m.code);
                       setValidationError(null);
                       if ((m.code === 'credit' || m.code === 'loyalty') && !effectiveCustomer) {
@@ -841,6 +1013,29 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   </button>
                 );
               })}
+
+              {/* Dedicated Split Payment Mode Toggle */}
+              <button
+                type="button"
+                data-testid="payment-method-split"
+                aria-pressed={splitMode}
+                onClick={() => {
+                  const nextMode = !splitMode;
+                  setSplitMode(nextMode);
+                  setValidationError(null);
+                  if (nextMode && !splitCashInput && !splitDigitalInput && !splitUdharInput) {
+                    setSplitCashInput(liveTotals.grandTotal.toFixed(2));
+                  }
+                }}
+                className={`h-12 px-2.5 rounded-lg border font-display text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  splitMode
+                    ? 'bg-indigo-50 border-indigo-600 text-indigo-800 shadow-xs'
+                    : 'bg-indigo-50/40 border-indigo-200 text-indigo-700 hover:bg-indigo-50'
+                }`}
+              >
+                <SlidersHorizontal className="w-4 h-4 shrink-0" />
+                <span className="truncate">Split Payment</span>
+              </button>
             </div>
 
             {/* Credit / Udhar & Loyalty Customer Panel */}
@@ -1087,46 +1282,262 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleAddCurrentTender} className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <label
-                  htmlFor="payment-tender-input"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Tender Amount (PKR) -{' '}
-                  <span className="text-[#2563EB]">
-                    {enabledMethods.find((m) => m.code === selectedMethod)?.name ?? selectedMethod}
-                  </span>
-                </label>
-                {summary.remainingDue > 0 && selectedMethod !== 'credit' && (
+            {splitMode ? (
+              <div
+                data-testid="split-payment-panel"
+                className="rounded-xl border border-indigo-200 bg-indigo-50/30 p-3.5 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Split Payment Breakdown
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Combine Cash, Digital (EasyPaisa / JazzCash / Bank / Card), and Udhar.
+                    </div>
+                  </div>
                   <button
                     type="button"
-                    onClick={handlePutRemainingOnUdhar}
-                    className="text-[11px] font-semibold text-amber-700 hover:text-amber-900 underline underline-offset-2 cursor-pointer"
+                    onClick={() => {
+                      setSplitCashInput('');
+                      setSplitDigitalInput('');
+                      setSplitUdharInput('');
+                      setValidationError(null);
+                    }}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 underline underline-offset-2 cursor-pointer"
                   >
-                    Put Remaining ({formatMoney(summary.remainingDue)}) on Credit / Udhar
+                    Clear All
                   </button>
-                )}
-              </div>
-              <div className="flex gap-2">
-                <input
-                  id="payment-tender-input"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={tenderInput}
-                  onChange={(e) => setTenderInput(e.target.value)}
-                  className="flex-1 h-12 px-4 rounded-lg bg-white border border-slate-300 font-mono tabular-nums text-xl font-bold text-slate-900 focus:outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15"
-                />
-                <button
-                  type="submit"
-                  className="h-12 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-semibold text-slate-800 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                </div>
+
+                {/* Cash Split */}
+                <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="split-cash-input"
+                      className="text-xs font-semibold text-slate-700 flex items-center gap-1.5"
+                    >
+                      <Banknote className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Cash (PKR)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleFillSplitRemaining('cash')}
+                      className="text-[11px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                    >
+                      Fill Remaining
+                    </button>
+                  </div>
+                  <input
+                    id="split-cash-input"
+                    data-testid="split-cash-input"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={splitCashInput}
+                    onChange={(e) => {
+                      setSplitCashInput(e.target.value);
+                      setValidationError(null);
+                    }}
+                    className="w-full h-10 px-3 rounded-lg bg-slate-50 border border-slate-300 font-mono tabular-nums text-base font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+
+                {/* Digital Split (EasyPaisa/JazzCash, Bank, Card) */}
+                <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="split-digital-input"
+                      className="text-xs font-semibold text-slate-700 flex items-center gap-1.5"
+                    >
+                      <Smartphone className="w-3.5 h-3.5 text-[#2563EB]" />
+                      <span>Digital Payment (PKR)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleFillSplitRemaining('digital')}
+                      className="text-[11px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                    >
+                      Fill Remaining
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'easypaisa_jazzcash', label: 'EasyPaisa / JazzCash' },
+                        { id: 'bank', label: 'Bank Transfer' },
+                        { id: 'card', label: 'Card' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSplitDigitalMethod(opt.id)}
+                        className={`h-8 px-2 rounded-md border text-[11px] font-semibold truncate cursor-pointer transition-colors ${
+                          splitDigitalMethod === opt.id
+                            ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    id="split-digital-input"
+                    data-testid="split-digital-input"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={splitDigitalInput}
+                    onChange={(e) => {
+                      setSplitDigitalInput(e.target.value);
+                      setValidationError(null);
+                    }}
+                    className="w-full h-10 px-3 rounded-lg bg-slate-50 border border-slate-300 font-mono tabular-nums text-base font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+
+                {/* Udhar Split */}
+                <div className="bg-white border border-amber-200 rounded-lg p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="split-udhar-input"
+                      className="text-xs font-semibold text-amber-900 flex items-center gap-1.5"
+                    >
+                      <BookOpen className="w-3.5 h-3.5 text-amber-700" />
+                      <span>Udhar / Credit (PKR)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleFillSplitRemaining('udhar')}
+                      className="text-[11px] font-semibold text-amber-700 hover:underline cursor-pointer"
+                    >
+                      Put Remaining on Udhar
+                    </button>
+                  </div>
+                  <input
+                    id="split-udhar-input"
+                    data-testid="split-udhar-input"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={splitUdharInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSplitUdharInput(val);
+                      setValidationError(null);
+                      if ((Number.parseFloat(val) || 0) > 0 && !effectiveCustomer) {
+                        setShowCustomerPicker(true);
+                      }
+                    }}
+                    className="w-full h-10 px-3 rounded-lg bg-amber-50/40 border border-amber-300 font-mono tabular-nums text-base font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-amber-500"
+                  />
+                  {splitNeedsCustomer && (
+                    <div className="text-[11px] font-semibold text-amber-800">
+                      Select or add a customer above to record the Udhar portion.
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Split Validation Bar */}
+                <div
+                  className={`rounded-lg px-3 py-2 border flex flex-wrap items-center justify-between gap-2 text-xs font-semibold ${
+                    splitIsExactMatch
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                      : splitRemaining < -0.01
+                        ? 'bg-red-50 border-red-200 text-red-700'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                  }`}
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>Add Split</span>
-                </button>
+                  <span>
+                    Total Paid:{' '}
+                    <span className="font-mono tabular-nums font-bold">
+                      {formatMoney(splitTotalAllocated)}
+                    </span>
+                  </span>
+                  <span>
+                    {splitIsExactMatch
+                      ? 'Matched Grand Total — Ready to Complete Sale'
+                      : splitRemaining > 0
+                        ? `Remaining: ${formatMoney(splitRemaining)}`
+                        : `Over by: ${formatMoney(Math.abs(splitRemaining))}`}
+                  </span>
+                </div>
               </div>
-            </form>
+            ) : (
+              <>
+                <form onSubmit={handleAddCurrentTender} className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="payment-tender-input"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Tender Amount (PKR) -{' '}
+                      <span className="text-[#2563EB]">
+                        {enabledMethods.find((m) => m.code === selectedMethod)?.name ?? selectedMethod}
+                      </span>
+                    </label>
+                    {summary.remainingDue > 0 && selectedMethod !== 'credit' && (
+                      <button
+                        type="button"
+                        onClick={handlePutRemainingOnUdhar}
+                        className="text-[11px] font-semibold text-amber-700 hover:text-amber-900 underline underline-offset-2 cursor-pointer"
+                      >
+                        Put Remaining ({formatMoney(summary.remainingDue)}) on Credit / Udhar
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      id="payment-tender-input"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={tenderInput}
+                      onChange={(e) => setTenderInput(e.target.value)}
+                      className="flex-1 h-12 px-4 rounded-lg bg-white border border-slate-300 font-mono tabular-nums text-xl font-bold text-slate-900 focus:outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15"
+                    />
+                    <button
+                      type="submit"
+                      className="h-12 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-semibold text-slate-800 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Add Split</span>
+                    </button>
+                  </div>
+                </form>
+
+                <div>
+                  <div className="text-xs font-medium text-slate-500 mb-2">
+                    Quick Banknotes &amp; Exact Settlement
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => addPaymentSplit(selectedMethod, summary.remainingDue)}
+                      disabled={summary.remainingDue <= 0}
+                      className="h-10 rounded-lg bg-[#EFF6FF] hover:bg-blue-100 disabled:opacity-40 border border-[#2563EB]/30 font-mono tabular-nums text-xs font-semibold text-[#1D4ED8] cursor-pointer"
+                    >
+                      Exact {formatMoney(summary.remainingDue)}
+                    </button>
+                    {[100, 500, 1000, 2000, 5000].map((bill) => (
+                      <button
+                        key={bill}
+                        type="button"
+                        onClick={() => handleQuickCash(bill)}
+                        className="h-10 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 font-mono tabular-nums text-xs font-semibold text-slate-900 cursor-pointer"
+                      >
+                        Rs. {bill.toLocaleString('en-PK')}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
 
             {validationError && (
               <div
@@ -1136,32 +1547,6 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 {validationError}
               </div>
             )}
-
-            <div>
-              <div className="text-xs font-medium text-slate-500 mb-2">
-                Quick Banknotes & Exact Settlement
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => addPaymentSplit(selectedMethod, summary.remainingDue)}
-                  disabled={summary.remainingDue <= 0}
-                  className="h-10 rounded-lg bg-[#EFF6FF] hover:bg-blue-100 disabled:opacity-40 border border-[#2563EB]/30 font-mono tabular-nums text-xs font-semibold text-[#1D4ED8] cursor-pointer"
-                >
-                  Exact {formatMoney(summary.remainingDue)}
-                </button>
-                {[100, 500, 1000, 2000, 5000].map((bill) => (
-                  <button
-                    key={bill}
-                    type="button"
-                    onClick={() => handleQuickCash(bill)}
-                    className="h-10 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 font-mono tabular-nums text-xs font-semibold text-slate-900 cursor-pointer"
-                  >
-                    Rs. {bill.toLocaleString('en-PK')}
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
 
           {/* Right: Live Settlement Summary & Applied Splits */}
@@ -1192,12 +1577,18 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 </span>
               </div>
               <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-600">Cash / Card Paid Now</span>
+                <span className="text-slate-600">
+                  {splitMode ? 'Total Paid (Cash + Digital)' : 'Cash / Card Paid Now'}
+                </span>
                 <span className="font-mono tabular-nums font-semibold text-emerald-700">
-                  {formatMoney(roundMoney(summary.totalPaid - alreadyAllocatedCredit))}
+                  {formatMoney(
+                    splitMode
+                      ? roundMoney(splitCashAmt + splitDigitalAmt)
+                      : roundMoney(summary.totalPaid - alreadyAllocatedCredit)
+                  )}
                 </span>
               </div>
-              {alreadyAllocatedCredit > 0 && (
+              {alreadyAllocatedCredit > 0.005 && (
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-amber-800 font-medium">On Credit / Udhar</span>
                   <span className="font-mono tabular-nums font-bold text-amber-700">
@@ -1207,57 +1598,109 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               )}
               <div className="pt-2 border-t border-slate-200 flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-700">
-                  {summary.changeDue > 0 ? 'Change Due' : 'Remaining to Allocate'}
+                  {splitMode
+                    ? splitRemaining < -0.01
+                      ? 'Over-Allocated'
+                      : 'Remaining'
+                    : summary.changeDue > 0
+                      ? 'Change Due'
+                      : 'Remaining to Allocate'}
                 </span>
                 <span
                   className={`font-mono tabular-nums text-lg font-bold ${
-                    summary.changeDue > 0
-                      ? 'text-emerald-700'
-                      : summary.remainingDue > 0
-                        ? 'text-amber-600'
-                        : 'text-emerald-700'
+                    splitMode
+                      ? splitIsExactMatch
+                        ? 'text-emerald-700'
+                        : splitRemaining < -0.01
+                          ? 'text-red-600'
+                          : 'text-amber-600'
+                      : summary.changeDue > 0
+                        ? 'text-emerald-700'
+                        : summary.remainingDue > 0
+                          ? 'text-amber-600'
+                          : 'text-emerald-700'
                   }`}
                 >
-                  {summary.changeDue > 0
-                    ? formatMoney(summary.changeDue)
-                    : formatMoney(summary.remainingDue)}
+                  {splitMode
+                    ? formatMoney(Math.abs(splitRemaining))
+                    : summary.changeDue > 0
+                      ? formatMoney(summary.changeDue)
+                      : formatMoney(summary.remainingDue)}
                 </span>
               </div>
 
-              {payments.length > 0 && (
-                <div className="pt-2 border-t border-slate-200 space-y-1.5 max-h-40 overflow-y-auto">
-                  <div className="text-[11px] font-semibold text-slate-500">Applied Splits</div>
-                  {payments.map((p) => (
-                    <div
-                      key={p.id}
-                      className={`flex items-center justify-between text-xs px-2.5 py-1.5 rounded border ${
-                        p.method === 'credit'
-                          ? 'bg-amber-50 border-amber-200 text-amber-900'
-                          : 'bg-white border-slate-200 text-slate-800'
-                      }`}
-                    >
-                      <span className="truncate pr-2 font-medium">{p.label || p.method}</span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono tabular-nums font-semibold">
-                          {formatMoney(p.amount)}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={`Remove ${p.label || p.method} tender`}
-                          onClick={() => setPayments((prev) => prev.filter((x) => x.id !== p.id))}
-                          className="text-slate-400 hover:text-red-600 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+              {splitMode ? (
+                <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-500">Split Preview</div>
+                  {splitCashAmt > 0.005 && (
+                    <div className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded border bg-white border-slate-200 text-slate-800">
+                      <span className="font-medium">Cash (Drawer)</span>
+                      <span className="font-mono tabular-nums font-semibold">
+                        {formatMoney(splitCashAmt)}
+                      </span>
                     </div>
-                  ))}
+                  )}
+                  {splitDigitalAmt > 0.005 && (
+                    <div className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded border bg-white border-slate-200 text-slate-800">
+                      <span className="font-medium">
+                        {splitDigitalMethod === 'card'
+                          ? 'Card'
+                          : splitDigitalMethod === 'bank'
+                            ? 'Bank Transfer'
+                            : 'EasyPaisa / JazzCash'}
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold">
+                        {formatMoney(splitDigitalAmt)}
+                      </span>
+                    </div>
+                  )}
+                  {splitUdharAmt > 0.005 && (
+                    <div className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded border bg-amber-50 border-amber-200 text-amber-900">
+                      <span className="font-medium">
+                        Udhar{effectiveCustomer ? ` (${effectiveCustomer.name})` : ''}
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold">
+                        {formatMoney(splitUdharAmt)}
+                      </span>
+                    </div>
+                  )}
                 </div>
+              ) : (
+                payments.length > 0 && (
+                  <div className="pt-2 border-t border-slate-200 space-y-1.5 max-h-40 overflow-y-auto">
+                    <div className="text-[11px] font-semibold text-slate-500">Applied Splits</div>
+                    {payments.map((p) => (
+                      <div
+                        key={p.id}
+                        className={`flex items-center justify-between text-xs px-2.5 py-1.5 rounded border ${
+                          p.method === 'credit'
+                            ? 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-white border-slate-200 text-slate-800'
+                        }`}
+                      >
+                        <span className="truncate pr-2 font-medium">{p.label || p.method}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono tabular-nums font-semibold">
+                            {formatMoney(p.amount)}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${p.label || p.method} tender`}
+                            onClick={() => setPayments((prev) => prev.filter((x) => x.id !== p.id))}
+                            className="text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )
               )}
             </div>
 
             <div className="hidden md:block space-y-2">
-              {summary.remainingDue > 0 && payments.length > 0 && (
+              {!splitMode && summary.remainingDue > 0 && payments.length > 0 && (
                 <button
                   type="button"
                   onClick={handlePutRemainingOnUdhar}
@@ -1275,9 +1718,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               >
                 {submitting
                   ? 'Committing Transaction...'
-                  : hasCreditIntent
-                    ? 'Confirm & Save Udhar Sale'
-                    : 'Confirm & Settle Payment'}
+                  : splitMode
+                    ? 'Complete Split Sale'
+                    : hasCreditIntent
+                      ? 'Confirm & Save Udhar Sale'
+                      : 'Complete Sale'}
               </button>
             </div>
           </div>
@@ -1285,7 +1730,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
         {/* Mobile Sticky Bottom Settlement Bar (< md) */}
         <div className="md:hidden sticky bottom-0 z-10 shrink-0 bg-white border-t border-slate-200 px-4 pt-2.5 pb-safe space-y-2 shadow-[0_-4px_16px_rgba(15,23,42,0.06)]">
-          {summary.remainingDue > 0 && payments.length > 0 && (
+          {!splitMode && summary.remainingDue > 0 && payments.length > 0 && (
             <button
               type="button"
               onClick={handlePutRemainingOnUdhar}
@@ -1302,9 +1747,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           >
             {submitting
               ? 'Committing Transaction...'
-              : hasCreditIntent
-                ? `Confirm & Save Udhar Sale · ${formatMoney(liveTotals.grandTotal)}`
-                : `Confirm & Settle · ${formatMoney(liveTotals.grandTotal)}`}
+              : splitMode
+                ? `Complete Split Sale · ${formatMoney(liveTotals.grandTotal)}`
+                : hasCreditIntent
+                  ? `Confirm & Save Udhar Sale · ${formatMoney(liveTotals.grandTotal)}`
+                  : `Complete Sale · ${formatMoney(liveTotals.grandTotal)}`}
           </button>
         </div>
       </div>

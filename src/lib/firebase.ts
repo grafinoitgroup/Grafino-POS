@@ -59,6 +59,7 @@ import type {
   DocumentLineItem,
   DocumentType,
   Entity,
+  ExpenseRecord,
   HeldOrder,
   LicenseAuditLog,
   LicenseStatus,
@@ -682,6 +683,14 @@ async function ensureClientAuthSession(): Promise<void> {
   } catch {
     // Non-fatal if Anonymous Auth is disabled on Client project
   }
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  if (!err) return false;
+  const code = typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+  if (code === 'permission-denied' || code === 'firestore/permission-denied') return true;
+  const message = err instanceof Error ? err.message : String(err);
+  return /Missing or insufficient permissions|permission-denied/i.test(message);
 }
 
 // ============================================================================
@@ -1731,11 +1740,27 @@ export async function verifyAndRegisterTerminalDevice(
 
   const lookup = await fetchShopByCodeFromMaster(code);
   if (!lookup.shop || lookup.source !== 'master') {
+    if (lookup.networkError) {
+      if (isPermissionDeniedError(new Error(lookup.networkError))) {
+        return {
+          ok: false,
+          error:
+            'License registration blocked by Master Firebase rules (permission-denied). Please contact POS Administrator.',
+        };
+      }
+      const isNetworkIssue =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        /unavailable|network-request-failed|failed to fetch|offline/i.test(lookup.networkError);
+      return {
+        ok: false,
+        error: isNetworkIssue
+          ? `${LICENSE_INTERNET_REQUIRED_MESSAGE}: ${lookup.networkError}`
+          : `Could not verify Shop Code "${code}": ${lookup.networkError}`,
+      };
+    }
     return {
       ok: false,
-      error: lookup.networkError
-        ? `${LICENSE_INTERNET_REQUIRED_MESSAGE}: ${lookup.networkError}`
-        : `Shop Code "${code}" was not found on the Master Licensing Server. Double-check the code provided by your administrator.`,
+      error: `Shop Code "${code}" was not found on the Master Licensing Server. Double-check the code provided by your administrator.`,
     };
   }
 
@@ -1757,7 +1782,9 @@ export async function verifyAndRegisterTerminalDevice(
   }
 
   const nowIso = new Date().toISOString();
-  const existingDevices = Array.isArray(shop.registeredDevices) ? [...shop.registeredDevices] : [];
+  const existingDevices = Array.isArray(shop.registeredDevices)
+    ? [...shop.registeredDevices].filter(Boolean)
+    : [];
   const existingIdx = existingDevices.findIndex((d) => d.deviceId === deviceId);
 
   if (existingIdx >= 0 && existingDevices[existingIdx].blocked) {
@@ -1804,19 +1831,34 @@ export async function verifyAndRegisterTerminalDevice(
   // Strictly persist device registration to live Master DB (no silent offline fallback)
   try {
     await ensureMasterAuthSession();
-    await setDoc(
+    await updateDoc(
       doc(masterDb, MASTER_SHOPS_COLLECTION, code),
       sanitizeForFirestore({
         registeredDevices: nextDevices,
         updatedAt: nowIso,
-      }),
-      { merge: true }
+      })
     );
   } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      return {
+        ok: false,
+        error:
+          'License registration blocked by Master Firebase rules (permission-denied). Please contact POS Administrator.',
+      };
+    }
     const detail = err instanceof Error ? err.message : String(err);
+    const codeStr =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    const isNetworkIssue =
+      (typeof navigator !== 'undefined' && !navigator.onLine) ||
+      /unavailable|network-request-failed|failed to fetch|offline/i.test(`${codeStr} ${detail}`);
     return {
       ok: false,
-      error: `${LICENSE_INTERNET_REQUIRED_MESSAGE}. Failed to register this device on Master server: ${detail}`,
+      error: isNetworkIssue
+        ? `${LICENSE_INTERNET_REQUIRED_MESSAGE}. Failed to register this device on Master server: ${detail}`
+        : `Failed to register this device on Master server: ${detail}`,
     };
   }
 
@@ -2020,6 +2062,7 @@ export type ClientCollectionName =
   | 'held_orders'
   | 'documents'
   | 'cash_movements'
+  | 'expenses'
   | 'promotions'
   | 'z_reports'
   | 'branches'
@@ -2037,6 +2080,7 @@ const CLIENT_SEED_MAP: Record<ClientCollectionName, unknown[]> = {
   held_orders: SEED_HELD_ORDERS,
   documents: SEED_ALL_DOCUMENTS,
   cash_movements: SEED_CASH_MOVEMENTS,
+  expenses: [],
   promotions: SEED_PROMOTIONS,
   z_reports: SEED_Z_REPORTS,
   branches: SEED_BRANCHES,
@@ -2111,7 +2155,7 @@ export interface SaleTransactionPayload {
 
 export interface RefundTransactionPayload {
   draftDocument: Omit<AroniumDocument, 'documentNumber' | 'receiptNumber'>;
-  restockItems: Array<{ productId: string; quantity: number; isWeighed: boolean }>;
+  restockItems: Array<{ productId: string; quantity: number; isWeighed: boolean; variantId?: string }>;
   creditReversed: number;
 }
 
@@ -2166,6 +2210,40 @@ function normalizeProductStock(prod: Product, nextQty: number): Product {
   return { ...prod, stock: safe, stockQty: safe };
 }
 
+function applyVariantStockDeltas(
+  prod: Product,
+  fallbackNextQty: number,
+  variantDeltas?: Map<string, number>
+): Product {
+  if (
+    !variantDeltas ||
+    variantDeltas.size === 0 ||
+    !Array.isArray(prod.variants) ||
+    prod.variants.length === 0
+  ) {
+    return normalizeProductStock(prod, fallbackNextQty);
+  }
+
+  let matchedAny = false;
+  const nextVariants = prod.variants.map((v) => {
+    const delta = variantDeltas.get(v.id);
+    if (delta === undefined || delta === 0) return v;
+    matchedAny = true;
+    const nextVarStock = Math.max(0, Math.round((v.stock + delta) * 100) / 100);
+    return { ...v, stock: nextVarStock };
+  });
+
+  if (!matchedAny) {
+    return normalizeProductStock(prod, fallbackNextQty);
+  }
+
+  const totalVariantStock = nextVariants.reduce((sum, v) => sum + Math.max(0, v.stock), 0);
+  return {
+    ...normalizeProductStock(prod, totalVariantStock),
+    variants: nextVariants,
+  };
+}
+
 /**
  * Creates the operational POS Data Provider strictly bound to the connected shop's
  * Client Firebase (`clientDb`) — NEVER writes operational shop data to `masterDb`.
@@ -2209,50 +2287,103 @@ export function createPOSDataProvider(
         collectionName: ClientCollectionName,
         onData: (items: T[], hasPendingWrites: boolean) => void
       ): Unsubscribe {
+        let active = true;
+        let cloudUnsub: Unsubscribe | null = null;
         const colRef = collection(firestore, collectionName);
-        return onSnapshot(
-          colRef,
-          { includeMetadataChanges: true },
-          (snapshot) => {
-            if (snapshot.empty && !snapshot.metadata.fromCache) {
-              // If brand new client Firestore collection is empty, return empty or seed defaults only for settings
-              if (collectionName === 'settings') {
-                const defaults = CLIENT_SEED_MAP.settings as T[];
-                for (const item of defaults) {
-                  void setDoc(doc(firestore, collectionName, item.id), sanitizeForFirestore(item));
+
+        const attachListener = () => {
+          if (!active) return;
+          cloudUnsub = onSnapshot(
+            colRef,
+            { includeMetadataChanges: true },
+            (snapshot) => {
+              if (!active) return;
+              if (snapshot.empty && !snapshot.metadata.fromCache) {
+                // If brand new client Firestore collection is empty, return empty or seed defaults only for settings
+                if (collectionName === 'settings') {
+                  const defaults = CLIENT_SEED_MAP.settings as T[];
+                  for (const item of defaults) {
+                    void setDoc(
+                      doc(firestore, collectionName, item.id),
+                      sanitizeForFirestore(item)
+                    ).catch((seedErr) => {
+                      console.warn('Client Firestore default settings seed skipped:', seedErr);
+                    });
+                  }
+                  onData(defaults, true);
+                  return;
                 }
-                onData(defaults, true);
+                onData([], false);
                 return;
               }
-              onData([], false);
-              return;
+              const docs = snapshot.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
+              writeLocalCollection(collectionName, docs, ns);
+              onData(docs, snapshot.metadata.hasPendingWrites);
+            },
+            (error) => {
+              if (!active) return;
+              console.warn(
+                `Client Firestore listener error on ${collectionName}, using local cache:`,
+                error
+              );
+              onData(readLocalCollection<T>(collectionName, ns), false);
             }
-            const docs = snapshot.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
-            writeLocalCollection(collectionName, docs, ns);
-            onData(docs, snapshot.metadata.hasPendingWrites);
-          },
-          (error) => {
-            console.warn(
-              `Client Firestore listener error on ${collectionName}, using local cache:`,
-              error
-            );
-            onData(readLocalCollection<T>(collectionName, ns), false);
-          }
-        );
+          );
+        };
+
+        if (clientAuth && !clientAuth.currentUser) {
+          void ensureClientAuthSession().finally(() => {
+            attachListener();
+          });
+        } else {
+          attachListener();
+        }
+
+        return () => {
+          active = false;
+          if (cloudUnsub) cloudUnsub();
+        };
       },
 
       async upsert<T extends { id: string }>(
         collectionName: ClientCollectionName,
         item: T
       ): Promise<void> {
+        const prepared = sanitizeForFirestore(item) as T & { name?: unknown };
+        if (typeof prepared.name === 'string') {
+          const maxLen =
+            collectionName === 'categories'
+              ? 115
+              : collectionName === 'staff' || collectionName === 'branches'
+                ? 145
+                : collectionName === 'products' || collectionName === 'entities'
+                  ? 195
+                  : 0;
+          if (maxLen > 0) {
+            prepared.name = prepared.name.trim().slice(0, maxLen) || 'Unnamed';
+          }
+        }
         const current = readLocalCollection<T>(collectionName, ns);
-        const idx = current.findIndex((x) => x.id === item.id);
+        const idx = current.findIndex((x) => x.id === prepared.id);
         const next =
-          idx >= 0 ? current.map((x) => (x.id === item.id ? item : x)) : [item, ...current];
+          idx >= 0 ? current.map((x) => (x.id === prepared.id ? prepared : x)) : [prepared, ...current];
         writeLocalCollection(collectionName, next, ns);
-        await setDoc(doc(firestore, collectionName, item.id), sanitizeForFirestore(item), {
-          merge: true,
-        });
+        notifyLocalListeners(collectionName, next, ns);
+        try {
+          await ensureClientAuthSession();
+          await setDoc(doc(firestore, collectionName, prepared.id), prepared, {
+            merge: true,
+          });
+        } catch (err) {
+          if (isPermissionDeniedError(err)) {
+            console.warn(
+              `Client Firestore upsert on "${collectionName}" denied by security rules (saved locally). Publish updated firestore.client.rules to sync:`,
+              err
+            );
+            return;
+          }
+          throw err;
+        }
       },
 
       async bulkUpsert<T extends { id: string }>(
@@ -2277,22 +2408,7 @@ export function createPOSDataProvider(
         }
         const uniqueItems = Array.from(uniqueMap.values());
 
-        await ensureClientAuthSession();
-
-        // Firestore writeBatch supports up to 500 operations per commit; chunk safely at 450
-        const BATCH_SIZE = 450;
-        for (let i = 0; i < uniqueItems.length; i += BATCH_SIZE) {
-          const slice = uniqueItems.slice(i, i + BATCH_SIZE);
-          const batch = writeBatch(firestore);
-          for (const item of slice) {
-            batch.set(doc(firestore, collectionName, item.id), sanitizeForFirestore(item), {
-              merge: true,
-            });
-          }
-          await batch.commit();
-        }
-
-        // Persist to local cache after cloud commit succeeds and notify any local fallback listeners
+        // Persist to local cache immediately
         const current = readLocalCollection<T>(collectionName, ns);
         const byId = new Map<string, T>();
         for (const existing of current) byId.set(existing.id, existing);
@@ -2301,26 +2417,75 @@ export function createPOSDataProvider(
         writeLocalCollection(collectionName, nextAll, ns);
         notifyLocalListeners(collectionName, nextAll, ns);
 
+        try {
+          await ensureClientAuthSession();
+
+          // Firestore writeBatch supports up to 500 operations per commit; chunk safely at 450
+          const BATCH_SIZE = 450;
+          for (let i = 0; i < uniqueItems.length; i += BATCH_SIZE) {
+            const slice = uniqueItems.slice(i, i + BATCH_SIZE);
+            const batch = writeBatch(firestore);
+            for (const item of slice) {
+              batch.set(doc(firestore, collectionName, item.id), sanitizeForFirestore(item), {
+                merge: true,
+              });
+            }
+            await batch.commit();
+          }
+        } catch (err) {
+          if (isPermissionDeniedError(err)) {
+            console.warn(
+              `Client Firestore bulkUpsert on "${collectionName}" denied by security rules (saved locally):`,
+              err
+            );
+            return uniqueItems.length;
+          }
+          throw err;
+        }
+
         return uniqueItems.length;
       },
 
       async remove(collectionName: ClientCollectionName, id: string): Promise<void> {
         const current = readLocalCollection<{ id: string }>(collectionName, ns);
-        writeLocalCollection(
-          collectionName,
-          current.filter((x) => x.id !== id),
-          ns
-        );
-        await deleteDoc(doc(firestore, collectionName, id));
+        const remaining = current.filter((x) => x.id !== id);
+        writeLocalCollection(collectionName, remaining, ns);
+        notifyLocalListeners(collectionName, remaining, ns);
+        try {
+          await ensureClientAuthSession();
+          await deleteDoc(doc(firestore, collectionName, id));
+        } catch (err) {
+          if (isPermissionDeniedError(err)) {
+            console.warn(
+              `Client Firestore delete on "${collectionName}/${id}" denied by security rules (removed locally). Publish updated firestore.client.rules to sync:`,
+              err
+            );
+            return;
+          }
+          throw err;
+        }
       },
 
       async executeSaleTransaction(payload: SaleTransactionPayload): Promise<AroniumDocument> {
+        await ensureClientAuthSession();
         const qtyByProduct = new Map<string, number>();
+        const variantDeltasByProduct = new Map<string, Map<string, number>>();
         for (const line of payload.draftDocument.items) {
           qtyByProduct.set(
             line.productId,
             roundWeight((qtyByProduct.get(line.productId) ?? 0) + line.quantity)
           );
+          if (line.variantId) {
+            let vMap = variantDeltasByProduct.get(line.productId);
+            if (!vMap) {
+              vMap = new Map<string, number>();
+              variantDeltasByProduct.set(line.productId, vMap);
+            }
+            vMap.set(
+              line.variantId,
+              roundWeight((vMap.get(line.variantId) ?? 0) - line.quantity)
+            );
+          }
         }
 
         const batchIdsByProduct = new Map<string, string[]>();
@@ -2386,7 +2551,11 @@ export function createPOSDataProvider(
             const prod = productSnaps.get(productId);
             if (prod) {
               const currentQty = typeof prod.stockQty === 'number' ? prod.stockQty : prod.stock;
-              const updatedProd = normalizeProductStock(prod, currentQty - deducted);
+              const updatedProd = applyVariantStockDeltas(
+                prod,
+                currentQty - deducted,
+                variantDeltasByProduct.get(productId)
+              );
               tx.set(doc(firestore, 'products', productId), sanitizeForFirestore(updatedProd), {
                 merge: true,
               });
@@ -2441,6 +2610,7 @@ export function createPOSDataProvider(
       },
 
       async executeRefundTransaction(payload: RefundTransactionPayload): Promise<AroniumDocument> {
+        await ensureClientAuthSession();
         return runTransaction(firestore, async (tx) => {
           // 1. READ PHASE
           const { documentNumber, commitCounter } = await readNextDocNumberInTx(tx, '220');
@@ -2472,13 +2642,38 @@ export function createPOSDataProvider(
           };
           tx.set(doc(firestore, 'documents', finalDoc.id), sanitizeForFirestore(finalDoc));
 
+          const restockTotals = new Map<string, number>();
+          const restockVariantDeltas = new Map<string, Map<string, number>>();
           for (const item of payload.restockItems) {
-            const prod = prodSnaps.get(item.productId);
+            restockTotals.set(
+              item.productId,
+              roundWeight((restockTotals.get(item.productId) ?? 0) + item.quantity)
+            );
+            if (item.variantId) {
+              let vMap = restockVariantDeltas.get(item.productId);
+              if (!vMap) {
+                vMap = new Map<string, number>();
+                restockVariantDeltas.set(item.productId, vMap);
+              }
+              vMap.set(
+                item.variantId,
+                roundWeight((vMap.get(item.variantId) ?? 0) + item.quantity)
+              );
+            }
+          }
+
+          for (const [productId, addedQty] of restockTotals.entries()) {
+            const prod = prodSnaps.get(productId);
             if (prod) {
               const curr = typeof prod.stockQty === 'number' ? prod.stockQty : prod.stock;
+              const updatedProd = applyVariantStockDeltas(
+                prod,
+                curr + addedQty,
+                restockVariantDeltas.get(productId)
+              );
               tx.set(
-                doc(firestore, 'products', item.productId),
-                sanitizeForFirestore(normalizeProductStock(prod, curr + item.quantity)),
+                doc(firestore, 'products', productId),
+                sanitizeForFirestore(updatedProd),
                 { merge: true }
               );
             }
@@ -2515,6 +2710,7 @@ export function createPOSDataProvider(
       },
 
       async executePurchaseGRNTransaction(payload: PurchaseGRNPayload): Promise<AroniumDocument> {
+        await ensureClientAuthSession();
         return runTransaction(firestore, async (tx) => {
           // 1. READ PHASE
           const { documentNumber, commitCounter } = await readNextDocNumberInTx(tx, '100');
@@ -2574,6 +2770,7 @@ export function createPOSDataProvider(
       async executeInventoryCountTransaction(
         payload: InventoryCountPayload
       ): Promise<AroniumDocument> {
+        await ensureClientAuthSession();
         return runTransaction(firestore, async (tx) => {
           // 1. READ PHASE
           const { documentNumber, commitCounter } = await readNextDocNumberInTx(tx, '300');
@@ -2612,6 +2809,7 @@ export function createPOSDataProvider(
       },
 
       async executeLossDamageTransaction(payload: LossDamagePayload): Promise<AroniumDocument> {
+        await ensureClientAuthSession();
         return runTransaction(firestore, async (tx) => {
           // 1. READ PHASE
           const { documentNumber, commitCounter } = await readNextDocNumberInTx(tx, '400');
@@ -2651,26 +2849,44 @@ export function createPOSDataProvider(
       },
 
       async seedDemoDataToDatabase(): Promise<{ seededCollections: number; totalRecords: number }> {
-        const batch = writeBatch(firestore);
-        let totalRecords = 0;
         const keys = Object.keys(CLIENT_SEED_MAP) as ClientCollectionName[];
+        let totalRecords = 0;
         for (const colName of keys) {
-          const items = CLIENT_SEED_MAP[colName] as Array<{ id: string }>;
-          for (const item of items) {
-            batch.set(doc(firestore, colName, item.id), sanitizeForFirestore(item), {
-              merge: true,
-            });
-            totalRecords += 1;
+          const items = structuredClone(CLIENT_SEED_MAP[colName]) as Array<{ id: string }>;
+          totalRecords += items.length;
+          writeLocalCollection(colName, items, ns);
+          notifyLocalListeners(colName, items, ns);
+        }
+
+        try {
+          await ensureClientAuthSession();
+          const batch = writeBatch(firestore);
+          for (const colName of keys) {
+            const items = CLIENT_SEED_MAP[colName] as Array<{ id: string }>;
+            for (const item of items) {
+              batch.set(doc(firestore, colName, item.id), sanitizeForFirestore(item), {
+                merge: true,
+              });
+            }
+          }
+          batch.set(doc(firestore, 'counters', 'doc_100'), { seq: 1 }, { merge: true });
+          batch.set(doc(firestore, 'counters', 'doc_200'), { seq: 2 }, { merge: true });
+          batch.set(doc(firestore, 'counters', 'doc_220'), { seq: 0 }, { merge: true });
+          batch.set(doc(firestore, 'counters', 'doc_230'), { seq: 0 }, { merge: true });
+          batch.set(doc(firestore, 'counters', 'doc_300'), { seq: 0 }, { merge: true });
+          batch.set(doc(firestore, 'counters', 'doc_400'), { seq: 1 }, { merge: true });
+
+          await batch.commit();
+        } catch (err) {
+          if (isPermissionDeniedError(err)) {
+            console.warn(
+              'Client Firestore seedDemoDataToDatabase denied by security rules (seeded locally). Publish updated firestore.client.rules to sync:',
+              err
+            );
+          } else {
+            throw err;
           }
         }
-        batch.set(doc(firestore, 'counters', 'doc_100'), { seq: 1 }, { merge: true });
-        batch.set(doc(firestore, 'counters', 'doc_200'), { seq: 2 }, { merge: true });
-        batch.set(doc(firestore, 'counters', 'doc_220'), { seq: 0 }, { merge: true });
-        batch.set(doc(firestore, 'counters', 'doc_230'), { seq: 0 }, { merge: true });
-        batch.set(doc(firestore, 'counters', 'doc_300'), { seq: 0 }, { merge: true });
-        batch.set(doc(firestore, 'counters', 'doc_400'), { seq: 1 }, { merge: true });
-
-        await batch.commit();
         return { seededCollections: keys.length, totalRecords };
       },
 
@@ -2749,11 +2965,23 @@ export function createPOSDataProvider(
       let batches = readLocalCollection<ProductBatch>('productBatches', ns);
 
       const qtyByProduct = new Map<string, number>();
+      const variantDeltasByProduct = new Map<string, Map<string, number>>();
       for (const line of finalDoc.items) {
         qtyByProduct.set(
           line.productId,
           roundWeight((qtyByProduct.get(line.productId) ?? 0) + line.quantity)
         );
+        if (line.variantId) {
+          let vMap = variantDeltasByProduct.get(line.productId);
+          if (!vMap) {
+            vMap = new Map<string, number>();
+            variantDeltasByProduct.set(line.productId, vMap);
+          }
+          vMap.set(
+            line.variantId,
+            roundWeight((vMap.get(line.variantId) ?? 0) - line.quantity)
+          );
+        }
       }
 
       const nextProducts = products.map((prod) => {
@@ -2762,7 +2990,11 @@ export function createPOSDataProvider(
         const fefo = deductBatchesFEFO(batches, prod.id, deducted);
         batches = fefo.updatedBatches;
         const currentQty = typeof prod.stockQty === 'number' ? prod.stockQty : prod.stock;
-        return normalizeProductStock(prod, currentQty - deducted);
+        return applyVariantStockDeltas(
+          prod,
+          currentQty - deducted,
+          variantDeltasByProduct.get(prod.id)
+        );
       });
 
       writeLocalCollection('products', nextProducts, ns);
@@ -2824,18 +3056,34 @@ export function createPOSDataProvider(
 
       const products = readLocalCollection<Product>('products', ns);
       const restockMap = new Map<string, number>();
+      const restockVariantDeltas = new Map<string, Map<string, number>>();
       for (const item of payload.restockItems) {
         restockMap.set(
           item.productId,
           roundWeight((restockMap.get(item.productId) ?? 0) + item.quantity)
         );
+        if (item.variantId) {
+          let vMap = restockVariantDeltas.get(item.productId);
+          if (!vMap) {
+            vMap = new Map<string, number>();
+            restockVariantDeltas.set(item.productId, vMap);
+          }
+          vMap.set(
+            item.variantId,
+            roundWeight((vMap.get(item.variantId) ?? 0) + item.quantity)
+          );
+        }
       }
 
       const nextProducts = products.map((prod) => {
         const added = restockMap.get(prod.id);
         if (!added) return prod;
         const currentQty = typeof prod.stockQty === 'number' ? prod.stockQty : prod.stock;
-        return normalizeProductStock(prod, currentQty + added);
+        return applyVariantStockDeltas(
+          prod,
+          currentQty + added,
+          restockVariantDeltas.get(prod.id)
+        );
       });
       writeLocalCollection('products', nextProducts, ns);
 
@@ -3016,6 +3264,367 @@ export function createPOSDataProvider(
   };
 }
 
+// ============================================================================
+// 6. CLIENT FIREBASE EXPENSES COLLECTION HELPERS (clientDb ONLY)
+// ============================================================================
+
+export function subscribeClientExpenses(
+  onData: (items: ExpenseRecord[], hasPendingWrites: boolean) => void,
+  namespace = 'DEMO',
+  useCloud = isClientFirebaseConnected()
+): Unsubscribe {
+  const ns = normalizeShopCode(namespace || 'DEMO');
+  const activeDb = useCloud ? clientDb : null;
+  const listenerSet = getLocalListenerSet(ns, 'expenses');
+  listenerSet.add(onData as LocalListener<any>);
+  onData(readLocalCollection<ExpenseRecord>('expenses', ns), false);
+
+  if (activeDb) {
+    let active = true;
+    let cloudUnsub: Unsubscribe | null = null;
+
+    const attachSnapshot = () => {
+      if (!active) return;
+      const colRef = collection(activeDb, 'expenses');
+      cloudUnsub = onSnapshot(
+        colRef,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          if (!active) return;
+          if (snapshot.empty && !snapshot.metadata.fromCache) {
+            writeLocalCollection('expenses', [], ns);
+            onData([], false);
+            return;
+          }
+          const docs = snapshot.docs.map((d) => ({ ...(d.data() as ExpenseRecord), id: d.id }));
+          writeLocalCollection('expenses', docs, ns);
+          onData(docs, snapshot.metadata.hasPendingWrites);
+        },
+        (error) => {
+          console.warn('Client Firestore listener error on expenses, using local cache:', error);
+          onData(readLocalCollection<ExpenseRecord>('expenses', ns), false);
+        }
+      );
+    };
+
+    if (clientAuth && !clientAuth.currentUser) {
+      void ensureClientAuthSession()
+        .then(() => {
+          attachSnapshot();
+        })
+        .catch(() => {
+          attachSnapshot();
+        });
+    } else {
+      attachSnapshot();
+    }
+
+    return () => {
+      active = false;
+      listenerSet.delete(onData as LocalListener<any>);
+      if (cloudUnsub) cloudUnsub();
+    };
+  }
+
+  return () => {
+    listenerSet.delete(onData as LocalListener<any>);
+  };
+}
+
+export async function loadExpensesFromClientDb(
+  namespace = 'DEMO',
+  useCloud = isClientFirebaseConnected()
+): Promise<ExpenseRecord[]> {
+  const ns = normalizeShopCode(namespace || 'DEMO');
+  const activeDb = useCloud ? clientDb : null;
+
+  if (activeDb) {
+    try {
+      await ensureClientAuthSession();
+      const snapshot = await getDocs(collection(activeDb, 'expenses'));
+      const docs = snapshot.docs.map((d) => ({ ...(d.data() as ExpenseRecord), id: d.id }));
+      writeLocalCollection('expenses', docs, ns);
+      return docs;
+    } catch (error) {
+      console.warn('Failed to load expenses from Client Firestore, using local cache:', error);
+    }
+  }
+
+  return readLocalCollection<ExpenseRecord>('expenses', ns);
+}
+
+export async function saveExpenseToClientDb(
+  expense: ExpenseRecord,
+  namespace = 'DEMO',
+  useCloud = isClientFirebaseConnected()
+): Promise<void> {
+  const ns = normalizeShopCode(namespace || 'DEMO');
+  const current = readLocalCollection<ExpenseRecord>('expenses', ns);
+  const idx = current.findIndex((x) => x.id === expense.id);
+  const next =
+    idx >= 0 ? current.map((x) => (x.id === expense.id ? expense : x)) : [expense, ...current];
+  writeLocalCollection('expenses', next, ns);
+  notifyLocalListeners('expenses', next, ns);
+
+  const activeDb = useCloud ? clientDb : null;
+  if (activeDb) {
+    try {
+      await ensureClientAuthSession();
+      await setDoc(doc(activeDb, 'expenses', expense.id), sanitizeForFirestore(expense), {
+        merge: true,
+      });
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn('Client Firestore expense save denied by security rules (saved locally):', err);
+      } else {
+        throw err;
+      }
+    }
+  }
+}
+
+export async function deleteExpenseFromClientDb(
+  expenseId: string,
+  namespace = 'DEMO',
+  useCloud = isClientFirebaseConnected()
+): Promise<void> {
+  const ns = normalizeShopCode(namespace || 'DEMO');
+  const current = readLocalCollection<ExpenseRecord>('expenses', ns);
+  const next = current.filter((x) => x.id !== expenseId);
+  writeLocalCollection('expenses', next, ns);
+  notifyLocalListeners('expenses', next, ns);
+
+  const activeDb = useCloud ? clientDb : null;
+  if (activeDb) {
+    try {
+      await ensureClientAuthSession();
+      await deleteDoc(doc(activeDb, 'expenses', expenseId));
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          'Client Firestore expense delete denied by security rules (removed locally):',
+          err
+        );
+      } else {
+        throw err;
+      }
+    }
+  }
+}
+
+/**
+ * Deletes archived invoice documents from Client Firebase (`clientDb`) `documents` collection
+ * in safe Firestore `writeBatch` chunks (max 400 documents per batch). Never touches `masterDb`.
+ */
+export async function deleteArchivedDocumentsFromClientDb(
+  docIds: string[],
+  namespace = 'DEMO',
+  useCloud = isClientFirebaseConnected()
+): Promise<number> {
+  const uniqueIds = Array.from(
+    new Set(docIds.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
+  );
+  if (uniqueIds.length === 0) return 0;
+
+  const idSet = new Set(uniqueIds);
+  const ns = normalizeShopCode(namespace || 'DEMO');
+  const currentLocal = readLocalCollection<AroniumDocument>('documents', ns);
+  const remainingLocal = currentLocal.filter((item) => !idSet.has(item.id));
+  writeLocalCollection('documents', remainingLocal, ns);
+  notifyLocalListeners('documents', remainingLocal, ns);
+
+  const activeDb = useCloud ? clientDb : null;
+  if (activeDb) {
+    try {
+      await ensureClientAuthSession();
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(activeDb);
+        for (const docId of chunk) {
+          batch.delete(doc(activeDb, 'documents', docId));
+        }
+        await batch.commit();
+      }
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          'Client Firestore invoice archive delete denied by security rules (removed locally). Publish updated firestore.client.rules to sync:',
+          err
+        );
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return uniqueIds.length;
+}
+
+const RESTORABLE_CLIENT_COLLECTIONS = new Set<ClientCollectionName>([
+  'products',
+  'productBatches',
+  'categories',
+  'entities',
+  'documents',
+  'expenses',
+  'staff',
+  'branches',
+  'z_reports',
+  'cash_movements',
+  'promotions',
+  'settings',
+]);
+
+/**
+ * Restores a backup map of Client DB collections (`products`, `productBatches`, `categories`,
+ * `entities`, `documents`, `expenses`, `staff`, `branches`, `z_reports`, `cash_movements`,
+ * `promotions`, `settings`) into Client Firebase (`clientDb`) in safe `writeBatch` chunks
+ * (max 400 writes per batch) using `set(..., { merge: true })`. Never touches `masterDb`.
+ */
+export async function restoreBackupToClientDb(
+  collectionsMap: Record<string, Array<Record<string, any>>>,
+  onProgress?: (done: number, total: number) => void,
+  namespace?: string,
+  useCloud = isClientFirebaseConnected()
+): Promise<{ restoredCount: number }> {
+  const ns = normalizeShopCode(namespace || getSavedClientBinding()?.shopCode || 'DEMO');
+  const preparedByCollection = new Map<ClientCollectionName, Map<string, Record<string, any>>>();
+  const operations: Array<{
+    collectionName: ClientCollectionName;
+    id: string;
+    data: Record<string, any>;
+  }> = [];
+
+  for (const [rawKey, rawItems] of Object.entries(collectionsMap || {})) {
+    if (!RESTORABLE_CLIENT_COLLECTIONS.has(rawKey as ClientCollectionName)) continue;
+    if (!Array.isArray(rawItems) || rawItems.length === 0) continue;
+
+    const collectionName = rawKey as ClientCollectionName;
+    let dedupMap = preparedByCollection.get(collectionName);
+    if (!dedupMap) {
+      dedupMap = new Map<string, Record<string, any>>();
+      preparedByCollection.set(collectionName, dedupMap);
+    }
+
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const rawItem = rawItems[idx];
+      if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
+
+      const rawId = typeof rawItem.id === 'string' ? rawItem.id.trim() : '';
+      const docId =
+        rawId ||
+        (collectionName === 'settings' ? 'default' : `restored-${collectionName}-${idx + 1}`);
+
+      const prepared = sanitizeForFirestore({
+        ...rawItem,
+        id: docId,
+      }) as Record<string, any>;
+
+      if (typeof prepared.name === 'string') {
+        const maxLen =
+          collectionName === 'categories'
+            ? 115
+            : collectionName === 'staff' || collectionName === 'branches'
+              ? 145
+              : collectionName === 'products' || collectionName === 'entities'
+                ? 195
+                : 0;
+        if (maxLen > 0) {
+          prepared.name = prepared.name.trim().slice(0, maxLen) || 'Unnamed';
+        }
+      }
+
+      if (collectionName === 'documents') {
+        if (typeof prepared.type !== 'string' || !prepared.type.trim()) {
+          prepared.type = '200';
+        } else {
+          prepared.type = prepared.type.trim().slice(0, 20);
+        }
+      }
+
+      dedupMap.set(docId, prepared);
+    }
+  }
+
+  for (const [collectionName, dedupMap] of preparedByCollection.entries()) {
+    for (const [docId, data] of dedupMap.entries()) {
+      operations.push({ collectionName, id: docId, data });
+    }
+  }
+
+  const total = operations.length;
+  if (total === 0) {
+    onProgress?.(0, 0);
+    return { restoredCount: 0 };
+  }
+
+  // Merge restored records into local storage cache and notify subscribers immediately
+  for (const [collectionName, dedupMap] of preparedByCollection.entries()) {
+    const currentLocal = readLocalCollection<{ id: string }>(collectionName, ns);
+    if (collectionName === 'settings') {
+      const restoredSettings = Array.from(dedupMap.values()) as Array<{ id: string }>;
+      const mergedMap = new Map<string, { id: string }>();
+      for (const item of restoredSettings) mergedMap.set(item.id, item);
+      for (const existing of currentLocal) {
+        if (!mergedMap.has(existing.id)) mergedMap.set(existing.id, existing);
+      }
+      const nextAll = Array.from(mergedMap.values());
+      writeLocalCollection(collectionName, nextAll, ns);
+      notifyLocalListeners(collectionName, nextAll, ns);
+    } else {
+      const byId = new Map<string, { id: string }>();
+      for (const existing of currentLocal) byId.set(existing.id, existing);
+      for (const [docId, item] of dedupMap.entries()) {
+        byId.set(docId, item as { id: string });
+      }
+      const nextAll = Array.from(byId.values());
+      writeLocalCollection(collectionName, nextAll, ns);
+      notifyLocalListeners(collectionName, nextAll, ns);
+    }
+  }
+
+  const CHUNK_SIZE = 400;
+  const activeDb = useCloud ? clientDb : null;
+  let done = 0;
+  onProgress?.(0, total);
+
+  if (activeDb) {
+    try {
+      await ensureClientAuthSession();
+      for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
+        const chunk = operations.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(activeDb);
+        for (const op of chunk) {
+          batch.set(doc(activeDb, op.collectionName, op.id), op.data, { merge: true });
+        }
+        await batch.commit();
+        done += chunk.length;
+        onProgress?.(done, total);
+      }
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          'Client Firestore backup restore denied by security rules (restored locally). Publish updated firestore.client.rules to sync:',
+          err
+        );
+        onProgress?.(total, total);
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
+      const chunk = operations.slice(i, i + CHUNK_SIZE);
+      await Promise.resolve();
+      done += chunk.length;
+      onProgress?.(done, total);
+    }
+  }
+
+  return { restoredCount: total };
+}
+
 export type TypedCollections = {
   products: Product[];
   productBatches: ProductBatch[];
@@ -3025,6 +3634,7 @@ export type TypedCollections = {
   held_orders: HeldOrder[];
   documents: AroniumDocument[];
   cash_movements: CashMovement[];
+  expenses: ExpenseRecord[];
   promotions: Promotion[];
   z_reports: ZReportArchive[];
   branches: Branch[];

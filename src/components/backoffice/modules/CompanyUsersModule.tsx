@@ -67,7 +67,9 @@ function processLogoImageFile(file: File): Promise<string> {
 export const CompanyUsersModule: React.FC = () => {
   const {
     activeStore,
+    activeBranch,
     activeStoreQuota,
+    shopQuotas,
     settings,
     branches,
     staff,
@@ -80,6 +82,11 @@ export const CompanyUsersModule: React.FC = () => {
     resetCashierDeviceLock,
     showToast,
   } = usePOS();
+
+  const usedOwners = staff.filter((m) => (m.role || '').toLowerCase() === 'owner').length;
+  const usedCashiers = staff.filter((m) => (m.role || '').toLowerCase() === 'cashier').length;
+  const canAddOwner = usedOwners < shopQuotas.maxOwners;
+  const canAddCashier = usedCashiers < shopQuotas.maxCashiers;
 
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -129,7 +136,7 @@ export const CompanyUsersModule: React.FC = () => {
   const [staffName, setStaffName] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
   const [staffPassword, setStaffPassword] = useState('');
-  const [staffRole, setStaffRole] = useState<'admin' | 'manager' | 'cashier'>('cashier');
+  const [staffRole, setStaffRole] = useState<'owner' | 'admin' | 'manager' | 'cashier'>('cashier');
   const [staffPin, setStaffPin] = useState('');
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -187,6 +194,22 @@ export const CompanyUsersModule: React.FC = () => {
       return;
     }
 
+    if (staffRole === 'owner' && usedOwners >= shopQuotas.maxOwners) {
+      showToast(
+        'warning',
+        `Your ${shopQuotas.planName} plan allows max ${shopQuotas.maxOwners} owner(s). Contact your POS Administrator to upgrade.`
+      );
+      return;
+    }
+
+    if (staffRole === 'cashier' && usedCashiers >= shopQuotas.maxCashiers) {
+      showToast(
+        'warning',
+        `Your ${shopQuotas.planName} plan allows max ${shopQuotas.maxCashiers} cashier(s). Contact your POS Administrator to upgrade.`
+      );
+      return;
+    }
+
     const emailExists = allStaff.some(
       (u) => u.email && u.email.trim().toLowerCase() === cleanEmail
     );
@@ -198,7 +221,7 @@ export const CompanyUsersModule: React.FC = () => {
     const member: StaffMember = {
       id: `staff-${Date.now().toString(36)}`,
       storeId: activeStore.id,
-      branchId: branches[0]?.id,
+      branchId: activeBranch?.id ?? branches[0]?.id,
       name: staffName.trim(),
       email: cleanEmail,
       password: staffPassword.trim(),
@@ -221,7 +244,7 @@ export const CompanyUsersModule: React.FC = () => {
     key: keyof StaffMember['permissions'],
     value: boolean | number
   ) => {
-    if (member.role === 'owner') return; // Owner always retains 100% access
+    if ((member.role || '').toLowerCase() === 'owner') return; // Owner always retains 100% access
     await saveStaffMember({
       ...member,
       permissions: {
@@ -232,7 +255,23 @@ export const CompanyUsersModule: React.FC = () => {
   };
 
   const handleRoleChange = async (member: StaffMember, nextRole: StaffRole) => {
-    if (member.role === 'owner') return;
+    const currentRole = (member.role || '').toLowerCase();
+    if (currentRole === nextRole) return;
+    if (currentRole === 'owner') return;
+    if (nextRole === 'owner' && usedOwners >= shopQuotas.maxOwners) {
+      showToast(
+        'warning',
+        `Your ${shopQuotas.planName} plan allows max ${shopQuotas.maxOwners} owner(s). Contact your POS Administrator to upgrade.`
+      );
+      return;
+    }
+    if (nextRole === 'cashier' && usedCashiers >= shopQuotas.maxCashiers) {
+      showToast(
+        'warning',
+        `Your ${shopQuotas.planName} plan allows max ${shopQuotas.maxCashiers} cashier(s). Contact your POS Administrator to upgrade.`
+      );
+      return;
+    }
     await saveStaffMember({
       ...member,
       role: nextRole,
@@ -518,14 +557,26 @@ export const CompanyUsersModule: React.FC = () => {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold px-2.5 py-1 rounded-md border bg-indigo-50 border-indigo-200 text-indigo-700">
+                {shopQuotas.planName} Plan
+              </span>
               <span
                 className={`text-[11px] font-bold tabular-nums px-2.5 py-1 rounded-md border ${
-                  activeStoreQuota.canCreateCashier
+                  canAddOwner
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                     : 'bg-red-50 border-red-200 text-red-700'
                 }`}
               >
-                Cashier Quota: {activeStoreQuota.usedCashiers} / {activeStoreQuota.maxCashiers}
+                Owners: {usedOwners} / {shopQuotas.maxOwners}
+              </span>
+              <span
+                className={`text-[11px] font-bold tabular-nums px-2.5 py-1 rounded-md border ${
+                  canAddCashier
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}
+              >
+                Cashiers: {usedCashiers} / {shopQuotas.maxCashiers}
               </span>
               <button
                 type="button"
@@ -533,7 +584,7 @@ export const CompanyUsersModule: React.FC = () => {
                 className="h-7 px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
               >
                 <GitBranch className="w-3 h-3 text-[#2563EB]" />
-                <span>Branches & Cashiers Tab</span>
+                <span>Branches &amp; Cashiers Tab</span>
               </button>
             </div>
           </div>
@@ -569,13 +620,16 @@ export const CompanyUsersModule: React.FC = () => {
             />
             <select
               value={staffRole}
-              onChange={(e) => setStaffRole(e.target.value as 'admin' | 'manager' | 'cashier')}
+              onChange={(e) =>
+                setStaffRole(e.target.value as 'owner' | 'admin' | 'manager' | 'cashier')
+              }
               aria-label="New staff role"
               className="lg:col-span-2 h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-slate-900 font-medium focus:outline-none focus:border-[#2563EB]"
             >
               <option value="cashier">Cashier (POS Only)</option>
               <option value="manager">Manager (Operations)</option>
               <option value="admin">Admin (Equal to Owner)</option>
+              <option value="owner">Owner (Full Store Control)</option>
             </select>
             <input
               type="text"
@@ -615,7 +669,16 @@ export const CompanyUsersModule: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-slate-200">
               {staff.map((m) => {
-                const isOwner = m.role === 'owner';
+                const rawRole = String(m.role || 'cashier').trim().toLowerCase();
+                const normalizedRole: StaffRole =
+                  rawRole === 'super_admin' ||
+                  rawRole === 'owner' ||
+                  rawRole === 'admin' ||
+                  rawRole === 'manager' ||
+                  rawRole === 'cashier'
+                    ? (rawRole as StaffRole)
+                    : 'cashier';
+                const isOwner = normalizedRole === 'owner';
                 return (
                   <tr key={m.id} className="hover:bg-slate-50/70">
                     <td className="py-3 px-4">
@@ -627,7 +690,7 @@ export const CompanyUsersModule: React.FC = () => {
                             Store Owner
                           </span>
                         )}
-                        {m.role === 'admin' && (
+                        {normalizedRole === 'admin' && (
                           <span className="text-[10px] font-bold text-indigo-700 uppercase">
                             · Equal to Owner
                           </span>
@@ -636,7 +699,7 @@ export const CompanyUsersModule: React.FC = () => {
                       <div className="font-mono text-[11px] text-slate-500 mt-0.5">
                         {m.email ?? 'PIN-only account'}
                       </div>
-                      {m.role === 'cashier' && m.activeDeviceId && (
+                      {normalizedRole === 'cashier' && m.activeDeviceId && (
                         <div className="mt-1 flex items-center gap-1.5">
                           <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
                             1/1 Device: {m.activeDeviceLabel || m.activeDeviceId}
@@ -659,10 +722,11 @@ export const CompanyUsersModule: React.FC = () => {
                           <span className="uppercase font-bold text-[#2563EB]">OWNER</span>
                         ) : (
                           <select
-                            value={m.role}
+                            value={normalizedRole}
                             onChange={(e) => void handleRoleChange(m, e.target.value as StaffRole)}
                             className="h-7 px-2 rounded border border-slate-300 bg-white text-xs font-semibold text-slate-800"
                           >
+                            <option value="owner">OWNER</option>
                             <option value="admin">ADMIN</option>
                             <option value="manager">MANAGER</option>
                             <option value="cashier">CASHIER</option>

@@ -26,6 +26,7 @@ export type PaidStatus = 'paid' | 'partial' | 'unpaid';
 export type ManagementModuleId =
   | 'dashboard'
   | 'documents'
+  | 'expenses'
   | 'products'
   | 'ai-bulk-import'
   | 'barcode-labels'
@@ -98,6 +99,16 @@ export interface AIConfig {
   quotaHistory?: AIQuotaHistoryEntry[];
 }
 
+export interface ShopQuotas {
+  planName: string;
+  maxOwners: number;
+  maxCashiers: number;
+  maxDevices: number;
+  maxStorageMB: number;
+  estimatedStorageMB: number;
+  isStorageFull: boolean;
+}
+
 export interface StoreTenant {
   id: string;
   name: string;
@@ -108,9 +119,12 @@ export interface StoreTenant {
   taxNumber: string;
   ownerName: string;
   ownerEmail: string;
+  planName?: string;
   maxBranches: number;
+  maxOwners?: number;
   maxCashiers: number;
   maxDevices?: number;
+  maxStorageMB?: number;
   status: 'active' | 'suspended';
   licenseStatus?: LicenseStatus;
   registeredDevices?: RegisteredDevice[];
@@ -142,6 +156,16 @@ export interface ComboItem {
   qty: number;
 }
 
+export interface ProductVariant {
+  id: string;
+  label: string;
+  sku?: string;
+  barcode?: string;
+  salePrice: number;
+  costPrice?: number;
+  stock: number;
+}
+
 export interface Product {
   id: string;
   sku: string;
@@ -166,6 +190,7 @@ export interface Product {
   color: string;
   imageUrl?: string;
   barcodes: ProductBarcode[];
+  variants?: ProductVariant[];
   isCombo?: boolean;
   comboItems?: ComboItem[];
   active: boolean;
@@ -303,6 +328,8 @@ export interface CartItem {
   discount: Discount | null;
   scannedBarcode?: string;
   packLabel?: string;
+  variantId?: string;
+  variantLabel?: string;
 }
 
 export interface ComputedLineItem extends CartItem {
@@ -376,6 +403,8 @@ export interface DocumentLineItem {
   packMultiplier?: number;
   packLabel?: string;
   scannedBarcode?: string;
+  variantId?: string;
+  variantLabel?: string;
   mrp: number;
   retailPrice: number;
   wholesalePrice: number;
@@ -400,6 +429,18 @@ export interface DocumentLineItem {
   restockUndamaged?: boolean;
   expectedQty?: number; // for 300 Inventory Count
   countedQty?: number; // for 300 Inventory Count
+}
+
+export type InvoicePaymentSplitMethod =
+  | 'cash'
+  | 'card'
+  | 'easypaisa_jazzcash'
+  | 'bank'
+  | 'udhar';
+
+export interface InvoicePaymentSplit {
+  method: InvoicePaymentSplitMethod;
+  amount: number;
 }
 
 export interface AroniumDocument {
@@ -440,6 +481,7 @@ export interface AroniumDocument {
   totalCost: number;
   grossProfit: number;
   payments: PaymentSplit[];
+  paymentSplits?: InvoicePaymentSplit[];
   totalPaid: number;
   changeDue: number;
   voidedBy?: string;
@@ -462,6 +504,40 @@ export interface CashMovement {
   registerId: string;
   cashierId: string;
   cashierName: string;
+}
+
+export type ExpenseCategory =
+  | 'employee_salary'
+  | 'shop_rent'
+  | 'godam_rent'
+  | 'utilities'
+  | 'maintenance'
+  | 'transport'
+  | 'misc'
+  | 'other';
+
+export type ExpensePaymentMethod =
+  | 'cash'
+  | 'bank_transfer'
+  | 'easypaisa_jazzcash'
+  | 'cheque';
+
+export interface ExpenseRecord {
+  id: string;
+  category: ExpenseCategory;
+  title: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  monthKey: string; // YYYY-MM, e.g. '2026-12'
+  paymentMethod: ExpensePaymentMethod;
+  staffId?: string;
+  staffName?: string;
+  branchId?: string;
+  referenceNo?: string;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ZReportSummary {

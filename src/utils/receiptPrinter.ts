@@ -15,6 +15,7 @@ import {
   isElectronDesktop,
   normalizePrinterDeviceName,
   printBluetoothReceipt,
+  printHtmlViaHiddenIframe,
   printStandaloneHtml,
   serializeSvgMarkup,
   type BluetoothReceiptData,
@@ -24,9 +25,32 @@ const METHOD_LABELS: Record<string, string> = {
   cash: 'Cash',
   card: 'Credit/Debit Card',
   mobile: 'Mobile Wallet',
+  easypaisa_jazzcash: 'EasyPaisa / JazzCash',
+  jazzcash_easypaisa: 'EasyPaisa / JazzCash',
+  bank: 'Bank Transfer',
+  bank_transfer: 'Bank Transfer',
+  udhar: 'Udhar / Credit',
   credit: 'Customer Credit (Khata)',
   loyalty: 'Loyalty Points',
 };
+
+function resolveReceiptPaymentLines(
+  document: AroniumDocument
+): Array<{ label: string; amount: number; reference?: string }> {
+  if (document.paymentSplits && document.paymentSplits.length > 0) {
+    return document.paymentSplits
+      .filter((s) => s.amount > 0.005)
+      .map((s) => ({
+        label: METHOD_LABELS[s.method] || s.method,
+        amount: s.amount,
+      }));
+  }
+  return document.payments.map((p) => ({
+    label: p.label || METHOD_LABELS[p.method] || p.method,
+    amount: p.amount,
+    reference: p.reference,
+  }));
+}
 
 const DOC_TYPE_LABELS: Record<string, string> = {
   '100': 'GOODS RECEIVED NOTE (PURCHASE)',
@@ -484,18 +508,14 @@ function renderThermalContent(
   drawDashedRule();
 
   // Payment split
+  const resolvedPayments = resolveReceiptPaymentLines(document);
   doc.setFont('courier', 'bold');
   doc.setFontSize(smallPt);
   doc.setTextColor(15, 23, 42);
   doc.text('Payment Split', marginLeft, y);
   y += is58 ? 2.8 : 3.2;
-  for (const p of document.payments) {
-    drawKeyValue(
-      p.label || METHOD_LABELS[p.method] || p.method,
-      pdfMoney(p.amount, sym),
-      false,
-      smallPt
-    );
+  for (const p of resolvedPayments) {
+    drawKeyValue(p.label, pdfMoney(p.amount, sym), false, smallPt);
   }
   drawKeyValue('Total Tendered', pdfMoney(document.totalPaid, sym), true, smallPt);
   drawKeyValue('CHANGE DUE', pdfMoney(document.changeDue, sym), true, bodyPt);
@@ -834,7 +854,8 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
   doc.text('Payment Breakdown', marginLeft, payY);
   payY += 3;
 
-  const payBoxHeight = Math.max(18, document.payments.length * 5.2 + 12);
+  const resolvedA4Payments = resolveReceiptPaymentLines(document);
+  const payBoxHeight = Math.max(18, resolvedA4Payments.length * 5.2 + 12);
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(226, 232, 240);
   doc.roundedRect(marginLeft, payY, halfW, payBoxHeight, 1.5, 1.5, 'FD');
@@ -842,16 +863,14 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
   let py = payY + 5.5;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
-  if (document.payments.length === 0) {
+  if (resolvedA4Payments.length === 0) {
     doc.setTextColor(100, 116, 139);
     doc.text('No direct tenders recorded.', marginLeft + 3, py);
     py += 5;
   } else {
-    for (const p of document.payments) {
+    for (const p of resolvedA4Payments) {
       doc.setTextColor(51, 65, 85);
-      const label = `${p.label || METHOD_LABELS[p.method] || p.method}${
-        p.reference ? ` (${p.reference})` : ''
-      }`;
+      const label = `${p.label}${p.reference ? ` (${p.reference})` : ''}`;
       doc.text(fitSingleLine(doc, label, Math.max(16, halfW - 28)), marginLeft + 3, py);
       doc.setFont('courier', 'bold');
       doc.setTextColor(15, 23, 42);
@@ -1069,17 +1088,16 @@ export function buildReceiptStandaloneHtml(input: ReceiptPdfInput): {
       })
       .join('');
 
+    const resolvedA4HtmlPayments = resolveReceiptPaymentLines(document);
     const paymentsHtml =
-      document.payments.length === 0
+      resolvedA4HtmlPayments.length === 0
         ? `<div style="color:#64748b;font-size:8.2pt;">No direct tenders recorded.</div>`
-        : document.payments
+        : resolvedA4HtmlPayments
             .map(
               (p) => `
               <div style="display:flex;justify-content:space-between;gap:2mm;margin-bottom:1.2mm;font-size:8.3pt;">
                 <span style="color:#334155;">${escapeHtml(
-                  `${p.label || METHOD_LABELS[p.method] || p.method}${
-                    p.reference ? ` (${p.reference})` : ''
-                  }`
+                  `${p.label}${p.reference ? ` (${p.reference})` : ''}`
                 )}</span>
                 <span style="font-family:'Courier New',Courier,monospace;font-weight:700;color:#0f172a;">${escapeHtml(
                   formatMoney(p.amount, sym)
@@ -1307,11 +1325,11 @@ export function buildReceiptStandaloneHtml(input: ReceiptPdfInput): {
     )
     .join('');
 
-  const payRowsHtml = document.payments
+  const payRowsHtml = resolveReceiptPaymentLines(document)
     .map(
       (p) => `
       <div style="display:flex;justify-content:space-between;gap:1mm;font-size:${smallFontPt}pt;">
-        <span>${escapeHtml(p.label || METHOD_LABELS[p.method] || p.method)}</span>
+        <span>${escapeHtml(p.label)}</span>
         <span>${escapeHtml(formatMoney(p.amount, sym))}</span>
       </div>`
     )
@@ -1549,8 +1567,8 @@ export function buildBluetoothReceiptData(params: {
       settings.showMrpSavings && document.totalSavings > 0
         ? formatMoney(document.totalSavings, sym)
         : undefined,
-    payments: document.payments.map((p) => ({
-      label: p.label || METHOD_LABELS[p.method] || p.method,
+    payments: resolveReceiptPaymentLines(document).map((p) => ({
+      label: p.label,
       amountText: formatMoney(p.amount, sym),
     })),
     totalPaidText: formatMoney(document.totalPaid, sym),
@@ -1727,11 +1745,23 @@ export function buildReceiptWhatsAppMessage(params: {
       (document.promoDiscountsTotal || 0) +
       document.cartDiscountAmount
   );
-  const udharAmt = roundMoney(
-    document.payments
-      .filter((p) => p.method === 'credit')
-      .reduce((sum, p) => sum + p.amount, 0)
-  );
+  const resolvedPayments = resolveReceiptPaymentLines(document);
+  const udharAmt = document.paymentSplits
+    ? roundMoney(
+        document.paymentSplits
+          .filter((s) => s.method === 'udhar')
+          .reduce((sum, s) => sum + s.amount, 0)
+      )
+    : roundMoney(
+        document.payments
+          .filter((p) => p.method === 'credit')
+          .reduce((sum, p) => sum + p.amount, 0)
+      );
+  const paidAmount = roundMoney(document.totalPaid);
+  const remainingBalance =
+    udharAmt > 0.005
+      ? udharAmt
+      : roundMoney(Math.max(0, document.grandTotal - paidAmount));
 
   const lines: string[] = [];
   lines.push(`*${storeName}*`);
@@ -1744,14 +1774,14 @@ export function buildReceiptWhatsAppMessage(params: {
   }
   lines.push('------------------------');
   lines.push(
-    `*${document.type === '220' ? 'Refund Receipt' : 'Sale Receipt'} #${document.documentNumber}*`
+    `*${document.type === '220' ? 'Refund Receipt' : 'Invoice'} #${document.documentNumber}*`
   );
   lines.push(`Date: ${new Date(document.createdAt).toLocaleString()}`);
   if (document.customerName) {
     lines.push(`Customer: ${document.customerName}`);
   }
   lines.push('------------------------');
-  lines.push('*Items Purchased:*');
+  lines.push('*Items Summary:*');
 
   for (const line of document.items) {
     const qty = formatQuantity(line.quantity, line.isWeighed, line.unit);
@@ -1767,27 +1797,40 @@ export function buildReceiptWhatsAppMessage(params: {
   if (totalDiscount > 0) {
     lines.push(`Discount: -${formatMoney(totalDiscount, sym)}`);
   }
-  lines.push(
-    `${document.taxExempt ? 'Tax (Exempt)' : 'Tax / VAT'}: ${formatMoney(document.taxTotal, sym)}`
-  );
+  if (document.taxTotal > 0 || document.taxExempt) {
+    lines.push(
+      `${document.taxExempt ? 'Tax (Exempt)' : 'Tax / VAT'}: ${formatMoney(document.taxTotal, sym)}`
+    );
+  }
   lines.push(
     `*${document.type === '220' ? 'Refund Total' : 'Grand Total'}: ${formatMoney(
       document.grandTotal,
       sym
     )}*`
   );
-
-  if (document.payments.length > 0) {
-    lines.push('');
-    lines.push('*Payment Details:*');
-    for (const p of document.payments) {
-      const label = p.label || METHOD_LABELS[p.method] || p.method;
-      lines.push(`• ${label}: ${formatMoney(p.amount, sym)}`);
+  lines.push(`Paid Amount: ${formatMoney(paidAmount, sym)}`);
+  if (remainingBalance > 0.005) {
+    lines.push(`*Remaining Balance (Udhar): ${formatMoney(remainingBalance, sym)}*`);
+    if (document.dueDate) {
+      lines.push(`Promised Due Date: ${document.dueDate}`);
     }
-    if (udharAmt > 0 && document.dueDate) {
-      lines.push(`Credit / Udhar Due Date: ${document.dueDate}`);
-    } else if (document.changeDue > 0) {
-      lines.push(`Change Returned: ${formatMoney(document.changeDue, sym)}`);
+  } else if (document.changeDue > 0) {
+    lines.push(`Change Returned: ${formatMoney(document.changeDue, sym)}`);
+  }
+
+  if (resolvedPayments.length > 0) {
+    lines.push('');
+    lines.push('*Payment Breakdown:*');
+    if (resolvedPayments.length > 1) {
+      lines.push(
+        resolvedPayments
+          .map((p) => `${p.label}: ${formatMoney(p.amount, sym)}`)
+          .join(' | ')
+      );
+    } else {
+      for (const p of resolvedPayments) {
+        lines.push(`• ${p.label}: ${formatMoney(p.amount, sym)}`);
+      }
     }
   }
 
@@ -1811,11 +1854,28 @@ export function buildReceiptWhatsAppMessage(params: {
 }
 
 /**
- * Builds an official wa.me share URL. If phone is provided, sanitizes it to digits;
- * otherwise opens WhatsApp contact picker with the message pre-filled.
+ * Normalizes Pakistani & international phone numbers for WhatsApp `wa.me` links.
+ * Converts local Pakistani mobile numbers starting with `03...` (e.g. `0300-1234567`)
+ * into `923...`, and strips spaces, dashes, plus signs, and leading `00`.
+ */
+export function normalizePakistaniWhatsAppPhone(phone?: string): string {
+  const digits = (phone || '').replace(/\D/g, '').replace(/^00/, '');
+  if (!digits) return '';
+  if (/^03\d{8,}$/.test(digits)) {
+    return `92${digits.slice(1)}`;
+  }
+  if (/^3\d{9}$/.test(digits)) {
+    return `92${digits}`;
+  }
+  return digits;
+}
+
+/**
+ * Builds an official wa.me share URL. Normalizes Pakistani local numbers (`03...` -> `923...`);
+ * if no valid phone number is saved, opens `https://wa.me/?text=...` so the user can pick any contact.
  */
 export function buildWhatsAppShareUrl(message: string, phone?: string): string {
-  const digits = (phone || '').replace(/\D/g, '').replace(/^00/, '');
+  const digits = normalizePakistaniWhatsAppPhone(phone);
   const encodedText = encodeURIComponent(message);
   if (digits.length >= 7) {
     return `https://wa.me/${digits}?text=${encodedText}`;

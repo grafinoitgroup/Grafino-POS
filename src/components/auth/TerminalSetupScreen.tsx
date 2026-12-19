@@ -96,7 +96,25 @@ export const TerminalSetupScreen: React.FC = () => {
     }
     const res = await bindTerminalWithShopCode(cleaned);
     if (!res.ok) {
-      setBindError(res.error ?? 'Could not connect terminal with this Shop Code.');
+      const rawError = res.error ?? '';
+      const isPermissionDenied = /permission-denied|Missing or insufficient permissions/i.test(
+        rawError
+      );
+      const isNetworkError =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        /unavailable|network-request-failed|failed to fetch|offline/i.test(rawError);
+
+      if (isPermissionDenied) {
+        setBindError(
+          'License registration blocked by Master Firebase rules (permission-denied). Please contact POS Administrator.'
+        );
+      } else if (isNetworkError) {
+        setBindError(
+          'Internet connection required to verify license and register this terminal. Please check your connection and try again.'
+        );
+      } else {
+        setBindError(rawError || 'Could not connect terminal with this Shop Code.');
+      }
       return;
     }
     setShowShopCodeStep(false);

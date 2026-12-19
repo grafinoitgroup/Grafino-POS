@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   DollarSign,
   FileText,
+  MessageCircle,
   Phone,
   Plus,
   Printer,
@@ -17,6 +18,7 @@ import {
 import { usePOS } from '../../context/POSContext';
 import type { Entity, PaymentMethod } from '../../types/pos';
 import { formatMoney, roundMoney } from '../../utils/posEngine';
+import { buildWhatsAppShareUrl } from '../../utils/receiptPrinter';
 import {
   addDaysIsoDate,
   buildCustomerUdharSummary,
@@ -450,66 +452,100 @@ export const UdharKhataView: React.FC = () => {
               filteredCustomerRows.map(({ customer, summary }) => {
                 const isActive = selectedCustomer?.id === customer.id;
                 const hasOverdue = summary.overdueAmount > 0.005;
+                const hasDue = summary.remainingUdharDue > 0.005;
+                const cleanBal = roundMoney(summary.remainingUdharDue);
+                const formattedBal = Number.isInteger(cleanBal)
+                  ? cleanBal.toLocaleString('en-PK')
+                  : cleanBal.toLocaleString('en-PK', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    });
+                const reminderUrl = hasDue
+                  ? buildWhatsAppShareUrl(
+                      `Assalam-o-Alaikum ${customer.name}, ${
+                        settings.companyName || 'Grafino POS'
+                      } ki taraf se yad-dihani: Aap ka mojooda Udhar balance Rs. ${formattedBal} hai. Shukriya!`,
+                      customer.phone
+                    )
+                  : '';
                 return (
-                  <button
+                  <div
                     key={customer.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedCustomerId(customer.id);
-                      setShowPaymentForm(false);
-                      setFormError(null);
-                      setMobileCustomerDrawerOpen(false);
-                    }}
-                    className={`w-full px-4 py-3 text-left transition-colors flex items-center justify-between gap-3 cursor-pointer ${
+                    className={`w-full px-3.5 py-2.5 transition-colors flex items-center justify-between gap-2 ${
                       isActive
                         ? 'bg-[#EFF6FF] border-l-3 border-l-[#2563EB]'
                         : 'hover:bg-slate-50'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-bold text-slate-900 truncate">
-                          {customer.name}
-                        </span>
-                        {hasOverdue && (
-                          <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-bold shrink-0">
-                            Overdue
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCustomerId(customer.id);
+                        setShowPaymentForm(false);
+                        setFormError(null);
+                        setMobileCustomerDrawerOpen(false);
+                      }}
+                      className="flex-1 min-w-0 text-left flex items-center justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-900 truncate">
+                            {customer.name}
                           </span>
+                          {hasOverdue && (
+                            <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-bold shrink-0">
+                              Overdue
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
+                          <span className="font-mono">{customer.code}</span>
+                          {customer.phone && <span className="truncate">· {customer.phone}</span>}
+                        </div>
+                        {summary.nextDueDate && hasDue && (
+                          <div className="text-[10px] text-slate-500 mt-0.5 flex items-center gap-1">
+                            <CalendarClock className="w-3 h-3 text-amber-600" />
+                            <span>Promised {summary.nextDueDate}</span>
+                          </div>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
-                        <span className="font-mono">{customer.code}</span>
-                        {customer.phone && <span>· {customer.phone}</span>}
-                      </div>
-                      {summary.nextDueDate && summary.remainingUdharDue > 0.005 && (
-                        <div className="text-[10px] text-slate-500 mt-0.5 flex items-center gap-1">
-                          <CalendarClock className="w-3 h-3 text-amber-600" />
-                          <span>Promised {summary.nextDueDate}</span>
-                        </div>
-                      )}
-                    </div>
 
-                    <div className="text-right shrink-0">
-                      <div
-                        className={`font-mono tabular-nums text-sm font-bold ${
-                          summary.remainingUdharDue > 0.005
-                            ? hasOverdue
-                              ? 'text-red-700'
-                              : 'text-amber-700'
-                            : 'text-emerald-700'
-                        }`}
+                      <div className="text-right shrink-0">
+                        <div
+                          className={`font-mono tabular-nums text-sm font-bold ${
+                            hasDue
+                              ? hasOverdue
+                                ? 'text-red-700'
+                                : 'text-amber-700'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          {formatMoney(summary.remainingUdharDue)}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          {summary.openInvoiceCount > 0
+                            ? `${summary.openInvoiceCount} open bill${
+                                summary.openInvoiceCount === 1 ? '' : 's'
+                              }`
+                            : 'Settled'}
+                        </div>
+                      </div>
+                    </button>
+
+                    {hasDue && (
+                      <a
+                        href={reminderUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        title={`Send WhatsApp Udhar Reminder to ${customer.name}`}
+                        aria-label={`WhatsApp Reminder for ${customer.name}`}
+                        className="no-print shrink-0 w-8 h-8 rounded-lg bg-emerald-50 hover:bg-[#25D366] border border-emerald-300 text-[#075E54] hover:text-white flex items-center justify-center transition-colors"
                       >
-                        {formatMoney(summary.remainingUdharDue)}
-                      </div>
-                      <div className="text-[10px] text-slate-400 font-mono">
-                        {summary.openInvoiceCount > 0
-                          ? `${summary.openInvoiceCount} open bill${
-                              summary.openInvoiceCount === 1 ? '' : 's'
-                            }`
-                          : 'Settled'}
-                      </div>
-                    </div>
-                  </button>
+                        <MessageCircle className="w-4 h-4" />
+                      </a>
+                    )}
+                  </div>
                 );
               })
             )}
@@ -585,6 +621,33 @@ export const UdharKhataView: React.FC = () => {
                 </div>
 
                 <div className="no-print flex flex-wrap items-center gap-2 lg:gap-2.5 shrink-0">
+                  {selectedSummary.remainingUdharDue > 0.005 && (() => {
+                    const cleanBal = roundMoney(selectedSummary.remainingUdharDue);
+                    const formattedBal = Number.isInteger(cleanBal)
+                      ? cleanBal.toLocaleString('en-PK')
+                      : cleanBal.toLocaleString('en-PK', {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        });
+                    const waUrl = buildWhatsAppShareUrl(
+                      `Assalam-o-Alaikum ${selectedCustomer.name}, ${
+                        settings.companyName || 'Grafino POS'
+                      } ki taraf se yad-dihani: Aap ka mojooda Udhar balance Rs. ${formattedBal} hai. Shukriya!`,
+                      selectedCustomer.phone
+                    );
+                    return (
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="udhar-whatsapp-reminder-btn"
+                        className="h-10 px-3.5 rounded-lg bg-[#25D366] hover:bg-[#1FB859] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors"
+                      >
+                        <MessageCircle className="w-4 h-4 shrink-0" />
+                        <span>WhatsApp Reminder</span>
+                      </a>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={handlePrintStatement}

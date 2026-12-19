@@ -2,12 +2,16 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  Building2,
   Calendar,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Monitor,
   RefreshCw,
+  ShieldCheck,
   TrendingUp,
+  User,
 } from 'lucide-react';
 import { usePOS } from '../../../context/POSContext';
 import {
@@ -18,18 +22,30 @@ import {
 import {
   computeHeroSalesSeries,
   computePeriodicSummary,
+  computeSalesBreakdowns,
   computeSecondarySalesSeries,
   filterDocumentsByDateRange,
+  filterExpensesByDateRange,
   formatDisplayDate,
+  getHeroModeDateRange,
   getPresetDateRange,
   type HeroSalesMode,
   type PeriodicPreset,
+  type SalesBreakdownTab,
   type SalesChartPoint,
   type SecondarySalesGranularity,
 } from '../../../utils/dashboardAnalytics';
 
 function formatDashMoney(amount: number): string {
   return formatMoney(amount);
+}
+
+function getRoleBadgeClasses(roleLabel: string): string {
+  const key = roleLabel.trim().toLowerCase();
+  if (key === 'owner') return 'bg-indigo-50 text-indigo-700 border-indigo-200';
+  if (key === 'admin' || key === 'super admin') return 'bg-blue-50 text-blue-700 border-blue-200';
+  if (key === 'manager') return 'bg-amber-50 text-amber-700 border-amber-200';
+  return 'bg-slate-100 text-slate-700 border-slate-200';
 }
 
 interface BarOrLineChartProps {
@@ -303,12 +319,24 @@ const SalesChartCanvas: React.FC<BarOrLineChartProps> = ({
 };
 
 export const DashboardModule: React.FC = () => {
-  const { documents, products, categories, productBatches, setActiveManagementModule } = usePOS();
+  const {
+    documents,
+    products,
+    categories,
+    productBatches,
+    expenses,
+    branches,
+    staff,
+    setActiveManagementModule,
+  } = usePOS();
 
   // Top Hero Sales Chart State
   const [heroMode, setHeroMode] = useState<HeroSalesMode>('monthly');
   const [heroChartStyle, setHeroChartStyle] = useState<'bar' | 'line'>('bar');
   const [heroAnchorDate, setHeroAnchorDate] = useState<Date>(() => new Date());
+
+  // Sales Breakdown Active Tab (By Branch | By Counter | By Cashier | By Role)
+  const [breakdownTab, setBreakdownTab] = useState<SalesBreakdownTab>('branch');
 
   // Periodic Reports State (defaults to 'month' so all panels are immediately rich)
   const [periodicPreset, setPeriodicPreset] = useState<PeriodicPreset>('month');
@@ -348,19 +376,56 @@ export const DashboardModule: React.FC = () => {
 
   // 1. Hero Sales Series (Daily / Monthly / Yearly)
   const heroSeries = useMemo(
-    () => computeHeroSalesSeries(documents, heroMode, heroAnchorDate),
-    [documents, heroMode, heroAnchorDate]
+    () => computeHeroSalesSeries(documents, heroMode, heroAnchorDate, expenses),
+    [documents, heroMode, heroAnchorDate, expenses]
   );
 
-  // 2. Periodic Reports Filtered Documents & Summary
+  // 1b. Sales Performance Breakdown (Synced to Daily / Monthly / Yearly active period)
+  const heroRange = useMemo(
+    () => getHeroModeDateRange(heroMode, heroAnchorDate),
+    [heroMode, heroAnchorDate]
+  );
+
+  const heroFilteredDocuments = useMemo(
+    () => filterDocumentsByDateRange(documents, heroRange.start, heroRange.end),
+    [documents, heroRange.start, heroRange.end]
+  );
+
+  const salesBreakdowns = useMemo(
+    () => computeSalesBreakdowns(heroFilteredDocuments, branches, staff),
+    [heroFilteredDocuments, branches, staff]
+  );
+
+  const activeBreakdownRows = useMemo(() => {
+    if (breakdownTab === 'branch') return salesBreakdowns.byBranch;
+    if (breakdownTab === 'counter') return salesBreakdowns.byCounter;
+    if (breakdownTab === 'cashier') return salesBreakdowns.byCashier;
+    return salesBreakdowns.byRole;
+  }, [breakdownTab, salesBreakdowns]);
+
+  const breakdownNameColumnLabel =
+    breakdownTab === 'branch'
+      ? 'Branch'
+      : breakdownTab === 'counter'
+      ? 'Counter'
+      : breakdownTab === 'cashier'
+      ? 'Cashier'
+      : 'Role';
+
+  // 2. Periodic Reports Filtered Documents, Expenses & Summary
   const periodicDocuments = useMemo(
     () => filterDocumentsByDateRange(documents, startDate, endDate),
     [documents, startDate, endDate]
   );
 
+  const periodicExpenses = useMemo(
+    () => filterExpensesByDateRange(expenses, startDate, endDate),
+    [expenses, startDate, endDate]
+  );
+
   const periodicSummary = useMemo(
-    () => computePeriodicSummary(periodicDocuments, categories),
-    [periodicDocuments, categories]
+    () => computePeriodicSummary(periodicDocuments, categories, periodicExpenses),
+    [periodicDocuments, categories, periodicExpenses]
   );
 
   // 3. Secondary Sales Graph Series (Hourly / By Day / Monthly / Yearly)
@@ -552,7 +617,7 @@ export const DashboardModule: React.FC = () => {
               {formatDashMoney(heroSeries.totalSales)}
             </div>
             <div className="mt-1.5 text-xs text-slate-500 font-mono tabular-nums">
-              {heroSeries.receiptCount} receipts · Profit {formatDashMoney(heroSeries.totalProfit)}
+              {heroSeries.receiptCount} receipts · Gross {formatDashMoney(heroSeries.totalProfit)}
             </div>
           </div>
 
@@ -569,6 +634,292 @@ export const DashboardModule: React.FC = () => {
           </div>
         </section>
       </div>
+
+      {/* FINANCIAL PROFIT & EXPENSE KPI STRIP (Synced to Daily / Monthly / Yearly active period) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
+          <div className="text-xs font-semibold text-slate-500">Total Sales (PKR)</div>
+          <div className="mt-1.5 font-mono tabular-nums text-xl font-extrabold text-[#2563EB]">
+            {formatDashMoney(heroSeries.totalSales)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {heroSeries.receiptCount} receipts · {heroSeries.title}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
+          <div className="text-xs font-semibold text-slate-500">Gross Profit (PKR)</div>
+          <div className="mt-1.5 font-mono tabular-nums text-xl font-extrabold text-slate-900">
+            {formatDashMoney(heroSeries.totalProfit)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            Net sales minus COGS &amp; tax
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500">Total Expenses (PKR)</span>
+            <button
+              type="button"
+              onClick={() => setActiveManagementModule('expenses')}
+              className="text-[11px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
+            >
+              View →
+            </button>
+          </div>
+          <div className="mt-1.5 font-mono tabular-nums text-xl font-extrabold text-amber-700">
+            {formatDashMoney(heroSeries.totalExpenses)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            Salaries, rent, utilities &amp; shop bills
+          </div>
+        </div>
+
+        <div
+          className={`bg-white rounded-xl p-4 shadow-xs border ${
+            heroSeries.netProfit >= 0 ? 'border-emerald-200' : 'border-red-200'
+          }`}
+        >
+          <div className="text-xs font-semibold text-slate-500">Net Profit (PKR)</div>
+          <div
+            className={`mt-1.5 font-mono tabular-nums text-xl font-extrabold ${
+              heroSeries.netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'
+            }`}
+          >
+            {formatDashMoney(heroSeries.netProfit)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            Gross Profit minus Total Expenses
+          </div>
+        </div>
+      </div>
+
+      {/* SALES PERFORMANCE BREAKDOWN (By Branch | By Counter | By Cashier | By Role) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs">
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+          <div>
+            <h3 className="font-display text-base font-bold text-slate-900">
+              Sales Breakdown
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Performance by branch, counter, cashier &amp; role · {heroSeries.title}
+            </p>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Sales breakdown dimension"
+            className="flex flex-wrap gap-2"
+          >
+            {(
+              [
+                { id: 'branch', label: 'By Branch', Icon: Building2 },
+                { id: 'counter', label: 'By Counter', Icon: Monitor },
+                { id: 'cashier', label: 'By Cashier', Icon: User },
+                { id: 'role', label: 'By Role', Icon: ShieldCheck },
+              ] as const
+            ).map(({ id, label, Icon }) => {
+              const isActive = breakdownTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setBreakdownTab(id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#2563EB] text-white border-[#2563EB] shadow-xs'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {activeBreakdownRows.length === 0 ? (
+          <div className="py-10 px-4 text-center rounded-lg border border-dashed border-slate-200 bg-slate-50/60">
+            <div className="text-sm font-semibold text-slate-600">
+              No completed sales in this period
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              Switch between Daily, Monthly, or Yearly above or complete a sale to view performance metrics.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {/* Compact Horizontal Share Progress Bars */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 rounded-lg bg-slate-50/70 border border-slate-200/80">
+              {activeBreakdownRows.map((row) => (
+                <div key={row.id} className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-semibold text-slate-800 truncate">{row.label}</span>
+                      {breakdownTab === 'cashier' && row.subLabel && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${getRoleBadgeClasses(
+                            row.subLabel
+                          )}`}
+                        >
+                          {row.subLabel}
+                        </span>
+                      )}
+                      {breakdownTab === 'counter' && row.subLabel && (
+                        <span className="text-[11px] text-slate-500 truncate">
+                          · {row.subLabel}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 font-mono tabular-nums shrink-0">
+                      <span className="font-bold text-slate-900">
+                        {formatDashMoney(row.netSales)}
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#2563EB] w-11 text-right">
+                        {row.sharePercent.toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-200/80 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#2563EB] transition-all duration-300"
+                      style={{
+                        width: `${row.sharePercent > 0 ? Math.max(2, row.sharePercent) : 0}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Responsive Breakdown Table */}
+            <div className="w-full overflow-x-auto rounded-lg border border-slate-200">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <th className="py-2.5 px-3 font-semibold">{breakdownNameColumnLabel}</th>
+                    <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">Bills</th>
+                    <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">Items</th>
+                    <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">
+                      Discounts
+                    </th>
+                    <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">
+                      Refunds
+                    </th>
+                    <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">
+                      Net Sales (PKR)
+                    </th>
+                    <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">
+                      Share (%)
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {activeBreakdownRows.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-2 min-w-[140px]">
+                          {breakdownTab === 'role' ? (
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded border text-xs font-semibold ${getRoleBadgeClasses(
+                                row.label
+                              )}`}
+                            >
+                              {row.label}
+                            </span>
+                          ) : (
+                            <>
+                              <span className="font-semibold text-slate-900">{row.label}</span>
+                              {breakdownTab === 'cashier' && row.subLabel && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${getRoleBadgeClasses(
+                                    row.subLabel
+                                  )}`}
+                                >
+                                  {row.subLabel}
+                                </span>
+                              )}
+                              {breakdownTab === 'counter' && row.subLabel && (
+                                <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                                  ({row.subLabel})
+                                </span>
+                              )}
+                              {breakdownTab === 'branch' && row.subLabel && (
+                                <span className="text-[11px] font-mono text-slate-400 whitespace-nowrap">
+                                  {row.subLabel}
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                        {row.invoiceCount}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                        {row.itemsSold}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                        {row.discounts > 0 ? formatDashMoney(row.discounts) : '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-red-600 whitespace-nowrap">
+                        {row.refunds > 0 ? `-${formatDashMoney(row.refunds)}` : '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
+                        {formatDashMoney(row.netSales)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <div className="hidden sm:block w-14 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#2563EB]"
+                              style={{
+                                width: `${row.sharePercent > 0 ? Math.max(4, row.sharePercent) : 0}%`,
+                              }}
+                            />
+                          </div>
+                          <span className="font-semibold text-[#2563EB] w-11 text-right">
+                            {row.sharePercent.toFixed(1)}%
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-50 border-t-2 border-slate-200 font-bold text-slate-900">
+                    <td className="py-2.5 px-3">Total</td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      {salesBreakdowns.totals.invoiceCount}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      {salesBreakdowns.totals.itemsSold}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      {formatDashMoney(salesBreakdowns.totals.discounts)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-red-600 whitespace-nowrap">
+                      {salesBreakdowns.totals.refunds > 0
+                        ? `-${formatDashMoney(salesBreakdowns.totals.refunds)}`
+                        : formatDashMoney(0)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#2563EB] whitespace-nowrap">
+                      {formatDashMoney(salesBreakdowns.totals.netSales)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      {salesBreakdowns.totals.netSales > 0 ? '100.0%' : '0.0%'}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* ROW 2: PERIODIC REPORTS HEADER BAR */}
       <div className="bg-white border border-slate-200 rounded-xl px-3.5 lg:px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-2.5 lg:gap-3">
@@ -800,6 +1151,28 @@ export const DashboardModule: React.FC = () => {
               <div className="text-[11px] text-slate-500">Margin %</div>
               <div className="font-mono tabular-nums text-sm font-bold text-slate-900">
                 {periodicSummary.marginPct.toFixed(1)}%
+              </div>
+            </div>
+            <div className="p-2 rounded-lg bg-amber-50/60 border border-amber-200">
+              <div className="text-[11px] text-amber-800">Total Expenses</div>
+              <div className="font-mono tabular-nums text-sm font-bold text-amber-700">
+                {formatDashMoney(periodicSummary.totalExpenses)}
+              </div>
+            </div>
+            <div
+              className={`p-2 rounded-lg border ${
+                periodicSummary.netProfit >= 0
+                  ? 'bg-emerald-50/70 border-emerald-200'
+                  : 'bg-red-50/70 border-red-200'
+              }`}
+            >
+              <div className="text-[11px] text-slate-600">Net Profit</div>
+              <div
+                className={`font-mono tabular-nums text-sm font-bold ${
+                  periodicSummary.netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'
+                }`}
+              >
+                {formatDashMoney(periodicSummary.netProfit)}
               </div>
             </div>
           </div>

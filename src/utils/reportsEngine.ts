@@ -4,6 +4,7 @@ import type {
   CashMovement,
   Category,
   Entity,
+  ExpenseRecord,
   Product,
   StaffMember,
   ZReportArchive,
@@ -31,6 +32,7 @@ export type ReportId =
   | 'sales_hourly_by_groups'
   | 'sales_table_or_order'
   | 'sales_profit_margin'
+  | 'financial_profit_loss'
   | 'sales_unpaid'
   | 'sales_starting_cash'
   | 'sales_voided_items'
@@ -145,7 +147,13 @@ export const REPORT_CATALOG: ReportCatalogItem[] = [
     id: 'sales_profit_margin',
     section: 'Sales',
     title: 'Profit & margin',
-    description: 'Revenue, cost of goods sold (COGS), gross profit, and margin % per product.',
+    description: 'Revenue, cost of goods sold (COGS), gross profit, expenses, and net profit.',
+  },
+  {
+    id: 'financial_profit_loss',
+    section: 'Sales',
+    title: 'Profit & Loss / Financial Summary',
+    description: 'Full P&L statement: Gross Profit minus Salaries, Shop/Godam Rent, Utilities & Other Expenses.',
   },
   {
     id: 'sales_unpaid',
@@ -241,7 +249,7 @@ export interface ReportRow {
 export interface ReportKpi {
   label: string;
   value: string;
-  tone?: 'default' | 'primary' | 'success' | 'warning';
+  tone?: 'default' | 'primary' | 'success' | 'warning' | 'danger';
 }
 
 export interface GeneratedReport {
@@ -267,6 +275,7 @@ export interface ReportDataSources {
   branches: Branch[];
   cashMovements: CashMovement[];
   zReportHistory: ZReportArchive[];
+  expenses?: ExpenseRecord[];
   openingFloat: number;
   shiftStartedAt: string;
   activeRegisterId: string;
@@ -1092,12 +1101,25 @@ export function generateReport(
     const sumCost = roundMoney(list.reduce((s, r) => s + r.cost, 0));
     const sumProfit = roundMoney(sumNet - sumCost);
     const overallMargin = sumNet > 0 ? roundMoney((sumProfit / sumNet) * 100) : 0;
+    const periodExpenses = (src.expenses ?? []).filter((e) =>
+      inDateRange(e.date || e.createdAt, filters.dateFrom, filters.dateTo)
+    );
+    const totalExpenses = roundMoney(
+      periodExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0)
+    );
+    const netProfit = roundMoney(sumProfit - totalExpenses);
     return makeResult(
       [
         { label: 'Net Sales (Ex-Tax)', value: fmtReportMoney(sumNet) },
         { label: 'Total COGS', value: fmtReportMoney(sumCost) },
         { label: 'Gross Profit', value: fmtReportMoney(sumProfit), tone: 'success' },
-        { label: 'Profit Margin %', value: `${overallMargin.toFixed(1)}%`, tone: 'primary' },
+        { label: 'Total Expenses', value: fmtReportMoney(totalExpenses), tone: 'warning' },
+        {
+          label: 'Net Profit',
+          value: fmtReportMoney(netProfit),
+          tone: netProfit >= 0 ? 'success' : 'danger',
+        },
+        { label: 'Gross Margin %', value: `${overallMargin.toFixed(1)}%`, tone: 'primary' },
       ],
       [
         { key: 'sku', label: 'Code' },
@@ -1117,6 +1139,179 @@ export function generateReport(
         cost: sumCost,
         profit: sumProfit,
         margin: overallMargin,
+      }
+    );
+  }
+
+  // 16b. Profit & Loss / Financial Summary (Gross Profit minus categorized Shop Expenses = Net Profit)
+  if (reportId === 'financial_profit_loss') {
+    const grossSalesExTax = roundMoney(
+      salesDocs.reduce((sum, d) => sum + (d.grandTotal - d.taxTotal), 0)
+    );
+    const refundsExTax = roundMoney(
+      refundDocs.reduce((sum, d) => sum + (d.grandTotal - d.taxTotal), 0)
+    );
+    const netSalesExTax = roundMoney(grossSalesExTax - refundsExTax);
+    const salesCogs = roundMoney(salesDocs.reduce((sum, d) => sum + (d.totalCost || 0), 0));
+    const refundCogs = roundMoney(refundDocs.reduce((sum, d) => sum + (d.totalCost || 0), 0));
+    const netCogs = roundMoney(salesCogs - refundCogs);
+    const grossProfit = roundMoney(netSalesExTax - netCogs);
+
+    const periodExpenses = (src.expenses ?? []).filter((e) =>
+      inDateRange(e.date || e.createdAt, filters.dateFrom, filters.dateTo)
+    );
+
+    const salariesList = periodExpenses.filter((e) => e.category === 'employee_salary');
+    const rentList = periodExpenses.filter(
+      (e) => e.category === 'shop_rent' || e.category === 'godam_rent'
+    );
+    const utilitiesList = periodExpenses.filter((e) => e.category === 'utilities');
+    const otherList = periodExpenses.filter(
+      (e) =>
+        e.category !== 'employee_salary' &&
+        e.category !== 'shop_rent' &&
+        e.category !== 'godam_rent' &&
+        e.category !== 'utilities'
+    );
+
+    const salariesTotal = roundMoney(salariesList.reduce((s, e) => s + (Number(e.amount) || 0), 0));
+    const rentTotal = roundMoney(rentList.reduce((s, e) => s + (Number(e.amount) || 0), 0));
+    const utilitiesTotal = roundMoney(utilitiesList.reduce((s, e) => s + (Number(e.amount) || 0), 0));
+    const otherTotal = roundMoney(otherList.reduce((s, e) => s + (Number(e.amount) || 0), 0));
+    const totalExpenses = roundMoney(salariesTotal + rentTotal + utilitiesTotal + otherTotal);
+    const netProfit = roundMoney(grossProfit - totalExpenses);
+
+    const pctOfSales = (val: number) =>
+      netSalesExTax > 0 ? roundMoney((val / netSalesExTax) * 100) : 0;
+
+    const rows: ReportRow[] = [
+      {
+        id: 'pnl-sales',
+        cells: {
+          section: 'Revenue',
+          lineItem: 'Gross Sales (Ex-Tax)',
+          count: salesDocs.length,
+          amount: grossSalesExTax,
+          sharePct: pctOfSales(grossSalesExTax),
+        },
+      },
+      {
+        id: 'pnl-refunds',
+        cells: {
+          section: 'Revenue',
+          lineItem: 'Less: Customer Refunds (Ex-Tax)',
+          count: refundDocs.length,
+          amount: -refundsExTax,
+          sharePct: pctOfSales(-refundsExTax),
+        },
+      },
+      {
+        id: 'pnl-cogs',
+        cells: {
+          section: 'Cost of Sales',
+          lineItem: 'Less: Cost of Goods Sold (COGS)',
+          count: salesDocs.length,
+          amount: -netCogs,
+          sharePct: pctOfSales(-netCogs),
+        },
+      },
+      {
+        id: 'pnl-gross-profit',
+        cells: {
+          section: 'Profit',
+          lineItem: 'Gross Profit',
+          count: salesDocs.length,
+          amount: grossProfit,
+          sharePct: pctOfSales(grossProfit),
+        },
+      },
+      {
+        id: 'pnl-exp-salaries',
+        cells: {
+          section: 'Expenses',
+          lineItem: 'Expense — Employee Salaries',
+          count: salariesList.length,
+          amount: -salariesTotal,
+          sharePct: pctOfSales(-salariesTotal),
+        },
+      },
+      {
+        id: 'pnl-exp-rent',
+        cells: {
+          section: 'Expenses',
+          lineItem: 'Expense — Shop & Godam Rent',
+          count: rentList.length,
+          amount: -rentTotal,
+          sharePct: pctOfSales(-rentTotal),
+        },
+      },
+      {
+        id: 'pnl-exp-utilities',
+        cells: {
+          section: 'Expenses',
+          lineItem: 'Expense — Utilities',
+          count: utilitiesList.length,
+          amount: -utilitiesTotal,
+          sharePct: pctOfSales(-utilitiesTotal),
+        },
+      },
+      {
+        id: 'pnl-exp-other',
+        cells: {
+          section: 'Expenses',
+          lineItem: 'Expense — Other (Maintenance, Transport, Misc)',
+          count: otherList.length,
+          amount: -otherTotal,
+          sharePct: pctOfSales(-otherTotal),
+        },
+      },
+      {
+        id: 'pnl-exp-total',
+        cells: {
+          section: 'Expenses',
+          lineItem: 'Total Expenses',
+          count: periodExpenses.length,
+          amount: -totalExpenses,
+          sharePct: pctOfSales(-totalExpenses),
+        },
+      },
+      {
+        id: 'pnl-net-profit',
+        cells: {
+          section: 'Bottom Line',
+          lineItem: 'Net Profit (Gross Profit − Total Expenses)',
+          count: salesDocs.length + periodExpenses.length,
+          amount: netProfit,
+          sharePct: pctOfSales(netProfit),
+        },
+      },
+    ];
+
+    return makeResult(
+      [
+        { label: 'Net Sales (Ex-Tax)', value: fmtReportMoney(netSalesExTax), tone: 'primary' },
+        { label: 'Gross Profit', value: fmtReportMoney(grossProfit), tone: 'success' },
+        { label: 'Total Expenses', value: fmtReportMoney(totalExpenses), tone: 'warning' },
+        {
+          label: 'Net Profit',
+          value: fmtReportMoney(netProfit),
+          tone: netProfit >= 0 ? 'success' : 'danger',
+        },
+      ],
+      [
+        { key: 'section', label: 'Section' },
+        { key: 'lineItem', label: 'Account / Category' },
+        { key: 'count', label: 'Entries', align: 'right', format: 'number' },
+        { key: 'amount', label: 'Amount (PKR)', align: 'right', format: 'money' },
+        { key: 'sharePct', label: '% of Net Sales', align: 'right', format: 'percent' },
+      ],
+      rows,
+      {
+        section: 'NET PROFIT',
+        lineItem: `Gross Profit (${fmtReportMoney(grossProfit)}) − Expenses (${fmtReportMoney(totalExpenses)})`,
+        count: salesDocs.length + periodExpenses.length,
+        amount: netProfit,
+        sharePct: pctOfSales(netProfit),
       }
     );
   }

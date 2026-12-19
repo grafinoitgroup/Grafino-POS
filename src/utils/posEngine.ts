@@ -7,6 +7,7 @@ import type {
   ComboItem,
   ComputedLineItem,
   Discount,
+  DocumentLineItem,
   DocumentType,
   PaymentSplit,
   PriceTier,

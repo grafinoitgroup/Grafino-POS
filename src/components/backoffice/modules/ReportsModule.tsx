@@ -98,6 +98,7 @@ export const ReportsModule: React.FC = () => {
     branches,
     cashMovements,
     zReportHistory,
+    expenses,
     openingFloat,
     shiftStartedAt,
     activeBranch,
@@ -150,6 +151,7 @@ export const ReportsModule: React.FC = () => {
       branches,
       cashMovements,
       zReportHistory,
+      expenses,
       openingFloat,
       shiftStartedAt,
       activeRegisterId: activeRegister.id,
@@ -165,6 +167,7 @@ export const ReportsModule: React.FC = () => {
       branches,
       cashMovements,
       zReportHistory,
+      expenses,
       openingFloat,
       shiftStartedAt,
       activeRegister.id,
@@ -761,7 +764,11 @@ export const ReportsModule: React.FC = () => {
           </div>
 
           {/* KPI Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-2 ${
+              activeGeneratedReport.kpis.length > 4 ? 'lg:grid-cols-3' : 'lg:grid-cols-4'
+            } gap-3`}
+          >
             {activeGeneratedReport.kpis.map((kpi) => (
               <div
                 key={kpi.label}
@@ -776,7 +783,9 @@ export const ReportsModule: React.FC = () => {
                         ? 'text-emerald-700'
                         : kpi.tone === 'warning'
                           ? 'text-amber-700'
-                          : 'text-slate-900'
+                          : kpi.tone === 'danger'
+                            ? 'text-red-600'
+                            : 'text-slate-900'
                   }`}
                 >
                   {kpi.value}

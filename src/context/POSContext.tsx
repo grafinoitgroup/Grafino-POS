@@ -7,12 +7,17 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { getAuth, signInAnonymously } from 'firebase/auth';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import {
   LICENSE_INTERNET_REQUIRED_MESSAGE,
+  MASTER_SHOPS_COLLECTION,
   bootstrapShopDataInClientDb,
   checkOfflineLicensePolicy,
   createPOSDataProvider,
   deductShopAICreditsInMaster,
+  deleteArchivedDocumentsFromClientDb,
+  deleteExpenseFromClientDb,
   disconnectClientFirebase,
   generateUniqueShopCode,
   getActiveClientProjectId,
@@ -23,12 +28,15 @@ import {
   isClientFirebaseConnected,
   isMasterFirebaseConfigured,
   logMasterLicenseEvent,
+  masterDb,
   masterFirebaseConfig,
   normalizeShopCode,
   removeDeviceFromShop,
   resetShopAIMonthlyQuotaInMaster,
+  restoreBackupToClientDb,
   reverifySavedTerminalLicense,
   saveClientBinding,
+  saveExpenseToClientDb,
   signInAdminWithEmail,
   signOutAdmin,
   subscribeMasterLicenseLogs,
@@ -58,7 +66,9 @@ import type {
   Discount,
   DocumentLineItem,
   Entity,
+  ExpenseRecord,
   HeldOrder,
+  InvoicePaymentSplit,
   LicenseAuditLog,
   LicenseStatus,
   ManagementModuleId,
@@ -67,9 +77,11 @@ import type {
   PriceTier,
   Product,
   ProductBatch,
+  ProductVariant,
   Promotion,
   RegisterTerminal,
   SaleTransaction,
+  ShopQuotas,
   StaffMember,
   StoreSettings,
   StoreTenant,
@@ -165,6 +177,272 @@ export interface ToastNotice {
   message: string;
 }
 
+export interface FullShopBackupData {
+  exportedAt: string;
+  shopCode: string;
+  shopName: string;
+  products: Product[];
+  productBatches: ProductBatch[];
+  categories: Category[];
+  entities: Entity[];
+  documents: AroniumDocument[];
+  expenses: ExpenseRecord[];
+  staff: StaffMember[];
+  branches: Branch[];
+  zReports: ZReportArchive[];
+  cashMovements: CashMovement[];
+  promotions: Promotion[];
+  settings: StoreSettings;
+}
+
+export type ParsedBackupType = 'full_backup' | 'archived_invoices';
+
+export interface ParsedBackupCounts {
+  products: number;
+  productBatches: number;
+  categories: number;
+  entities: number;
+  documents: number;
+  expenses: number;
+  staff: number;
+  branches: number;
+  zReports: number;
+  cashMovements: number;
+  promotions: number;
+  settings: number;
+}
+
+export interface ParsedBackupResult {
+  type: ParsedBackupType;
+  exportedAt?: string;
+  shopCode?: string;
+  shopName?: string;
+  counts: ParsedBackupCounts;
+  totalRecords: number;
+  payload: Record<string, Array<Record<string, unknown>>>;
+}
+
+function asObjectArray(value: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (item): item is Record<string, unknown> =>
+      Boolean(item) && typeof item === 'object' && !Array.isArray(item)
+  );
+}
+
+function createEmptyBackupCounts(overrides: Partial<ParsedBackupCounts> = {}): ParsedBackupCounts {
+  return {
+    products: 0,
+    productBatches: 0,
+    categories: 0,
+    entities: 0,
+    documents: 0,
+    expenses: 0,
+    staff: 0,
+    branches: 0,
+    zReports: 0,
+    cashMovements: 0,
+    promotions: 0,
+    settings: 0,
+    ...overrides,
+  };
+}
+
+export function parseBackupJsonFile(rawText: string): ParsedBackupResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('Invalid JSON file. Please select a valid Grafino POS backup (.json) file.');
+  }
+
+  // 1. Bare array of invoices / documents
+  if (Array.isArray(parsed)) {
+    const bareDocs = asObjectArray(parsed);
+    if (bareDocs.length === 0) {
+      throw new Error('This JSON file does not contain any restorable Grafino POS records.');
+    }
+    const counts = createEmptyBackupCounts({ documents: bareDocs.length });
+    return {
+      type: 'archived_invoices',
+      counts,
+      totalRecords: bareDocs.length,
+      payload: { documents: bareDocs },
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Unsupported backup format. Expected a Grafino POS JSON backup object.');
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const shopCode =
+    typeof obj.shopCode === 'string' && obj.shopCode.trim()
+      ? obj.shopCode.trim().toUpperCase()
+      : undefined;
+  const shopName =
+    typeof obj.shopName === 'string' && obj.shopName.trim() ? obj.shopName.trim() : undefined;
+
+  // 2. Archived invoice exports shaped like:
+  //    { archivedAt, shopCode, shopName, olderThanMonths, archivedCount, invoices: [...] }
+  if (Array.isArray(obj.invoices)) {
+    const archivedInvoices = asObjectArray(obj.invoices);
+    if (archivedInvoices.length === 0) {
+      throw new Error('This JSON file does not contain any restorable Grafino POS records.');
+    }
+    const exportedAt =
+      typeof obj.archivedAt === 'string' && obj.archivedAt.trim()
+        ? obj.archivedAt.trim()
+        : typeof obj.exportedAt === 'string' && obj.exportedAt.trim()
+          ? obj.exportedAt.trim()
+          : undefined;
+    const counts = createEmptyBackupCounts({ documents: archivedInvoices.length });
+    return {
+      type: 'archived_invoices',
+      ...(exportedAt ? { exportedAt } : {}),
+      ...(shopCode ? { shopCode } : {}),
+      ...(shopName ? { shopName } : {}),
+      counts,
+      totalRecords: archivedInvoices.length,
+      payload: { documents: archivedInvoices },
+    };
+  }
+
+  const exportedAt =
+    typeof obj.exportedAt === 'string' && obj.exportedAt.trim()
+      ? obj.exportedAt.trim()
+      : typeof obj.archivedAt === 'string' && obj.archivedAt.trim()
+        ? obj.archivedAt.trim()
+        : undefined;
+
+  const productsArr = asObjectArray(obj.products);
+  const batchesArr = asObjectArray(obj.productBatches ?? obj.product_batches);
+  const categoriesArr = asObjectArray(obj.categories);
+  const entitiesArr = asObjectArray(obj.entities);
+  const documentsArr = asObjectArray(obj.documents);
+  const expensesArr = asObjectArray(obj.expenses);
+  const staffArr = asObjectArray(obj.staff);
+  const branchesArr = asObjectArray(obj.branches);
+  const zReportsArr = asObjectArray(obj.zReports ?? obj.z_reports);
+  const cashMovementsArr = asObjectArray(obj.cashMovements ?? obj.cash_movements);
+  const promotionsArr = asObjectArray(obj.promotions);
+
+  let settingsArr: Array<Record<string, unknown>> = [];
+  if (Array.isArray(obj.settings)) {
+    settingsArr = asObjectArray(obj.settings);
+  } else if (obj.settings && typeof obj.settings === 'object') {
+    settingsArr = [obj.settings as Record<string, unknown>];
+  }
+
+  const hasNonDocumentKeys =
+    productsArr.length > 0 ||
+    batchesArr.length > 0 ||
+    categoriesArr.length > 0 ||
+    entitiesArr.length > 0 ||
+    expensesArr.length > 0 ||
+    staffArr.length > 0 ||
+    branchesArr.length > 0 ||
+    zReportsArr.length > 0 ||
+    cashMovementsArr.length > 0 ||
+    promotionsArr.length > 0 ||
+    settingsArr.length > 0;
+
+  const isArchivedInvoicesOnly = documentsArr.length > 0 && !hasNonDocumentKeys;
+
+  const payload: Record<string, Array<Record<string, unknown>>> = {};
+  if (productsArr.length > 0) payload.products = productsArr;
+  if (batchesArr.length > 0) payload.productBatches = batchesArr;
+  if (categoriesArr.length > 0) payload.categories = categoriesArr;
+  if (entitiesArr.length > 0) payload.entities = entitiesArr;
+  if (documentsArr.length > 0) payload.documents = documentsArr;
+  if (expensesArr.length > 0) payload.expenses = expensesArr;
+  if (staffArr.length > 0) payload.staff = staffArr;
+  if (branchesArr.length > 0) payload.branches = branchesArr;
+  if (zReportsArr.length > 0) payload.z_reports = zReportsArr;
+  if (cashMovementsArr.length > 0) payload.cash_movements = cashMovementsArr;
+  if (promotionsArr.length > 0) payload.promotions = promotionsArr;
+  if (settingsArr.length > 0) payload.settings = settingsArr;
+
+  const counts = createEmptyBackupCounts({
+    products: productsArr.length,
+    productBatches: batchesArr.length,
+    categories: categoriesArr.length,
+    entities: entitiesArr.length,
+    documents: documentsArr.length,
+    expenses: expensesArr.length,
+    staff: staffArr.length,
+    branches: branchesArr.length,
+    zReports: zReportsArr.length,
+    cashMovements: cashMovementsArr.length,
+    promotions: promotionsArr.length,
+    settings: settingsArr.length,
+  });
+
+  const totalRecords =
+    counts.products +
+    counts.productBatches +
+    counts.categories +
+    counts.entities +
+    counts.documents +
+    counts.expenses +
+    counts.staff +
+    counts.branches +
+    counts.zReports +
+    counts.cashMovements +
+    counts.promotions +
+    counts.settings;
+
+  if (totalRecords === 0) {
+    throw new Error('This JSON file does not contain any restorable Grafino POS records.');
+  }
+
+  return {
+    type: isArchivedInvoicesOnly ? 'archived_invoices' : 'full_backup',
+    ...(exportedAt ? { exportedAt } : {}),
+    ...(shopCode ? { shopCode } : {}),
+    ...(shopName ? { shopName } : {}),
+    counts,
+    totalRecords,
+    payload,
+  };
+}
+
+function resolveShopPlanQuotas(store?: StoreTenant | null): {
+  planName: string;
+  maxOwners: number;
+  maxCashiers: number;
+  maxDevices: number;
+  maxStorageMB: number;
+} {
+  const planName =
+    typeof store?.planName === 'string' && store.planName.trim()
+      ? store.planName.trim()
+      : 'Starter';
+  const maxOwners =
+    typeof store?.maxOwners === 'number' && Number.isFinite(store.maxOwners) && store.maxOwners >= 1
+      ? Math.floor(store.maxOwners)
+      : 1;
+  const maxCashiers =
+    typeof store?.maxCashiers === 'number' &&
+    Number.isFinite(store.maxCashiers) &&
+    store.maxCashiers >= 0
+      ? Math.floor(store.maxCashiers)
+      : 2;
+  const maxDevices =
+    typeof store?.maxDevices === 'number' &&
+    Number.isFinite(store.maxDevices) &&
+    store.maxDevices >= 1
+      ? Math.floor(store.maxDevices)
+      : 3;
+  const maxStorageMB =
+    typeof store?.maxStorageMB === 'number' &&
+    Number.isFinite(store.maxStorageMB) &&
+    store.maxStorageMB >= 1
+      ? Math.floor(store.maxStorageMB)
+      : 500;
+  return { planName, maxOwners, maxCashiers, maxDevices, maxStorageMB };
+}
+
 interface POSContextValue {
   // Session & Navigation
   authStage: AuthStage;
@@ -176,6 +454,7 @@ interface POSContextValue {
   allBranches: Branch[];
   branches: Branch[];
   activeStoreQuota: StoreQuotaUsage;
+  shopQuotas: ShopQuotas;
   currentDeviceId: string;
   currentDeviceLabel: string;
   activeBranch: Branch;
@@ -232,9 +511,12 @@ interface POSContextValue {
     ownerEmail: string;
     ownerPassword: string;
     ownerPin?: string;
+    planName?: string;
     maxBranches: number;
+    maxOwners?: number;
     maxCashiers: number;
     maxDevices?: number;
+    maxStorageMB?: number;
     licenseStatus?: LicenseStatus;
     clientFirebaseConfig?: ClientFirebaseConfig | null;
   }) => Promise<{ ok: boolean; error?: string; store?: StoreTenant; owner?: StaffMember }>;
@@ -256,9 +538,12 @@ interface POSContextValue {
       ownerName?: string;
       ownerEmail?: string;
       ownerPassword?: string;
+      planName?: string;
       maxBranches?: number;
+      maxOwners?: number;
       maxCashiers?: number;
       maxDevices?: number;
+      maxStorageMB?: number;
       licenseStatus?: LicenseStatus;
       clientFirebaseConfig?: ClientFirebaseConfig | null;
       aiConfig?: AIConfig;
@@ -316,6 +601,7 @@ interface POSContextValue {
   documents: AroniumDocument[];
   sales: SaleTransaction[]; // derived documents where type === '200'
   cashMovements: CashMovement[];
+  expenses: ExpenseRecord[];
   promotions: Promotion[];
   zReportHistory: ZReportArchive[];
   settings: StoreSettings;
@@ -334,12 +620,15 @@ interface POSContextValue {
   cartTotals: CartTotals;
 
   // Cart & Atomic Document Actions
+  pendingVariantProduct: Product | null;
+  setPendingVariantProduct: (product: Product | null) => void;
   addProductToCart: (
     product: Product,
     quantity?: number,
     scannedBarcode?: string,
     packLabel?: string,
-    packMultiplier?: number
+    packMultiplier?: number,
+    variant?: ProductVariant
   ) => void;
   scanBarcode: (rawInput: string) => { ok: boolean; message: string; product?: Product };
   updateLineQuantity: (lineId: string, quantity: number) => void;
@@ -359,6 +648,7 @@ interface POSContextValue {
       dueDate?: string;
       promiseNote?: string;
       customerOverride?: Entity | null;
+      paymentSplits?: InvoicePaymentSplit[];
     }
   ) => Promise<AroniumDocument>;
   createRefundDocument: (params: {
@@ -406,6 +696,17 @@ interface POSContextValue {
     reason: string,
     note?: string
   ) => Promise<void>;
+  addExpense: (
+    data: Omit<ExpenseRecord, 'id' | 'monthKey' | 'createdBy' | 'createdAt' | 'updatedAt'> & {
+      monthKey?: string;
+      createdBy?: string;
+    }
+  ) => Promise<ExpenseRecord | null>;
+  updateExpense: (
+    id: string,
+    data: Partial<Omit<ExpenseRecord, 'id' | 'createdAt'>>
+  ) => Promise<ExpenseRecord | null>;
+  deleteExpense: (id: string) => Promise<void>;
   triggerOpenCashDrawer: () => void;
   zReport: ReturnType<typeof computeZReport>;
   closeShiftAndStartNew: (nextFloat: number, countedCash?: number) => Promise<ZReportArchive>;
@@ -445,6 +746,15 @@ interface POSContextValue {
   deleteStaffMember: (id: string) => Promise<void>;
   saveBranch: (branch: Branch) => Promise<void>;
   saveSettings: (settings: StoreSettings) => Promise<void>;
+  exportFullShopBackup: () => FullShopBackupData;
+  getArchivablePaidInvoices: (olderThanMonths: number) => AroniumDocument[];
+  archiveOldPaidInvoices: (
+    olderThanMonths: number
+  ) => Promise<{ archivedCount: number; archivedDocs: AroniumDocument[] }>;
+  restoreShopBackup: (
+    parsedBackup: ParsedBackupResult,
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<{ restoredCount: number }>;
   seedDemoToFirestore: () => Promise<void>;
   resetDemoCatalog: () => void;
 
@@ -538,6 +848,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [heldOrders, setHeldOrders] = useState<HeldOrder[]>([]);
   const [documents, setDocuments] = useState<AroniumDocument[]>([]);
   const [cashMovements, setCashMovements] = useState<CashMovement[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [zReportHistory, setZReportHistory] = useState<ZReportArchive[]>([]);
   const [allBranches, setAllBranches] = useState<Branch[]>(SEED_BRANCHES);
@@ -552,6 +863,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [priceTier, setPriceTier] = useState<PriceTier>('retail');
   const [taxExempt, setTaxExempt] = useState<boolean>(false);
   const [attachedCustomerId, setAttachedCustomerId] = useState<string | null>(null);
+  const [pendingVariantProduct, setPendingVariantProduct] = useState<Product | null>(null);
 
   // Toast
   const [toast, setToast] = useState<ToastNotice | null>(null);
@@ -812,6 +1124,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setHeldOrders([]);
           setDocuments([]);
           setCashMovements([]);
+          setExpenses([]);
           setPromotions([]);
           setZReportHistory([]);
           setAuthStage('terminal-setup');
@@ -821,20 +1134,29 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const liveCode = normalizeShopCode(shopData.shopCode || shopData.code);
-      setBoundShop(shopData);
+      const liveQuotas = resolveShopPlanQuotas(shopData);
+      const syncedShop: StoreTenant = {
+        ...shopData,
+        planName: liveQuotas.planName,
+        maxOwners: liveQuotas.maxOwners,
+        maxCashiers: liveQuotas.maxCashiers,
+        maxDevices: liveQuotas.maxDevices,
+        maxStorageMB: liveQuotas.maxStorageMB,
+      };
+      setBoundShop(syncedShop);
       setStores((prev) => {
         const matches = (s: StoreTenant) =>
-          s.id === shopData.id || normalizeShopCode(s.shopCode || s.code) === liveCode;
+          s.id === syncedShop.id || normalizeShopCode(s.shopCode || s.code) === liveCode;
         return prev.some(matches)
-          ? prev.map((s) => (matches(s) ? shopData : s))
-          : [shopData, ...prev];
+          ? prev.map((s) => (matches(s) ? syncedShop : s))
+          : [syncedShop, ...prev];
       });
       const saved = getSavedClientBinding();
       if (saved && normalizeShopCode(saved.shopCode) === normalizeShopCode(boundShopCode)) {
         saveClientBinding(
           saved.shopCode,
-          shopData.clientFirebaseConfig ?? saved.clientConfig,
-          shopData
+          syncedShop.clientFirebaseConfig ?? saved.clientConfig,
+          syncedShop
         );
       }
     });
@@ -914,6 +1236,16 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           )
         );
       }),
+      provider.subscribe<ExpenseRecord>('expenses', (items, pending) => {
+        setExpenses(
+          [...items].sort((a, b) => {
+            const dateDiff = (b.date || '').localeCompare(a.date || '');
+            if (dateDiff !== 0) return dateDiff;
+            return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+          })
+        );
+        if (pending) setHasPendingWrites(true);
+      }),
       provider.subscribe<Promotion>('promotions', (items) => {
         setPromotions(items);
       }),
@@ -954,7 +1286,9 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           setActiveCurrencySymbol(DEFAULT_CURRENCY_SYMBOL);
           setSettings(upgraded);
-          void provider.upsert('settings', upgraded);
+          void provider.upsert('settings', upgraded).catch((err) => {
+            console.warn('Settings currency migration cloud sync skipped:', err);
+          });
           return;
         }
         setActiveCurrencySymbol(loaded.currencySymbol || DEFAULT_CURRENCY_SYMBOL);
@@ -1004,10 +1338,29 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Staff list scoped to the active store tenant (with isolated client-DB fallback for bound shops)
   const staff = useMemo(() => {
-    const scoped = allStaff.filter((s) => !s.storeId || s.storeId === activeStore.id);
-    if (scoped.length > 0) return scoped;
-    if (boundShop && allStaff.length > 0) return allStaff;
-    return scoped;
+    const isIsolatedClientDb = Boolean(boundShop) || isClientFirebaseConnected();
+    const rawList = isIsolatedClientDb
+      ? allStaff
+      : allStaff.filter((s) => !s.storeId || s.storeId === activeStore.id);
+
+    const deduped = new Map<string, StaffMember>();
+    for (const member of rawList) {
+      if (!member?.id) continue;
+      const rawRole = String(member.role || 'cashier').trim().toLowerCase();
+      const normalizedRole: StaffMember['role'] =
+        rawRole === 'super_admin' ||
+        rawRole === 'owner' ||
+        rawRole === 'admin' ||
+        rawRole === 'manager' ||
+        rawRole === 'cashier'
+          ? (rawRole as StaffMember['role'])
+          : 'cashier';
+      deduped.set(member.id, {
+        ...member,
+        role: normalizedRole,
+      });
+    }
+    return Array.from(deduped.values());
   }, [allStaff, activeStore.id, boundShop]);
 
   const customers = useMemo(() => entities.filter((e) => e.isCustomer), [entities]);
@@ -1035,10 +1388,66 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ];
   }, [allBranches, activeStore]);
 
-  const activeStoreQuota = useMemo<StoreQuotaUsage>(
-    () => getStoreQuotaUsage(activeStore, allBranches, allStaff),
-    [activeStore, allBranches, allStaff]
-  );
+  const activeStoreQuota = useMemo<StoreQuotaUsage>(() => {
+    const isIsolatedClientDb = Boolean(boundShop) || isClientFirebaseConnected();
+    const normalizedStaff = allStaff.map((s) => ({
+      ...s,
+      storeId: isIsolatedClientDb ? activeStore.id : s.storeId || activeStore.id,
+      role: (String(s.role || 'cashier').trim().toLowerCase() as StaffMember['role']),
+    }));
+    return getStoreQuotaUsage(activeStore, allBranches, normalizedStaff);
+  }, [activeStore, allBranches, allStaff, boundShop]);
+
+  // Lightweight clientDb storage footprint estimator (UTF-8 JSON bytes * 1.25 Firestore index overhead)
+  const estimatedStorageMB = useMemo<number>(() => {
+    try {
+      const json = JSON.stringify({
+        products,
+        productBatches,
+        entities,
+        documents,
+        staff,
+        cashMovements,
+        expenses,
+        zReportHistory,
+      });
+      const byteLength =
+        typeof TextEncoder !== 'undefined'
+          ? new TextEncoder().encode(json).length
+          : json.length;
+      const estimatedBytes = byteLength * 1.25;
+      return Math.round((estimatedBytes / (1024 * 1024)) * 100) / 100;
+    } catch {
+      return 0;
+    }
+  }, [
+    products,
+    productBatches,
+    entities,
+    documents,
+    staff,
+    cashMovements,
+    expenses,
+    zReportHistory,
+  ]);
+
+  const shopQuotas = useMemo<ShopQuotas>(() => {
+    const resolved = resolveShopPlanQuotas(activeStore);
+    return {
+      ...resolved,
+      estimatedStorageMB,
+      isStorageFull: estimatedStorageMB >= resolved.maxStorageMB,
+    };
+  }, [activeStore, estimatedStorageMB]);
+
+  const assertStorageQuotaAvailable = useCallback((): boolean => {
+    if (!shopQuotas.isStorageFull) return true;
+    showToast(
+      'error',
+      `Storage limit reached (${shopQuotas.maxStorageMB} MB). Please contact your POS Administrator to upgrade your storage plan.`
+    );
+    return false;
+  }, [shopQuotas.isStorageFull, shopQuotas.maxStorageMB, showToast]);
 
   const activeBranch = useMemo<Branch>(() => {
     return branches.find((b) => b.id === activeBranchId) ?? branches[0];
@@ -1386,9 +1795,12 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ownerEmail,
       ownerPassword,
       ownerPin,
+      planName,
       maxBranches,
+      maxOwners,
       maxCashiers,
       maxDevices,
+      maxStorageMB,
       licenseStatus = 'active',
       clientFirebaseConfig = null,
     }) => {
@@ -1418,12 +1830,19 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
 
+      const safePlanName =
+        typeof planName === 'string' && planName.trim() ? planName.trim() : 'Starter';
       const safeMaxBranches = Math.max(1, Math.floor(Number(maxBranches) || 1));
-      const safeMaxCashiers = Math.max(0, Math.floor(Number(maxCashiers) || 0));
+      const safeMaxOwners = Math.max(1, Math.floor(Number(maxOwners) || 1));
+      const safeMaxCashiers =
+        typeof maxCashiers === 'number' && Number.isFinite(maxCashiers)
+          ? Math.max(0, Math.floor(maxCashiers))
+          : 2;
       const safeMaxDevices = Math.max(
         1,
-        Math.floor(Number(maxDevices) || Math.max(1, safeMaxCashiers || 2))
+        Math.floor(Number(maxDevices) || 3)
       );
+      const safeMaxStorageMB = Math.max(1, Math.floor(Number(maxStorageMB) || 500));
 
       const storeId = makeId('store');
       // 1 Counter = 1 Cashier: seed 1 initial counter if quota >= 1
@@ -1445,13 +1864,16 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         taxNumber: taxNumber.trim() || `TAX-${storeCode}`,
         ownerName: ownerName.trim(),
         ownerEmail: cleanEmail,
+        planName: safePlanName,
         status,
         licenseStatus,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         maxBranches: safeMaxBranches,
+        maxOwners: safeMaxOwners,
         maxCashiers: safeMaxCashiers,
         maxDevices: safeMaxDevices,
+        maxStorageMB: safeMaxStorageMB,
         registeredDevices: [],
         clientFirebaseConfig: clientFirebaseConfig ?? null,
         registers: defaultRegisters,
@@ -1483,11 +1905,38 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       // 1. Save Shop Tenant & Licensing strictly to MASTER Firebase (`shops/{shopCode}`)
       await upsertMasterShop(newStore);
+      if (masterDb) {
+        try {
+          await setDoc(
+            doc(masterDb, MASTER_SHOPS_COLLECTION, storeCode),
+            {
+              planName: safePlanName,
+              maxOwners: safeMaxOwners,
+              maxCashiers: safeMaxCashiers,
+              maxDevices: safeMaxDevices,
+              maxStorageMB: safeMaxStorageMB,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+        } catch (err) {
+          console.warn('Could not persist extended plan quotas to Master DB:', err);
+        }
+      }
+      setStores((prev) =>
+        prev.some((s) => s.id === newStore.id || normalizeShopCode(s.shopCode || s.code) === storeCode)
+          ? prev.map((s) =>
+              s.id === newStore.id || normalizeShopCode(s.shopCode || s.code) === storeCode
+                ? newStore
+                : s
+            )
+          : [newStore, ...prev]
+      );
       await logMasterLicenseEvent({
         shopCode: storeCode,
         shopName: newStore.name,
         action: 'created',
-        detail: `Provisioned ${storeCode} (${licenseStatus}, ${safeMaxDevices} devices, ${
+        detail: `Provisioned ${storeCode} (${licenseStatus}, ${safePlanName}: ${safeMaxOwners}O/${safeMaxCashiers}C/${safeMaxDevices}D/${safeMaxStorageMB}MB, ${
           clientFirebaseConfig ? `Client Firebase: ${clientFirebaseConfig.projectId}` : 'Local Demo'
         })`,
         actor: adminEmail || 'SuperAdmin',
@@ -1625,6 +2074,28 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const nextStatus: StoreTenant['status'] =
           nextLicenseStatus === 'active' || nextLicenseStatus === 'trial' ? 'active' : 'suspended';
 
+        const existingQuotas = resolveShopPlanQuotas(targetStore);
+        const nextPlanName =
+          updates.planName !== undefined && updates.planName.trim()
+            ? updates.planName.trim()
+            : existingQuotas.planName;
+        const nextMaxOwners =
+          updates.maxOwners !== undefined
+            ? Math.max(1, Math.floor(Number(updates.maxOwners) || 1))
+            : existingQuotas.maxOwners;
+        const nextMaxCashiers =
+          updates.maxCashiers !== undefined
+            ? Math.max(0, Math.floor(Number(updates.maxCashiers) || 0))
+            : existingQuotas.maxCashiers;
+        const nextMaxDevices =
+          updates.maxDevices !== undefined
+            ? Math.max(1, Math.floor(Number(updates.maxDevices) || 1))
+            : existingQuotas.maxDevices;
+        const nextMaxStorageMB =
+          updates.maxStorageMB !== undefined
+            ? Math.max(1, Math.floor(Number(updates.maxStorageMB) || 500))
+            : existingQuotas.maxStorageMB;
+
         const nextStore: StoreTenant = {
           ...targetStore,
           ownerName: updates.ownerName !== undefined ? updates.ownerName.trim() : targetStore.ownerName,
@@ -1632,18 +2103,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updates.ownerEmail !== undefined
               ? updates.ownerEmail.trim().toLowerCase()
               : targetStore.ownerEmail,
+          planName: nextPlanName,
           maxBranches:
             updates.maxBranches !== undefined
               ? Math.max(1, Math.floor(Number(updates.maxBranches) || 1))
               : targetStore.maxBranches,
-          maxCashiers:
-            updates.maxCashiers !== undefined
-              ? Math.max(0, Math.floor(Number(updates.maxCashiers) || 0))
-              : targetStore.maxCashiers,
-          maxDevices:
-            updates.maxDevices !== undefined
-              ? Math.max(1, Math.floor(Number(updates.maxDevices) || 1))
-              : targetStore.maxDevices,
+          maxOwners: nextMaxOwners,
+          maxCashiers: nextMaxCashiers,
+          maxDevices: nextMaxDevices,
+          maxStorageMB: nextMaxStorageMB,
           licenseStatus: nextLicenseStatus,
           status: nextStatus,
           clientFirebaseConfig:
@@ -1657,6 +2125,30 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
 
         await upsertMasterShop(nextStore);
+        const masterDocId = normalizeShopCode(nextStore.shopCode || nextStore.code);
+        if (masterDb && masterDocId) {
+          try {
+            await setDoc(
+              doc(masterDb, MASTER_SHOPS_COLLECTION, masterDocId),
+              {
+                planName: nextPlanName,
+                maxOwners: nextMaxOwners,
+                maxCashiers: nextMaxCashiers,
+                maxDevices: nextMaxDevices,
+                maxStorageMB: nextMaxStorageMB,
+                updatedAt: new Date().toISOString(),
+              },
+              { merge: true }
+            );
+          } catch (err) {
+            console.warn('Could not persist extended plan quotas to Master DB:', err);
+          }
+        }
+
+        setStores((prev) => prev.map((s) => (s.id === storeId ? nextStore : s)));
+        if (boundShop && boundShop.id === storeId) {
+          setBoundShop(nextStore);
+        }
 
         if (updates.ownerPassword !== undefined && !nextStore.clientFirebaseConfig) {
           const ownerRecord = allStaff.find((s) => s.storeId === storeId && s.role === 'owner');
@@ -1677,9 +2169,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updates.licenseStatus && updates.licenseStatus !== targetStore.licenseStatus
               ? 'status_changed'
               : 'updated',
-          detail: `Updated license (${nextLicenseStatus.toUpperCase()}), maxDevices=${
-            nextStore.maxDevices
-          }${
+          detail: `Updated license (${nextLicenseStatus.toUpperCase()}), plan=${nextPlanName} (${nextMaxOwners}O/${nextMaxCashiers}C/${nextMaxDevices}D/${nextMaxStorageMB}MB)${
             nextStore.clientFirebaseConfig
               ? `, Client Firebase=${nextStore.clientFirebaseConfig.projectId}`
               : ', Local Demo'
@@ -1687,9 +2177,9 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           actor: adminEmail || 'SuperAdmin',
         });
 
-        showToast('success', `Saved licensing & Firebase config for "${nextStore.name}"`);
+        showToast('success', `Saved licensing, plan quotas & Firebase config for "${nextStore.name}"`);
       },
-      [stores, allStaff, provider, adminEmail, showToast]
+      [stores, boundShop, allStaff, provider, adminEmail, showToast]
     );
 
   const updateStoreAIConfig: POSContextValue['updateStoreAIConfig'] = useCallback(
@@ -1972,7 +2462,9 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addCounterToBranch: POSContextValue['addCounterToBranch'] = useCallback(
     async (branchId: string, name?: string, code?: string) => {
-      const branch = allBranches.find((b) => b.id === branchId && b.storeId === activeStore.id);
+      const branch =
+        allBranches.find((b) => b.id === branchId && b.storeId === activeStore.id) ??
+        branches.find((b) => b.id === branchId);
       if (!branch) {
         return { ok: false, error: 'Branch not found.' };
       }
@@ -1995,7 +2487,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('success', `Added ${newReg.name} to ${branch.name}`);
       return { ok: true, register: newReg };
     },
-    [allBranches, activeStore, provider, showToast]
+    [allBranches, branches, activeStore, provider, showToast]
   );
 
   const removeCounterFromBranch: POSContextValue['removeCounterFromBranch'] = useCallback(
@@ -2179,8 +2671,25 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       quantity = 1,
       scannedBarcode?: string,
       packLabel?: string,
-      packMultiplier = 1
+      packMultiplier = 1,
+      variant?: ProductVariant
     ) => {
+      let resolvedVariant = variant;
+      if (!resolvedVariant && Array.isArray(product.variants) && product.variants.length > 0) {
+        const cleanScan = scannedBarcode?.trim().toLowerCase();
+        if (cleanScan) {
+          resolvedVariant = product.variants.find(
+            (v) =>
+              (v.barcode && v.barcode.trim().toLowerCase() === cleanScan) ||
+              (v.sku && v.sku.trim().toLowerCase() === cleanScan)
+          );
+        }
+        if (!resolvedVariant) {
+          setPendingVariantProduct(product);
+          return;
+        }
+      }
+
       const safeQty = product.isWeighed ? roundWeight(quantity) : Math.max(1, quantity);
       const clearanceDiscount: Discount | null =
         product.clearanceDiscountPercent && product.clearanceDiscountPercent > 0
@@ -2191,11 +2700,28 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           : null;
 
+      const variantId = resolvedVariant?.id;
+      const variantLabel = resolvedVariant?.label;
+      const lineName = resolvedVariant ? `${product.name} (${resolvedVariant.label})` : product.name;
+      const lineSku = resolvedVariant?.sku?.trim() || product.sku;
+      const lineRetail = resolvedVariant ? resolvedVariant.salePrice : product.retailPrice;
+      const lineWholesale = resolvedVariant ? resolvedVariant.salePrice : product.wholesalePrice;
+      const lineVip = resolvedVariant ? resolvedVariant.salePrice : product.vipPrice;
+      const lineMrp = resolvedVariant
+        ? Math.max(product.mrp || 0, resolvedVariant.salePrice)
+        : product.mrp;
+      const lineCost =
+        resolvedVariant && typeof resolvedVariant.costPrice === 'number'
+          ? resolvedVariant.costPrice
+          : product.costPrice;
+      const lineBarcode = resolvedVariant?.barcode?.trim() || scannedBarcode;
+
       setCartItems((prev) => {
         if (!product.isWeighed && !clearanceDiscount) {
           const existingIndex = prev.findIndex(
             (item) =>
               item.productId === product.id &&
+              (item.variantId ?? '') === (variantId ?? '') &&
               item.discount === null &&
               (item.packLabel ?? '') === (packLabel ?? '')
           );
@@ -2213,22 +2739,23 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const newLine: CartItem = {
           lineId: makeId('line'),
           productId: product.id,
-          sku: product.sku,
-          name: product.name,
+          sku: lineSku,
+          name: lineName,
           categoryId: product.categoryId,
           unit: product.unit,
           isWeighed: product.isWeighed,
           quantity: safeQty,
           packMultiplier,
-          mrp: product.mrp,
-          retailPrice: product.retailPrice,
-          wholesalePrice: product.wholesalePrice,
-          vipPrice: product.vipPrice,
-          costPrice: product.costPrice,
+          mrp: lineMrp,
+          retailPrice: lineRetail,
+          wholesalePrice: lineWholesale,
+          vipPrice: lineVip,
+          costPrice: lineCost,
           taxRate: product.taxRate,
           discount: clearanceDiscount,
-          scannedBarcode,
+          scannedBarcode: lineBarcode,
           packLabel,
+          ...(variantId ? { variantId, variantLabel } : {}),
         };
         setSelectedLineId(newLine.lineId);
         return [newLine, ...prev];
@@ -2239,6 +2766,32 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const scanBarcode = useCallback(
     (rawInput: string) => {
+      const trimmed = rawInput.trim();
+      const normalized = trimmed.toLowerCase();
+      if (normalized) {
+        for (const prod of products) {
+          if (!prod.active || !Array.isArray(prod.variants) || prod.variants.length === 0) continue;
+          const matchedVariant = prod.variants.find(
+            (v) =>
+              (v.barcode && v.barcode.trim().toLowerCase() === normalized) ||
+              (v.sku && v.sku.trim().toLowerCase() === normalized)
+          );
+          if (matchedVariant) {
+            addProductToCart(
+              prod,
+              1,
+              matchedVariant.barcode || trimmed,
+              undefined,
+              1,
+              matchedVariant
+            );
+            const msg = `Added ${prod.name} (${matchedVariant.label})`;
+            showToast('success', msg);
+            return { ok: true, message: msg, product: prod };
+          }
+        }
+      }
+
       const resolution = resolveScannedInput(
         rawInput,
         products,
@@ -2249,9 +2802,18 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!resolution) {
         return {
           ok: false,
-          message: `No matching barcode, SKU, or scale PLU found for "${rawInput.trim()}"`,
+          message: `No matching barcode, SKU, or scale PLU found for "${trimmed}"`,
         };
       }
+      if (Array.isArray(resolution.product.variants) && resolution.product.variants.length > 0) {
+        setPendingVariantProduct(resolution.product);
+        return {
+          ok: true,
+          message: `Select a variant for ${resolution.product.name}`,
+          product: resolution.product,
+        };
+      }
+
       addProductToCart(
         resolution.product,
         resolution.quantity,
@@ -2527,8 +3089,14 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         dueDate?: string;
         promiseNote?: string;
         customerOverride?: Entity | null;
+        paymentSplits?: InvoicePaymentSplit[];
       }
     ): Promise<AroniumDocument> => {
+      if (!assertStorageQuotaAvailable()) {
+        throw new Error(
+          `Storage limit reached (${shopQuotas.maxStorageMB} MB). Please contact your POS Administrator to upgrade your storage plan.`
+        );
+      }
       const effectiveExempt = overrideTaxExempt ?? taxExempt;
       const finalTotals =
         effectiveExempt === taxExempt
@@ -2538,17 +3106,68 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const effectiveCustomer = options?.customerOverride ?? attachedCustomer;
       const effectiveCustomerId = effectiveCustomer?.id ?? attachedCustomerId;
 
-      const paymentSummary = calculatePaymentSummary(finalTotals.grandTotal, payments);
       const todayIso = getTodayIsoDate();
+      const cleanedInvoiceSplits: InvoicePaymentSplit[] | undefined =
+        options?.paymentSplits && options.paymentSplits.length > 0
+          ? options.paymentSplits
+              .map((s) => ({ method: s.method, amount: roundMoney(s.amount) }))
+              .filter((s) => s.amount > 0.005)
+          : undefined;
 
-      const stampedPayments: PaymentSplit[] = payments.map((p) => ({
+      // Ensure payments array reflects split breakdown accurately so:
+      // - Cash drawer / Z-report only counts the `cash` portion
+      // - Customer Udhar ledger only receives the `udhar` portion
+      const resolvedInputPayments: PaymentSplit[] =
+        payments.length > 0
+          ? payments
+          : (cleanedInvoiceSplits ?? []).map((s, idx) => {
+              const mappedMethod: PaymentMethod =
+                s.method === 'cash'
+                  ? 'cash'
+                  : s.method === 'card'
+                    ? 'card'
+                    : s.method === 'easypaisa_jazzcash'
+                      ? 'mobile'
+                      : s.method === 'bank'
+                        ? 'bank_transfer'
+                        : 'credit';
+              const mappedLabel =
+                s.method === 'cash'
+                  ? 'Cash'
+                  : s.method === 'card'
+                    ? 'Card'
+                    : s.method === 'easypaisa_jazzcash'
+                      ? 'EasyPaisa / JazzCash'
+                      : s.method === 'bank'
+                        ? 'Bank Transfer'
+                        : 'Credit / Udhar';
+              return {
+                id: `split-${Date.now()}-${idx}`,
+                method: mappedMethod,
+                label: mappedLabel,
+                amount: s.amount,
+                date: todayIso,
+              };
+            });
+
+      const paymentSummary = calculatePaymentSummary(finalTotals.grandTotal, resolvedInputPayments);
+
+      const stampedPayments: PaymentSplit[] = resolvedInputPayments.map((p) => ({
         ...p,
         date: p.date || todayIso,
       }));
 
-      const creditCharged = roundMoney(
-        stampedPayments.filter((p) => p.method === 'credit').reduce((sum, p) => sum + p.amount, 0)
-      );
+      const creditCharged = cleanedInvoiceSplits
+        ? roundMoney(
+            cleanedInvoiceSplits
+              .filter((s) => s.method === 'udhar')
+              .reduce((sum, s) => sum + s.amount, 0)
+          )
+        : roundMoney(
+            stampedPayments
+              .filter((p) => p.method === 'credit')
+              .reduce((sum, p) => sum + p.amount, 0)
+          );
       const nonCreditCollected = roundMoney(
         stampedPayments.filter((p) => p.method !== 'credit').reduce((sum, p) => sum + p.amount, 0)
       );
@@ -2606,6 +3225,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         totalCost: finalTotals.totalCost,
         grossProfit: finalTotals.grossProfit,
         payments: stampedPayments,
+        ...(cleanedInvoiceSplits ? { paymentSplits: cleanedInvoiceSplits } : {}),
         totalPaid:
           creditCharged > 0.005
             ? roundMoney(Math.min(finalTotals.grandTotal, nonCreditCollected))
@@ -2650,12 +3270,19 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       provider,
       clearCart,
       showToast,
+      assertStorageQuotaAvailable,
+      shopQuotas.maxStorageMB,
     ]
   );
 
   // --- Atomic Refund (`220-XXXXX`) ---
   const createRefundDocument: POSContextValue['createRefundDocument'] = useCallback(
     async ({ originalSale, returnedLines, refundMethod, supervisor, reason }) => {
+      if (!assertStorageQuotaAvailable()) {
+        throw new Error(
+          `Storage limit reached (${shopQuotas.maxStorageMB} MB). Please contact your POS Administrator to upgrade your storage plan.`
+        );
+      }
       const validLines = returnedLines.filter((r) => r.returnQty > 0);
       const refundDocLines: DocumentLineItem[] = validLines.map(({ line, returnQty, restockUndamaged }) => {
         const ratio = line.quantity > 0 ? returnQty / line.quantity : 0;
@@ -2690,6 +3317,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           productId: r.line.productId,
           quantity: r.returnQty,
           isWeighed: r.line.isWeighed,
+          ...(r.line.variantId ? { variantId: r.line.variantId } : {}),
         }));
 
       setActiveTerminalPrefix(terminalShortCode);
@@ -2748,12 +3376,26 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       return docItem;
     },
-    [activeBranch, activeRegister, terminalShortCode, activeCashier, provider, showToast]
+    [
+      activeBranch,
+      activeRegister,
+      terminalShortCode,
+      activeCashier,
+      provider,
+      showToast,
+      assertStorageQuotaAvailable,
+      shopQuotas.maxStorageMB,
+    ]
   );
 
   // --- Atomic Supplier Purchase / GRN (`100-XXXXX`) ---
   const createPurchaseGRN: POSContextValue['createPurchaseGRN'] = useCallback(
     async ({ supplierId, supplierName, note, lines }) => {
+      if (!assertStorageQuotaAvailable()) {
+        throw new Error(
+          `Storage limit reached (${shopQuotas.maxStorageMB} MB). Please contact your POS Administrator to upgrade your storage plan.`
+        );
+      }
       const docLines: DocumentLineItem[] = lines.map((l) => {
         const lineTotal = roundMoney(l.costPrice * l.quantity);
         return {
@@ -2838,12 +3480,26 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('success', `GRN ${docItem.documentNumber} posted · Stock & batches updated`);
       return docItem;
     },
-    [activeBranch, activeRegister, terminalShortCode, activeCashier, provider, showToast]
+    [
+      activeBranch,
+      activeRegister,
+      terminalShortCode,
+      activeCashier,
+      provider,
+      showToast,
+      assertStorageQuotaAvailable,
+      shopQuotas.maxStorageMB,
+    ]
   );
 
   // --- Atomic Inventory Count (`300-XXXXX`) ---
   const createInventoryCount: POSContextValue['createInventoryCount'] = useCallback(
     async ({ note, counts }) => {
+      if (!assertStorageQuotaAvailable()) {
+        throw new Error(
+          `Storage limit reached (${shopQuotas.maxStorageMB} MB). Please contact your POS Administrator to upgrade your storage plan.`
+        );
+      }
       const docLines: DocumentLineItem[] = counts.map(({ product, countedQty }) => {
         const variance = roundWeight(countedQty - product.stockQty);
         const varianceCost = roundMoney(variance * product.costPrice);
@@ -2925,12 +3581,26 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('success', `Inventory Count ${docItem.documentNumber} reconciled`);
       return docItem;
     },
-    [activeBranch, activeRegister, terminalShortCode, activeCashier, provider, showToast]
+    [
+      activeBranch,
+      activeRegister,
+      terminalShortCode,
+      activeCashier,
+      provider,
+      showToast,
+      assertStorageQuotaAvailable,
+      shopQuotas.maxStorageMB,
+    ]
   );
 
   // --- Atomic Loss & Damage (`400-XXXXX`) ---
   const createLossDamage: POSContextValue['createLossDamage'] = useCallback(
     async ({ note, entries }) => {
+      if (!assertStorageQuotaAvailable()) {
+        throw new Error(
+          `Storage limit reached (${shopQuotas.maxStorageMB} MB). Please contact your POS Administrator to upgrade your storage plan.`
+        );
+      }
       const docLines: DocumentLineItem[] = entries.map(({ product, quantity }) => {
         const lineCost = roundMoney(quantity * product.costPrice);
         return {
@@ -3009,7 +3679,16 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('warning', `Loss & Damage ${docItem.documentNumber} recorded`);
       return docItem;
     },
-    [activeBranch, activeRegister, terminalShortCode, activeCashier, provider, showToast]
+    [
+      activeBranch,
+      activeRegister,
+      terminalShortCode,
+      activeCashier,
+      provider,
+      showToast,
+      assertStorageQuotaAvailable,
+      shopQuotas.maxStorageMB,
+    ]
   );
 
   // --- Cash Drawer & Shift ---
@@ -3034,6 +3713,99 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
     },
     [activeBranch.id, activeRegister.id, activeCashier, provider, showToast]
+  );
+
+  // --- Operating Expenses (Client DB only) ---
+  const addExpense = useCallback(
+    async (
+      data: Omit<ExpenseRecord, 'id' | 'monthKey' | 'createdBy' | 'createdAt' | 'updatedAt'> & {
+        monthKey?: string;
+        createdBy?: string;
+      }
+    ): Promise<ExpenseRecord | null> => {
+      if (!assertStorageQuotaAvailable()) {
+        return null;
+      }
+      const safeDate = data.date?.trim() || getTodayIsoDate();
+      const safeMonthKey = data.monthKey?.trim() || safeDate.slice(0, 7);
+      const record: ExpenseRecord = {
+        id: generateUniqueDocumentId(),
+        category: data.category,
+        title: data.title.trim(),
+        amount: roundMoney(Math.max(0, Number(data.amount) || 0)),
+        date: safeDate,
+        monthKey: safeMonthKey,
+        paymentMethod: data.paymentMethod,
+        staffId: data.staffId?.trim() || undefined,
+        staffName: data.staffName?.trim() || undefined,
+        branchId: data.branchId?.trim() || activeBranch.id,
+        referenceNo: data.referenceNo?.trim() || undefined,
+        notes: data.notes?.trim() || undefined,
+        createdBy: data.createdBy?.trim() || activeCashier?.name || 'Admin',
+        createdAt: new Date().toISOString(),
+      };
+      await saveExpenseToClientDb(record, provider.namespace, provider.mode === 'firebase');
+      showToast('success', `Expense recorded: ${record.title} (${formatMoney(record.amount)})`);
+      return record;
+    },
+    [assertStorageQuotaAvailable, activeBranch.id, activeCashier, provider, showToast]
+  );
+
+  const updateExpense = useCallback(
+    async (
+      id: string,
+      data: Partial<Omit<ExpenseRecord, 'id' | 'createdAt'>>
+    ): Promise<ExpenseRecord | null> => {
+      const existing = expenses.find((e) => e.id === id);
+      if (!existing) {
+        showToast('error', 'Expense record not found.');
+        return null;
+      }
+      const nextDate = data.date !== undefined ? data.date.trim() || existing.date : existing.date;
+      const nextMonthKey =
+        data.monthKey !== undefined
+          ? data.monthKey.trim() || nextDate.slice(0, 7)
+          : data.date !== undefined
+            ? nextDate.slice(0, 7)
+            : existing.monthKey;
+      const updated: ExpenseRecord = {
+        ...existing,
+        ...data,
+        id: existing.id,
+        title: data.title !== undefined ? data.title.trim() : existing.title,
+        amount:
+          data.amount !== undefined
+            ? roundMoney(Math.max(0, Number(data.amount) || 0))
+            : existing.amount,
+        date: nextDate,
+        monthKey: nextMonthKey,
+        staffId:
+          data.staffId !== undefined ? data.staffId?.trim() || undefined : existing.staffId,
+        staffName:
+          data.staffName !== undefined ? data.staffName?.trim() || undefined : existing.staffName,
+        branchId:
+          data.branchId !== undefined ? data.branchId?.trim() || undefined : existing.branchId,
+        referenceNo:
+          data.referenceNo !== undefined
+            ? data.referenceNo?.trim() || undefined
+            : existing.referenceNo,
+        notes: data.notes !== undefined ? data.notes?.trim() || undefined : existing.notes,
+        createdAt: existing.createdAt,
+        updatedAt: new Date().toISOString(),
+      };
+      await saveExpenseToClientDb(updated, provider.namespace, provider.mode === 'firebase');
+      showToast('success', `Expense updated: ${updated.title}`);
+      return updated;
+    },
+    [expenses, provider, showToast]
+  );
+
+  const deleteExpense = useCallback(
+    async (id: string): Promise<void> => {
+      await deleteExpenseFromClientDb(id, provider.namespace, provider.mode === 'firebase');
+      showToast('warning', 'Expense deleted.');
+    },
+    [provider, showToast]
   );
 
   const triggerOpenCashDrawer = useCallback(() => {
@@ -3096,6 +3868,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // --- Managed Documents CRUD with Automatic Stock Delta & Payment Sync ---
   const saveManagedDocument: POSContextValue['saveManagedDocument'] = useCallback(
     async (draftDoc, previousDoc = null) => {
+      if (!previousDoc && !assertStorageQuotaAvailable()) {
+        throw new Error(
+          `Storage limit reached (${shopQuotas.maxStorageMB} MB). Please contact your POS Administrator to upgrade your storage plan.`
+        );
+      }
       const docDate = new Date(draftDoc.createdAt || new Date().toISOString());
       let finalNumber = draftDoc.documentNumber?.trim() || '';
       if (!finalNumber || finalNumber.includes('?')) {
@@ -3196,7 +3973,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       return savedDoc;
     },
-    [documents, products, provider, showToast, terminalShortCode]
+    [
+      documents,
+      products,
+      provider,
+      showToast,
+      terminalShortCode,
+      assertStorageQuotaAvailable,
+      shopQuotas.maxStorageMB,
+    ]
   );
 
   const deleteManagedDocument: POSContextValue['deleteManagedDocument'] = useCallback(
@@ -3221,6 +4006,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // --- Back-Office CRUD ---
   const saveProduct = useCallback(
     async (product: Product) => {
+      const isNewProduct = !products.some((p) => p.id === product.id);
+      if (isNewProduct && !assertStorageQuotaAvailable()) return;
       const normalized: Product = {
         ...product,
         stock: product.stockQty,
@@ -3229,7 +4016,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await provider.upsert('products', normalized);
       showToast('success', `Saved product "${normalized.name}"`);
     },
-    [provider, showToast]
+    [products, provider, showToast, assertStorageQuotaAvailable]
   );
 
   const deleteProduct = useCallback(
@@ -3288,6 +4075,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const bulkImportProducts = useCallback(
     async (items: Product[]): Promise<number> => {
       if (items.length === 0) return 0;
+      if (!assertStorageQuotaAvailable()) return 0;
       const dedupById = new Map<string, Product>();
       for (const p of items) {
         const safeStock = p.isWeighed
@@ -3313,7 +4101,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('success', `${AI_DISPLAY_NAME} imported ${count} product(s)`);
       return count;
     },
-    [provider, showToast]
+    [provider, showToast, assertStorageQuotaAvailable]
   );
 
   const saveEntity = useCallback(
@@ -3327,11 +4115,12 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const bulkImportEntities = useCallback(
     async (items: Entity[]): Promise<number> => {
       if (items.length === 0) return 0;
+      if (!assertStorageQuotaAvailable()) return 0;
       const count = await provider.bulkUpsert('entities', items);
       showToast('success', `${AI_DISPLAY_NAME} imported ${count} entity record(s)`);
       return count;
     },
-    [provider, showToast]
+    [provider, showToast, assertStorageQuotaAvailable]
   );
 
   const deleteEntity = useCallback(
@@ -3474,42 +4263,96 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const saveStaffMember: POSContextValue['saveStaffMember'] = useCallback(
     async (member: StaffMember) => {
-      const targetStoreId = member.storeId ?? activeStore.id;
+      const rawRole = String(member.role || 'cashier').trim().toLowerCase();
+      const normalizedRole: StaffMember['role'] =
+        rawRole === 'super_admin' ||
+        rawRole === 'owner' ||
+        rawRole === 'admin' ||
+        rawRole === 'manager' ||
+        rawRole === 'cashier'
+          ? (rawRole as StaffMember['role'])
+          : 'cashier';
+      const resolvedId = member.id?.trim() || makeId(normalizedRole);
+
+      const targetStoreId = member.storeId?.trim() || activeStore.id;
       const targetStore = stores.find((s) => s.id === targetStoreId) ?? activeStore;
-      const existing = allStaff.find((s) => s.id === member.id);
+      const targetQuotas = resolveShopPlanQuotas(targetStore);
+      const isIsolatedClientDb = Boolean(boundShop) || isClientFirebaseConnected();
+      const existing = allStaff.find((s) => s.id === resolvedId);
+      const existingRole = (existing?.role || '').toLowerCase();
+
+      const storeScopedStaff = isIsolatedClientDb
+        ? allStaff
+        : allStaff.filter((s) => !s.storeId || s.storeId === targetStore.id);
+      const isAddingNewOwner =
+        normalizedRole === 'owner' && (!existing || existingRole !== 'owner');
       const isAddingNewCashier =
-        member.role === 'cashier' && (!existing || existing.role !== 'cashier');
+        normalizedRole === 'cashier' && (!existing || existingRole !== 'cashier');
+
+      if (isAddingNewOwner) {
+        const currentOwners = storeScopedStaff.filter(
+          (s) => (s.role || '').toLowerCase() === 'owner'
+        ).length;
+        if (currentOwners >= targetQuotas.maxOwners) {
+          const errMsg = `Your ${targetQuotas.planName} plan allows max ${targetQuotas.maxOwners} owner(s). Contact your POS Administrator to upgrade.`;
+          showToast('warning', errMsg);
+          return { ok: false, error: errMsg };
+        }
+      }
 
       if (isAddingNewCashier) {
-        const check = validateCashierCreationQuota(targetStore, allStaff, 'cashier');
+        const currentCashiers = storeScopedStaff.filter(
+          (s) => (s.role || '').toLowerCase() === 'cashier'
+        ).length;
+        if (currentCashiers >= targetQuotas.maxCashiers) {
+          const errMsg = `Your ${targetQuotas.planName} plan allows max ${targetQuotas.maxCashiers} cashier(s). Contact your POS Administrator to upgrade.`;
+          showToast('warning', errMsg);
+          return { ok: false, error: errMsg };
+        }
+        const normalizedForQuota = storeScopedStaff.map((s) => ({
+          ...s,
+          storeId: targetStore.id,
+          role: (String(s.role || 'cashier').trim().toLowerCase() as StaffMember['role']),
+        }));
+        const check = validateCashierCreationQuota(
+          targetStore,
+          normalizedForQuota,
+          'cashier'
+        );
         if (!check.ok) {
           showToast('warning', check.error);
           return { ok: false, error: check.error };
         }
       }
 
-      let resolvedRegisterId = member.registerId;
-      let resolvedBranchId = member.branchId;
+      const storeBranches = allBranches.filter((b) => b.storeId === targetStore.id);
+      const effectiveBranches = storeBranches.length > 0 ? storeBranches : branches;
+      const defaultBranchId =
+        (activeBranchId && effectiveBranches.some((b) => b.id === activeBranchId)
+          ? activeBranchId
+          : effectiveBranches[0]?.id) || `${targetStore.id}-branch-main`;
 
-      if (member.role === 'cashier') {
+      let resolvedRegisterId = member.registerId?.trim() || undefined;
+      let resolvedBranchId = member.branchId?.trim() || defaultBranchId;
+
+      if (normalizedRole === 'cashier') {
         // Auto-assign first free counter if registerId wasn't explicitly supplied
         if (!resolvedRegisterId) {
-          const storeBranches = allBranches.filter((b) => b.storeId === targetStore.id);
           const preferredBranches = resolvedBranchId
             ? [
-                ...storeBranches.filter((b) => b.id === resolvedBranchId),
-                ...storeBranches.filter((b) => b.id !== resolvedBranchId),
+                ...effectiveBranches.filter((b) => b.id === resolvedBranchId),
+                ...effectiveBranches.filter((b) => b.id !== resolvedBranchId),
               ]
-            : storeBranches;
+            : effectiveBranches;
           for (const br of preferredBranches) {
             const freeReg = br.registers.find(
               (r) =>
                 !allStaff.some(
                   (s) =>
-                    s.storeId === targetStore.id &&
-                    s.role === 'cashier' &&
+                    (!s.storeId || s.storeId === targetStore.id) &&
+                    (s.role || '').toLowerCase() === 'cashier' &&
                     s.registerId === r.id &&
-                    s.id !== member.id
+                    s.id !== resolvedId
                 )
             );
             if (freeReg) {
@@ -3523,8 +4366,12 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const bindingCheck = validateCashierCounterBinding(
           targetStore.id,
           resolvedRegisterId,
-          allStaff,
-          member.id
+          allStaff.map((s) => ({
+            ...s,
+            storeId: isIsolatedClientDb ? targetStore.id : s.storeId || targetStore.id,
+            role: (String(s.role || 'cashier').trim().toLowerCase() as StaffMember['role']),
+          })),
+          resolvedId
         );
         if (!bindingCheck.ok) {
           showToast('warning', bindingCheck.error);
@@ -3535,18 +4382,67 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const prepared = await prepareStaffMemberForStorage(
         {
           ...member,
+          id: resolvedId,
+          name: member.name.trim().slice(0, 145) || 'Unnamed Staff',
+          role: normalizedRole,
           storeId: targetStore.id,
           branchId: resolvedBranchId,
-          registerId: member.role === 'cashier' ? resolvedRegisterId : undefined,
+          registerId: normalizedRole === 'cashier' ? resolvedRegisterId : undefined,
+          active: typeof member.active === 'boolean' ? member.active : true,
+          permissions: member.permissions ?? getDefaultPermissionsForRole(normalizedRole),
         },
         existing
       );
+      const cleanPrepared = JSON.parse(JSON.stringify(prepared)) as StaffMember;
 
-      await provider.upsert('staff', prepared);
-      showToast('success', `Saved staff account "${member.name}"`);
+      const clientFirestore = getClientDb();
+      if (provider.mode === 'firebase' && clientFirestore) {
+        try {
+          try {
+            const clientAuthInstance = getAuth(clientFirestore.app);
+            if (!clientAuthInstance.currentUser) {
+              await signInAnonymously(clientAuthInstance);
+            }
+          } catch {
+            // Proceed to setDoc; Firestore rules will report exact auth/permission failure if needed
+          }
+          await setDoc(doc(clientFirestore, 'staff', cleanPrepared.id), cleanPrepared, {
+            merge: true,
+          });
+        } catch (err) {
+          const errMsg =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Failed to save staff account to Client Firestore.';
+          showToast('error', `Could not save staff account: ${errMsg}`);
+          return { ok: false, error: errMsg };
+        }
+      } else {
+        try {
+          await provider.upsert('staff', cleanPrepared);
+        } catch (err) {
+          const errMsg =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Failed to save staff account.';
+          showToast('error', `Could not save staff account: ${errMsg}`);
+          return { ok: false, error: errMsg };
+        }
+      }
+
+      setAllStaff((prev) => {
+        const deduped = new Map<string, StaffMember>();
+        for (const item of prev) {
+          if (item?.id) deduped.set(item.id, item);
+        }
+        deduped.set(cleanPrepared.id, cleanPrepared);
+        return Array.from(deduped.values());
+      });
+
+      showToast('success', `Saved staff account "${cleanPrepared.name}"`);
       return { ok: true };
     },
-    [allStaff, allBranches, stores, activeStore, provider, showToast]
+    [allStaff, allBranches, branches, activeBranchId, boundShop, stores, activeStore, provider, showToast]
   );
 
   const resetStaffPassword: POSContextValue['resetStaffPassword'] = useCallback(
@@ -3618,6 +4514,294 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [provider, showToast]
   );
 
+  const exportFullShopBackup = useCallback((): FullShopBackupData => {
+    return {
+      exportedAt: new Date().toISOString(),
+      shopCode: boundShopCode || activeStore.shopCode || activeStore.code,
+      shopName: activeStore.name,
+      products,
+      productBatches,
+      categories,
+      entities,
+      documents,
+      expenses,
+      staff,
+      branches,
+      zReports: zReportHistory,
+      cashMovements,
+      promotions,
+      settings,
+    };
+  }, [
+    boundShopCode,
+    activeStore.shopCode,
+    activeStore.code,
+    activeStore.name,
+    products,
+    productBatches,
+    categories,
+    entities,
+    documents,
+    expenses,
+    staff,
+    branches,
+    zReportHistory,
+    cashMovements,
+    promotions,
+    settings,
+  ]);
+
+  const getArchivablePaidInvoices = useCallback(
+    (olderThanMonths: number): AroniumDocument[] => {
+      const months = Math.max(1, Math.floor(olderThanMonths || 6));
+      const cutoff = new Date();
+      cutoff.setMonth(cutoff.getMonth() - months);
+      const cutoffMs = cutoff.getTime();
+      const todayIso = getTodayIsoDate();
+
+      return documents.filter((docItem) => {
+        if (docItem.type !== '200' || docItem.status !== 'completed') return false;
+        const createdMs = new Date(docItem.createdAt).getTime();
+        if (!Number.isFinite(createdMs) || createdMs >= cutoffMs) return false;
+        if (docItem.paidStatus === 'unpaid' || docItem.paidStatus === 'partial') return false;
+        const udharStatus = computeCustomerSaleUdharStatus(docItem, todayIso);
+        if (udharStatus.remainingDue > 0.005) return false;
+        return true;
+      });
+    },
+    [documents]
+  );
+
+  const archiveOldPaidInvoices = useCallback(
+    async (
+      olderThanMonths: number
+    ): Promise<{ archivedCount: number; archivedDocs: AroniumDocument[] }> => {
+      const archivedDocs = getArchivablePaidInvoices(olderThanMonths);
+      if (archivedDocs.length === 0) {
+        return { archivedCount: 0, archivedDocs: [] };
+      }
+
+      const ids = archivedDocs.map((d) => d.id);
+      await deleteArchivedDocumentsFromClientDb(
+        ids,
+        provider.namespace,
+        provider.mode === 'firebase'
+      );
+
+      const idSet = new Set(ids);
+      setDocuments((prev) => prev.filter((d) => !idSet.has(d.id)));
+
+      return {
+        archivedCount: archivedDocs.length,
+        archivedDocs,
+      };
+    },
+    [getArchivablePaidInvoices, provider.namespace, provider.mode]
+  );
+
+  const restoreShopBackup = useCallback(
+    async (
+      parsedBackup: ParsedBackupResult,
+      onProgress?: (done: number, total: number) => void
+    ): Promise<{ restoredCount: number }> => {
+      const normalizedMap: Record<string, Array<Record<string, any>>> = {};
+      const rawPayload = parsedBackup.payload || {};
+
+      const assignCollection = (targetKey: string, items: unknown) => {
+        if (!Array.isArray(items) || items.length === 0) return;
+        normalizedMap[targetKey] = [...(normalizedMap[targetKey] || []), ...items];
+      };
+
+      for (const [key, items] of Object.entries(rawPayload)) {
+        if (key === 'zReports') assignCollection('z_reports', items);
+        else if (key === 'cashMovements') assignCollection('cash_movements', items);
+        else if (key === 'product_batches') assignCollection('productBatches', items);
+        else if (key === 'invoices') assignCollection('documents', items);
+        else assignCollection(key, items);
+      }
+
+      if (Array.isArray(normalizedMap.documents) && normalizedMap.documents.length > 0) {
+        normalizedMap.documents = normalizedMap.documents
+          .filter((docItem) => Boolean(docItem) && typeof docItem === 'object' && !Array.isArray(docItem))
+          .map((docItem, idx) => {
+            const cleanId =
+              typeof docItem.id === 'string' && docItem.id.trim()
+                ? docItem.id.trim()
+                : `restored-documents-${idx + 1}`;
+            const cleanType =
+              typeof docItem.type === 'string' && docItem.type.trim()
+                ? docItem.type.trim().slice(0, 20)
+                : '200';
+            return {
+              ...docItem,
+              id: cleanId,
+              type: cleanType,
+            };
+          });
+      }
+
+      const result = await restoreBackupToClientDb(
+        normalizedMap,
+        onProgress,
+        provider.namespace,
+        provider.mode === 'firebase' || isClientFirebaseConnected()
+      );
+
+      if (Array.isArray(normalizedMap.documents) && normalizedMap.documents.length > 0) {
+        const maxSeqByType = new Map<string, number>();
+        for (const docItem of normalizedMap.documents) {
+          const docType =
+            typeof docItem.type === 'string' && docItem.type.trim() ? docItem.type.trim() : '200';
+          const rawNumber =
+            typeof docItem.documentNumber === 'string' && docItem.documentNumber.trim()
+              ? docItem.documentNumber.trim()
+              : typeof docItem.receiptNumber === 'string' && docItem.receiptNumber.trim()
+                ? docItem.receiptNumber.trim()
+                : '';
+          if (!rawNumber) continue;
+
+          const escapedType = docType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const typedMatch = rawNumber.match(new RegExp(`(?:^|-)${escapedType}-(\\d+)$`));
+          const fallbackMatch = !typedMatch ? rawNumber.match(/-(\d+)$/) : null;
+          const seqStr = typedMatch?.[1] ?? fallbackMatch?.[1];
+          if (!seqStr) continue;
+
+          const parsedSeq = Number.parseInt(seqStr, 10);
+          if (!Number.isFinite(parsedSeq) || parsedSeq <= 0 || parsedSeq >= 1_000_000_000) {
+            continue;
+          }
+          const prevMax = maxSeqByType.get(docType) ?? 0;
+          if (parsedSeq > prevMax) {
+            maxSeqByType.set(docType, parsedSeq);
+          }
+        }
+
+        const clientFirestore = getClientDb();
+        if (
+          maxSeqByType.size > 0 &&
+          clientFirestore &&
+          (provider.mode === 'firebase' || isClientFirebaseConnected())
+        ) {
+          try {
+            try {
+              const clientAuthInstance = getAuth(clientFirestore.app);
+              if (!clientAuthInstance.currentUser) {
+                await signInAnonymously(clientAuthInstance);
+              }
+            } catch {
+              // Proceed with existing auth context
+            }
+
+            for (const [docType, restoredMaxSeq] of maxSeqByType.entries()) {
+              const counterRef = doc(clientFirestore, 'counters', `doc_${docType}`);
+              const snap = await getDoc(counterRef);
+              const currentSeq = snap.exists()
+                ? Number((snap.data() as { seq?: number }).seq ?? 0)
+                : 0;
+              const safeCurrentSeq = Number.isFinite(currentSeq) ? currentSeq : 0;
+              if (restoredMaxSeq > safeCurrentSeq) {
+                await setDoc(
+                  counterRef,
+                  { seq: restoredMaxSeq, updatedAt: new Date().toISOString() },
+                  { merge: true }
+                );
+              }
+            }
+          } catch (err) {
+            console.warn('Could not advance document counters after backup restore:', err);
+          }
+        }
+      }
+
+      const mergeById = <T extends { id: string }>(prev: T[], incoming?: Array<Record<string, any>>): T[] => {
+        if (!incoming || incoming.length === 0) return prev;
+        const map = new Map<string, T>();
+        for (const item of prev) map.set(item.id, item);
+        for (const raw of incoming) {
+          if (raw && typeof raw.id === 'string' && raw.id.trim()) {
+            map.set(raw.id, raw as T);
+          }
+        }
+        return Array.from(map.values());
+      };
+
+      if (normalizedMap.products) {
+        setProducts((prev) =>
+          mergeById<Product>(prev, normalizedMap.products).map((p) => ({
+            ...p,
+            vipPrice: typeof p.vipPrice === 'number' ? p.vipPrice : p.wholesalePrice,
+          }))
+        );
+      }
+      if (normalizedMap.productBatches) {
+        setProductBatches((prev) =>
+          mergeById<ProductBatch>(prev, normalizedMap.productBatches).sort((a, b) =>
+            (a.expiryDate || '').localeCompare(b.expiryDate || '')
+          )
+        );
+      }
+      if (normalizedMap.categories) {
+        setCategories((prev) =>
+          mergeById<Category>(prev, normalizedMap.categories).sort(
+            (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)
+          )
+        );
+      }
+      if (normalizedMap.entities) {
+        setEntities((prev) => mergeById<Entity>(prev, normalizedMap.entities));
+      }
+      if (normalizedMap.documents) {
+        setDocuments((prev) =>
+          mergeById<AroniumDocument>(prev, normalizedMap.documents).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          )
+        );
+      }
+      if (normalizedMap.expenses) {
+        setExpenses((prev) =>
+          mergeById<ExpenseRecord>(prev, normalizedMap.expenses).sort((a, b) => {
+            const dateDiff = (b.date || '').localeCompare(a.date || '');
+            if (dateDiff !== 0) return dateDiff;
+            return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+          })
+        );
+      }
+      if (normalizedMap.staff) {
+        setAllStaff((prev) => mergeById<StaffMember>(prev, normalizedMap.staff));
+      }
+      if (normalizedMap.branches) {
+        setAllBranches((prev) => mergeById<Branch>(prev, normalizedMap.branches));
+      }
+      if (normalizedMap.z_reports) {
+        setZReportHistory((prev) =>
+          mergeById<ZReportArchive>(prev, normalizedMap.z_reports).sort(
+            (a, b) => new Date(b.closedAt).getTime() - new Date(a.closedAt).getTime()
+          )
+        );
+      }
+      if (normalizedMap.cash_movements) {
+        setCashMovements((prev) =>
+          mergeById<CashMovement>(prev, normalizedMap.cash_movements).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          )
+        );
+      }
+      if (normalizedMap.promotions) {
+        setPromotions((prev) => mergeById<Promotion>(prev, normalizedMap.promotions));
+      }
+      if (normalizedMap.settings && normalizedMap.settings.length > 0) {
+        const restoredSetting = normalizedMap.settings[0] as StoreSettings;
+        if (restoredSetting && typeof restoredSetting === 'object') {
+          setActiveCurrencySymbol(restoredSetting.currencySymbol || DEFAULT_CURRENCY_SYMBOL);
+          setSettings(restoredSetting);
+        }
+      }
+
+      return result;
+    },
+    [provider.namespace, provider.mode]
+  );
+
   const seedDemoToFirestore = useCallback(async () => {
     const res = await provider.seedDemoDataToDatabase();
     clearCart();
@@ -3645,6 +4829,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     allBranches,
     branches,
     activeStoreQuota,
+    shopQuotas,
     currentDeviceId,
     currentDeviceLabel,
     activeBranch,
@@ -3717,6 +4902,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     documents,
     sales,
     cashMovements,
+    expenses,
     promotions,
     zReportHistory,
     settings,
@@ -3731,6 +4917,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     attachedCustomerId,
     attachedCustomer,
     cartTotals,
+    pendingVariantProduct,
+    setPendingVariantProduct,
     addProductToCart,
     scanBarcode,
     updateLineQuantity,
@@ -3752,6 +4940,9 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deleteManagedDocument,
     clearCart,
     recordCashMovement,
+    addExpense,
+    updateExpense,
+    deleteExpense,
     triggerOpenCashDrawer,
     zReport,
     closeShiftAndStartNew,
@@ -3775,6 +4966,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deleteStaffMember,
     saveBranch,
     saveSettings,
+    exportFullShopBackup,
+    getArchivablePaidInvoices,
+    archiveOldPaidInvoices,
+    restoreShopBackup,
     seedDemoToFirestore,
     resetDemoCatalog,
     toast,

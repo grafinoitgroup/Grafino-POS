@@ -1,4 +1,4 @@
-import type { AroniumDocument, Category } from '../types/pos';
+import type { AroniumDocument, Branch, Category, ExpenseRecord, StaffMember } from '../types/pos';
 import { roundMoney, roundWeight } from './posEngine';
 
 export type HeroSalesMode = 'daily' | 'monthly' | 'yearly';
@@ -22,6 +22,8 @@ export interface HeroSalesSeries {
   points: SalesChartPoint[];
   totalSales: number;
   totalProfit: number;
+  totalExpenses: number;
+  netProfit: number;
   receiptCount: number;
   topPerformerLabel: string;
   topPerformerMetricTitle: string;
@@ -33,6 +35,8 @@ export interface PeriodicDashboardSummary {
   grossRevenue: number;
   refundsTotal: number;
   grossProfit: number;
+  totalExpenses: number;
+  netProfit: number;
   marginPct: number;
   receiptCount: number;
   avgBasket: number;
@@ -146,13 +150,60 @@ export function filterDocumentsByDateRange(
   });
 }
 
+export function filterExpensesByDateRange(
+  expenses: ExpenseRecord[],
+  startDateStr: string,
+  endDateStr: string
+): ExpenseRecord[] {
+  return expenses.filter((exp) => {
+    const day = exp.date && exp.date.length >= 10
+      ? exp.date.slice(0, 10)
+      : toLocalDateString(new Date(exp.createdAt));
+    if (startDateStr && day < startDateStr) return false;
+    if (endDateStr && day > endDateStr) return false;
+    return true;
+  });
+}
+
+export function getHeroModeDateRange(
+  mode: HeroSalesMode,
+  anchorDate: Date = new Date()
+): { start: string; end: string } {
+  const year = anchorDate.getFullYear();
+  const month = anchorDate.getMonth();
+  if (mode === 'daily') {
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const mm = String(month + 1).padStart(2, '0');
+    return {
+      start: `${year}-${mm}-01`,
+      end: `${year}-${mm}-${String(daysInMonth).padStart(2, '0')}`,
+    };
+  }
+  if (mode === 'monthly') {
+    return {
+      start: `${year}-01-01`,
+      end: `${year}-12-31`,
+    };
+  }
+  return {
+    start: `${year - 4}-01-01`,
+    end: `${year}-12-31`,
+  };
+}
+
 export function computeHeroSalesSeries(
   documents: AroniumDocument[],
   mode: HeroSalesMode,
-  anchorDate: Date = new Date()
+  anchorDate: Date = new Date(),
+  expenses: ExpenseRecord[] = []
 ): HeroSalesSeries {
   const year = anchorDate.getFullYear();
   const month = anchorDate.getMonth();
+  const heroRange = getHeroModeDateRange(mode, anchorDate);
+  const periodExpenses = filterExpensesByDateRange(expenses, heroRange.start, heroRange.end);
+  const totalExpenses = roundMoney(
+    periodExpenses.reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0)
+  );
 
   if (mode === 'monthly') {
     const points: SalesChartPoint[] = MONTH_SHORT.map((label, idx) => ({
@@ -178,6 +229,7 @@ export function computeHeroSalesSeries(
 
     const totalSales = roundMoney(points.reduce((s, p) => s + p.total, 0));
     const totalProfit = roundMoney(points.reduce((s, p) => s + p.profit, 0));
+    const netProfit = roundMoney(totalProfit - totalExpenses);
     const receiptCount = points.reduce((s, p) => s + p.count, 0);
     const top = [...points].sort((a, b) => b.total - a.total)[0];
 
@@ -189,6 +241,8 @@ export function computeHeroSalesSeries(
       points,
       totalSales,
       totalProfit,
+      totalExpenses,
+      netProfit,
       receiptCount,
       topPerformerMetricTitle: 'Top performing month:',
       topPerformerLabel: top && top.total > 0 ? top.fullLabel : '---',
@@ -224,6 +278,7 @@ export function computeHeroSalesSeries(
 
     const totalSales = roundMoney(points.reduce((s, p) => s + p.total, 0));
     const totalProfit = roundMoney(points.reduce((s, p) => s + p.profit, 0));
+    const netProfit = roundMoney(totalProfit - totalExpenses);
     const receiptCount = points.reduce((s, p) => s + p.count, 0);
     const top = [...points].sort((a, b) => b.total - a.total)[0];
 
@@ -235,6 +290,8 @@ export function computeHeroSalesSeries(
       points,
       totalSales,
       totalProfit,
+      totalExpenses,
+      netProfit,
       receiptCount,
       topPerformerMetricTitle: 'Top performing day:',
       topPerformerLabel: top && top.total > 0 ? top.fullLabel : '---',
@@ -267,6 +324,7 @@ export function computeHeroSalesSeries(
 
   const totalSales = roundMoney(points.reduce((s, p) => s + p.total, 0));
   const totalProfit = roundMoney(points.reduce((s, p) => s + p.profit, 0));
+  const netProfit = roundMoney(totalProfit - totalExpenses);
   const receiptCount = points.reduce((s, p) => s + p.count, 0);
   const top = [...points].sort((a, b) => b.total - a.total)[0];
 
@@ -278,6 +336,8 @@ export function computeHeroSalesSeries(
     points,
     totalSales,
     totalProfit,
+    totalExpenses,
+    netProfit,
     receiptCount,
     topPerformerMetricTitle: 'Top performing year:',
     topPerformerLabel: top && top.total > 0 ? top.label : '---',
@@ -374,7 +434,8 @@ export function computeSecondarySalesSeries(
 
 export function computePeriodicSummary(
   filteredDocuments: AroniumDocument[],
-  categories: Category[]
+  categories: Category[],
+  filteredExpenses: ExpenseRecord[] = []
 ): PeriodicDashboardSummary {
   const sales = filteredDocuments.filter((d) => d.type === '200' && d.status === 'completed');
   const refunds = filteredDocuments.filter((d) => d.type === '220' && d.status === 'completed');
@@ -390,6 +451,10 @@ export function computePeriodicSummary(
       refunds.reduce((s, d) => s + (d.totalCost || 0), 0)
   );
   const grossProfit = roundMoney(totalSales - netTax - totalCost);
+  const totalExpenses = roundMoney(
+    filteredExpenses.reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0)
+  );
+  const netProfit = roundMoney(grossProfit - totalExpenses);
   const marginPct =
     totalSales - netTax > 0 ? roundMoney((grossProfit / (totalSales - netTax)) * 100) : 0;
   const avgBasket = sales.length > 0 ? roundMoney(grossRevenue / sales.length) : 0;
@@ -479,11 +544,288 @@ export function computePeriodicSummary(
     grossRevenue,
     refundsTotal,
     grossProfit,
+    totalExpenses,
+    netProfit,
     marginPct,
     receiptCount: sales.length,
     avgBasket,
     topProducts,
     topProductGroups,
     topCustomers,
+  };
+}
+
+export type SalesBreakdownTab = 'branch' | 'counter' | 'cashier' | 'role';
+
+export interface SalesBreakdownRow {
+  id: string;
+  label: string;
+  subLabel?: string;
+  invoiceCount: number;
+  itemsSold: number;
+  grossSales: number;
+  discounts: number;
+  refunds: number;
+  netSales: number;
+  sharePercent: number;
+}
+
+export interface SalesBreakdownsResult {
+  byBranch: SalesBreakdownRow[];
+  byCounter: SalesBreakdownRow[];
+  byCashier: SalesBreakdownRow[];
+  byRole: SalesBreakdownRow[];
+  totals: {
+    invoiceCount: number;
+    itemsSold: number;
+    grossSales: number;
+    discounts: number;
+    refunds: number;
+    netSales: number;
+  };
+}
+
+type SalesDocWithFallbacks = AroniumDocument & {
+  counterId?: string;
+  terminalId?: string;
+  staffId?: string;
+  createdBy?: string;
+  cashierRole?: string;
+};
+
+interface BreakdownBucket {
+  id: string;
+  label: string;
+  subLabel?: string;
+  invoiceCount: number;
+  itemsSold: number;
+  grossSales: number;
+  discounts: number;
+  refunds: number;
+  netSales: number;
+}
+
+function normalizeRoleKey(rawRole?: string | null): string {
+  const cleaned = (rawRole || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (cleaned === 'owner' || cleaned === 'admin' || cleaned === 'manager' || cleaned === 'cashier') {
+    return cleaned;
+  }
+  if (cleaned === 'super_admin' || cleaned === 'superadmin') {
+    return 'super_admin';
+  }
+  return 'cashier';
+}
+
+function formatRoleLabel(roleKey: string): string {
+  switch (roleKey) {
+    case 'owner':
+      return 'Owner';
+    case 'admin':
+      return 'Admin';
+    case 'manager':
+      return 'Manager';
+    case 'super_admin':
+      return 'Super Admin';
+    case 'cashier':
+    default:
+      return 'Cashier';
+  }
+}
+
+function finalizeBreakdownMap(
+  map: Map<string, BreakdownBucket>,
+  totalNetSales: number
+): SalesBreakdownRow[] {
+  return Array.from(map.values())
+    .map((bucket) => {
+      const netSales = roundMoney(bucket.grossSales - bucket.refunds);
+      const rawShare = totalNetSales > 0 ? (netSales / totalNetSales) * 100 : 0;
+      const sharePercent = Math.max(0, Math.min(100, Math.round(rawShare * 10) / 10));
+      return {
+        id: bucket.id,
+        label: bucket.label,
+        ...(bucket.subLabel ? { subLabel: bucket.subLabel } : {}),
+        invoiceCount: bucket.invoiceCount,
+        itemsSold: roundWeight(bucket.itemsSold),
+        grossSales: roundMoney(bucket.grossSales),
+        discounts: roundMoney(bucket.discounts),
+        refunds: roundMoney(bucket.refunds),
+        netSales,
+        sharePercent,
+      };
+    })
+    .sort((a, b) => {
+      if (b.netSales !== a.netSales) return b.netSales - a.netSales;
+      if (b.invoiceCount !== a.invoiceCount) return b.invoiceCount - a.invoiceCount;
+      return a.label.localeCompare(b.label);
+    });
+}
+
+export function computeSalesBreakdowns(
+  salesDocs: AroniumDocument[],
+  branches: Branch[] = [],
+  staff: StaffMember[] = []
+): SalesBreakdownsResult {
+  const branchById = new Map<string, Branch>();
+  const registerById = new Map<string, { name: string; branchName: string }>();
+
+  for (const branch of branches) {
+    branchById.set(branch.id, branch);
+    for (const reg of branch.registers || []) {
+      registerById.set(reg.id, { name: reg.name, branchName: branch.name });
+    }
+  }
+
+  const staffById = new Map<string, StaffMember>();
+  const staffByName = new Map<string, StaffMember>();
+  for (const member of staff) {
+    staffById.set(member.id, member);
+    const lowerName = member.name?.trim().toLowerCase();
+    if (lowerName && !staffByName.has(lowerName)) {
+      staffByName.set(lowerName, member);
+    }
+  }
+
+  const branchMap = new Map<string, BreakdownBucket>();
+  const counterMap = new Map<string, BreakdownBucket>();
+  const cashierMap = new Map<string, BreakdownBucket>();
+  const roleMap = new Map<string, BreakdownBucket>();
+
+  let totalInvoices = 0;
+  let totalItems = 0;
+  let totalGrossSales = 0;
+  let totalDiscounts = 0;
+  let totalRefunds = 0;
+
+  const accumulate = (
+    targetMap: Map<string, BreakdownBucket>,
+    id: string,
+    label: string,
+    subLabel: string | undefined,
+    deltas: {
+      invoiceCount: number;
+      itemsSold: number;
+      grossSales: number;
+      discounts: number;
+      refunds: number;
+    }
+  ) => {
+    const existing = targetMap.get(id);
+    if (existing) {
+      existing.invoiceCount += deltas.invoiceCount;
+      existing.itemsSold = roundWeight(existing.itemsSold + deltas.itemsSold);
+      existing.grossSales = roundMoney(existing.grossSales + deltas.grossSales);
+      existing.discounts = roundMoney(existing.discounts + deltas.discounts);
+      existing.refunds = roundMoney(existing.refunds + deltas.refunds);
+      existing.netSales = roundMoney(existing.grossSales - existing.refunds);
+      if (!existing.subLabel && subLabel) {
+        existing.subLabel = subLabel;
+      }
+      return;
+    }
+    const grossSales = roundMoney(deltas.grossSales);
+    const refunds = roundMoney(deltas.refunds);
+    targetMap.set(id, {
+      id,
+      label,
+      ...(subLabel ? { subLabel } : {}),
+      invoiceCount: deltas.invoiceCount,
+      itemsSold: roundWeight(deltas.itemsSold),
+      grossSales,
+      discounts: roundMoney(deltas.discounts),
+      refunds,
+      netSales: roundMoney(grossSales - refunds),
+    });
+  };
+
+  for (const rawDoc of salesDocs) {
+    const doc = rawDoc as SalesDocWithFallbacks;
+    // Ignore voided, cancelled, draft, or non-sales/non-refund documents
+    const status = String(doc.status || '').toLowerCase();
+    if (status !== 'completed') continue;
+    if (doc.type !== '200' && doc.type !== '220') continue;
+
+    const isSale = doc.type === '200';
+    const docItemsQty = isSale
+      ? roundWeight(
+          (doc.items || []).reduce((sum, line) => sum + (Number(line.quantity) || 0), 0)
+        )
+      : 0;
+    const docDiscount = isSale
+      ? roundMoney(
+          (Number(doc.itemDiscountsTotal) || 0) +
+            (Number(doc.promoDiscountsTotal) || 0) +
+            (Number(doc.cartDiscountAmount) || 0)
+        )
+      : 0;
+    const docGross = isSale ? roundMoney(Number(doc.grandTotal) || 0) : 0;
+    const docRefund = !isSale ? roundMoney(Math.abs(Number(doc.grandTotal) || 0)) : 0;
+
+    const deltas = {
+      invoiceCount: isSale ? 1 : 0,
+      itemsSold: docItemsQty,
+      grossSales: docGross,
+      discounts: docDiscount,
+      refunds: docRefund,
+    };
+
+    totalInvoices += deltas.invoiceCount;
+    totalItems = roundWeight(totalItems + deltas.itemsSold);
+    totalGrossSales = roundMoney(totalGrossSales + deltas.grossSales);
+    totalDiscounts = roundMoney(totalDiscounts + deltas.discounts);
+    totalRefunds = roundMoney(totalRefunds + deltas.refunds);
+
+    // a) Branch resolution
+    const rawBranchId = (doc.branchId || '').trim();
+    const matchedBranch = rawBranchId ? branchById.get(rawBranchId) : undefined;
+    const branchLabel =
+      matchedBranch?.name?.trim() || doc.branchName?.trim() || 'Main Branch';
+    const branchKey = rawBranchId || `branch:${branchLabel.toLowerCase()}`;
+    const branchSubLabel = matchedBranch?.code?.trim() || undefined;
+    accumulate(branchMap, branchKey, branchLabel, branchSubLabel, deltas);
+
+    // b) Counter (Register) resolution
+    const rawCounterId = (doc.registerId || doc.counterId || doc.terminalId || '').trim();
+    const matchedRegister = rawCounterId ? registerById.get(rawCounterId) : undefined;
+    const counterLabel =
+      matchedRegister?.name?.trim() || doc.registerName?.trim() || 'Counter 1';
+    const counterBranchName = matchedRegister?.branchName?.trim() || branchLabel;
+    const counterKey =
+      rawCounterId || `counter:${branchKey}:${counterLabel.toLowerCase()}`;
+    accumulate(counterMap, counterKey, counterLabel, counterBranchName, deltas);
+
+    // c) Cashier resolution
+    const rawCashierId = (doc.cashierId || doc.staffId || doc.createdBy || '').trim();
+    const rawCashierName = (doc.cashierName || '').trim();
+    const matchedStaff =
+      (rawCashierId ? staffById.get(rawCashierId) : undefined) ||
+      (rawCashierName ? staffByName.get(rawCashierName.toLowerCase()) : undefined);
+    const cashierLabel =
+      matchedStaff?.name?.trim() || rawCashierName || 'Unknown Cashier';
+    const roleKey = normalizeRoleKey(matchedStaff?.role || doc.cashierRole);
+    const roleLabel = formatRoleLabel(roleKey);
+    const cashierKey =
+      matchedStaff?.id || rawCashierId || `cashier:${cashierLabel.toLowerCase()}`;
+    accumulate(cashierMap, cashierKey, cashierLabel, roleLabel, deltas);
+
+    // d) Role aggregation
+    accumulate(roleMap, roleKey, roleLabel, undefined, deltas);
+  }
+
+  const totalNetSales = roundMoney(totalGrossSales - totalRefunds);
+
+  return {
+    byBranch: finalizeBreakdownMap(branchMap, totalNetSales),
+    byCounter: finalizeBreakdownMap(counterMap, totalNetSales),
+    byCashier: finalizeBreakdownMap(cashierMap, totalNetSales),
+    byRole: finalizeBreakdownMap(roleMap, totalNetSales),
+    totals: {
+      invoiceCount: totalInvoices,
+      itemsSold: totalItems,
+      grossSales: totalGrossSales,
+      discounts: totalDiscounts,
+      refunds: totalRefunds,
+      netSales: totalNetSales,
+    },
   };
 }

@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   Tag,
   Users,
+  Wallet,
   Warehouse,
   X,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ import type { ManagementModuleId } from '../../types/pos';
 import { canManageStoreStaff } from '../../utils/posEngine';
 import { DashboardModule } from './modules/DashboardModule';
 import { DocumentsLedgerModule } from './modules/DocumentsLedgerModule';
+import { ExpensesModule } from './modules/ExpensesModule';
 import { ProductsModule } from './modules/ProductsModule';
 import { AIBulkImportModule } from './modules/AIBulkImportModule';
 import { BarcodePrintingModule } from './modules/BarcodePrintingModule';
@@ -38,14 +40,17 @@ import { SettingsModule } from './modules/SettingsModule';
 
 const SIDEBAR_STORAGE_KEY = 'grafino_pos_mgmt_sidebar_collapsed';
 
+type ManagementTabId = ManagementModuleId | 'expenses';
+
 const SIDEBAR_MODULES: Array<{
-  id: ManagementModuleId;
+  id: ManagementTabId;
   label: string;
   ownerAdminOnly?: boolean;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'documents', label: 'Documents & Purchases', icon: FileText },
+  { id: 'expenses', label: 'Expenses', icon: Wallet },
   { id: 'products', label: 'Products', icon: Package },
   { id: 'ai-bulk-import', label: 'AI Bulk Import', icon: Bot },
   { id: 'barcode-labels', label: 'Barcode Labels', icon: Tag },
@@ -78,8 +83,13 @@ export const ManagementView: React.FC = () => {
     }
   });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [expensesTabActive, setExpensesTabActive] = useState(false);
   const [selectedBarcodeProductId, setSelectedBarcodeProductId] = useState<string | null>(null);
   const [barcodeCameFromProducts, setBarcodeCameFromProducts] = useState(false);
+
+  useEffect(() => {
+    setExpensesTabActive(false);
+  }, [activeManagementModule]);
 
   useEffect(() => {
     try {
@@ -90,8 +100,15 @@ export const ManagementView: React.FC = () => {
   }, [isSidebarCollapsed]);
 
   const canManageAdminModules = canManageStoreStaff(activeCashier);
+  const currentTabId: ManagementTabId = expensesTabActive ? 'expenses' : activeManagementModule;
 
-  const handleSelectModule = (id: ManagementModuleId) => {
+  const handleSelectModule = (id: ManagementTabId) => {
+    if (id === 'expenses') {
+      setExpensesTabActive(true);
+      setMobileSidebarOpen(false);
+      return;
+    }
+    setExpensesTabActive(false);
     if (id === 'barcode-labels') {
       setBarcodeCameFromProducts(false);
     }
@@ -100,6 +117,7 @@ export const ManagementView: React.FC = () => {
   };
 
   const handleOpenBarcodePrinterForProduct = (productId: string) => {
+    setExpensesTabActive(false);
     setSelectedBarcodeProductId(productId);
     setBarcodeCameFromProducts(true);
     setActiveManagementModule('barcode-labels');
@@ -107,11 +125,13 @@ export const ManagementView: React.FC = () => {
   };
 
   const renderModule = () => {
-    switch (activeManagementModule) {
+    switch (currentTabId) {
       case 'dashboard':
         return <DashboardModule />;
       case 'documents':
         return <DocumentsLedgerModule />;
+      case 'expenses':
+        return <ExpensesModule />;
       case 'products':
         return <ProductsModule onOpenBarcodePrinter={handleOpenBarcodePrinterForProduct} />;
       case 'ai-bulk-import':
@@ -187,7 +207,7 @@ export const ManagementView: React.FC = () => {
       <nav className="flex-1 overflow-y-auto p-2 space-y-1" aria-label="Back-office modules">
         {SIDEBAR_MODULES.map((item) => {
           const Icon = item.icon;
-          const isActive = activeManagementModule === item.id;
+          const isActive = currentTabId === item.id;
           const isLocked = Boolean(item.ownerAdminOnly && !canManageAdminModules);
           return (
             <button
@@ -354,7 +374,7 @@ export const ManagementView: React.FC = () => {
               <Menu className="w-4 h-4" />
             </button>
             <h1 className="font-display text-sm font-bold text-slate-900 truncate">
-              {SIDEBAR_MODULES.find((m) => m.id === activeManagementModule)?.label ?? 'Management'}
+              {SIDEBAR_MODULES.find((m) => m.id === currentTabId)?.label ?? 'Management'}
             </h1>
             <span className="hidden sm:inline text-xs text-slate-300">|</span>
             <span className="hidden sm:inline text-xs text-slate-500 truncate">

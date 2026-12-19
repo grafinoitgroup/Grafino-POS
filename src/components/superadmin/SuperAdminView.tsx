@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -110,6 +110,58 @@ function getLicenseBadgeStyle(status: LicenseStatus): { dot: string; text: strin
   }
 }
 
+interface ShopPlanPreset {
+  name: string;
+  badge: string;
+  maxOwners: number;
+  maxCashiers: number;
+  maxDevices: number;
+  maxStorageMB: number;
+}
+
+const SHOP_PLAN_PRESETS: ShopPlanPreset[] = [
+  {
+    name: 'Starter',
+    badge: '0.5 GB',
+    maxOwners: 1,
+    maxCashiers: 2,
+    maxDevices: 3,
+    maxStorageMB: 500,
+  },
+  {
+    name: 'Business',
+    badge: '0.8 GB',
+    maxOwners: 2,
+    maxCashiers: 5,
+    maxDevices: 6,
+    maxStorageMB: 800,
+  },
+  {
+    name: 'Full Spark',
+    badge: '1 GB',
+    maxOwners: 3,
+    maxCashiers: 10,
+    maxDevices: 10,
+    maxStorageMB: 1024,
+  },
+];
+
+function matchShopPlanName(
+  maxOwners: number,
+  maxCashiers: number,
+  maxDevices: number,
+  maxStorageMB: number
+): string {
+  const matched = SHOP_PLAN_PRESETS.find(
+    (p) =>
+      p.maxOwners === maxOwners &&
+      p.maxCashiers === maxCashiers &&
+      p.maxDevices === maxDevices &&
+      p.maxStorageMB === maxStorageMB
+  );
+  return matched ? matched.name : 'Custom';
+}
+
 export const SuperAdminView: React.FC = () => {
   const {
     stores,
@@ -139,9 +191,12 @@ export const SuperAdminView: React.FC = () => {
   const [ownerPassword, setOwnerPassword] = useState('');
   const [ownerPin, setOwnerPin] = useState('1234');
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>('active');
+  const [planName, setPlanName] = useState<string>('Starter');
   const [maxBranches, setMaxBranches] = useState<number>(3);
-  const [maxCashiers, setMaxCashiers] = useState<number>(5);
-  const [maxDevices, setMaxDevices] = useState<number>(5);
+  const [maxOwners, setMaxOwners] = useState<number>(1);
+  const [maxCashiers, setMaxCashiers] = useState<number>(2);
+  const [maxDevices, setMaxDevices] = useState<number>(3);
+  const [maxStorageMB, setMaxStorageMB] = useState<number>(500);
   const [clientConfigText, setClientConfigText] = useState('');
   const [testingCreateConn, setTestingCreateConn] = useState(false);
   const [createConnStatus, setCreateConnStatus] = useState<{
@@ -175,9 +230,14 @@ export const SuperAdminView: React.FC = () => {
   const [editOwnerEmail, setEditOwnerEmail] = useState('');
   const [editOwnerPassword, setEditOwnerPassword] = useState('');
   const [editLicenseStatus, setEditLicenseStatus] = useState<LicenseStatus>('active');
+  const [editPlanName, setEditPlanName] = useState<string>('Starter');
   const [editMaxBranches, setEditMaxBranches] = useState<number>(3);
-  const [editMaxCashiers, setEditMaxCashiers] = useState<number>(5);
-  const [editMaxDevices, setEditMaxDevices] = useState<number>(5);
+  const [editMaxOwners, setEditMaxOwners] = useState<number>(1);
+  const [editMaxCashiers, setEditMaxCashiers] = useState<number>(2);
+  const [editMaxDevices, setEditMaxDevices] = useState<number>(3);
+  const [editMaxStorageMB, setEditMaxStorageMB] = useState<number>(500);
+  const [focusQuotasOnOpen, setFocusQuotasOnOpen] = useState(false);
+  const editQuotasSectionRef = useRef<HTMLDivElement | null>(null);
   const [editClientConfigText, setEditClientConfigText] = useState('');
   const [testingEditConn, setTestingEditConn] = useState(false);
   const [editConnStatus, setEditConnStatus] = useState<{ ok: boolean; message: string } | null>(
@@ -219,6 +279,15 @@ export const SuperAdminView: React.FC = () => {
       return !prev.trim() || taken ? generateSecureShopCode(stores) : prev;
     });
   }, [stores]);
+
+  useEffect(() => {
+    if (!editingStoreId || !focusQuotasOnOpen) return;
+    const timer = window.setTimeout(() => {
+      editQuotasSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setFocusQuotasOnOpen(false);
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [editingStoreId, focusQuotasOnOpen]);
 
   const parsedCreateConfig = useMemo(() => {
     if (!clientConfigText.trim()) return null;
@@ -323,9 +392,12 @@ export const SuperAdminView: React.FC = () => {
         ownerEmail,
         ownerPassword,
         ownerPin,
+        planName,
         maxBranches,
+        maxOwners,
         maxCashiers,
         maxDevices,
+        maxStorageMB,
         licenseStatus,
         clientFirebaseConfig,
       });
@@ -353,9 +425,12 @@ export const SuperAdminView: React.FC = () => {
         setOwnerPassword('');
         setOwnerPin('1234');
         setLicenseStatus('active');
+        setPlanName('Starter');
         setMaxBranches(3);
-        setMaxCashiers(5);
-        setMaxDevices(5);
+        setMaxOwners(1);
+        setMaxCashiers(2);
+        setMaxDevices(3);
+        setMaxStorageMB(500);
         setClientConfigText('');
         setCreateConnStatus(null);
       }
@@ -364,18 +439,29 @@ export const SuperAdminView: React.FC = () => {
     }
   };
 
-  const openEditStore = (store: StoreTenant) => {
+  const openEditStore = (store: StoreTenant, scrollToQuotas = false) => {
     const ownerAccount = allStaff.find((u) => u.storeId === store.id && u.role === 'owner');
+    const resolvedOwners = Math.max(1, store.maxOwners ?? 1);
+    const resolvedCashiers = Math.max(0, store.maxCashiers ?? 2);
+    const resolvedDevices = Math.max(1, store.maxDevices ?? 3);
+    const resolvedStorageMB = Math.max(1, store.maxStorageMB ?? 500);
     setEditingStoreId(store.id);
+    setFocusQuotasOnOpen(scrollToQuotas);
     setEditOwnerName(ownerAccount?.name ?? store.ownerName);
     setEditOwnerEmail(ownerAccount?.email ?? store.ownerEmail);
     setEditOwnerPassword(ownerAccount?.password ?? '');
     setEditLicenseStatus(
       store.licenseStatus || (store.status === 'active' ? 'active' : 'suspended')
     );
+    setEditPlanName(
+      store.planName?.trim() ||
+        matchShopPlanName(resolvedOwners, resolvedCashiers, resolvedDevices, resolvedStorageMB)
+    );
     setEditMaxBranches(store.maxBranches || 1);
-    setEditMaxCashiers(store.maxCashiers ?? 0);
-    setEditMaxDevices(store.maxDevices || Math.max(1, store.maxCashiers || 1));
+    setEditMaxOwners(resolvedOwners);
+    setEditMaxCashiers(resolvedCashiers);
+    setEditMaxDevices(resolvedDevices);
+    setEditMaxStorageMB(resolvedStorageMB);
     setEditClientConfigText(
       store.clientFirebaseConfig ? JSON.stringify(store.clientFirebaseConfig, null, 2) : ''
     );
@@ -426,9 +512,12 @@ export const SuperAdminView: React.FC = () => {
         ownerEmail: editOwnerEmail,
         ownerPassword: editOwnerPassword || undefined,
         licenseStatus: editLicenseStatus,
+        planName: editPlanName,
         maxBranches: editMaxBranches,
+        maxOwners: editMaxOwners,
         maxCashiers: editMaxCashiers,
         maxDevices: editMaxDevices,
+        maxStorageMB: editMaxStorageMB,
         clientFirebaseConfig: nextClientConfig,
         aiConfig: nextAIConfig,
       });
@@ -834,31 +923,72 @@ export const SuperAdminView: React.FC = () => {
                 </div>
               </div>
 
-              {/* 3. Quotas */}
+              {/* 3. Subscription Plan & Quotas */}
               <div className="pt-3 border-t border-slate-200 space-y-3">
-                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-700">
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#2563EB]" />
-                  <span>3. Quotas (Branches, Cashiers & Devices)</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#2563EB]" />
+                    <span>3. Subscription Plan &amp; Quotas</span>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10px] font-bold text-[#1D4ED8]">
+                    {planName} Plan
+                  </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-3 gap-1.5">
+                  {SHOP_PLAN_PRESETS.map((preset) => {
+                    const isSelected =
+                      planName === preset.name &&
+                      maxOwners === preset.maxOwners &&
+                      maxCashiers === preset.maxCashiers &&
+                      maxDevices === preset.maxDevices &&
+                      maxStorageMB === preset.maxStorageMB;
+                    return (
+                      <button
+                        key={preset.name}
+                        type="button"
+                        onClick={() => {
+                          setPlanName(preset.name);
+                          setMaxOwners(preset.maxOwners);
+                          setMaxCashiers(preset.maxCashiers);
+                          setMaxDevices(preset.maxDevices);
+                          setMaxStorageMB(preset.maxStorageMB);
+                        }}
+                        className={`px-2 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-blue-50 border-[#2563EB] text-[#1D4ED8]'
+                            : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold leading-tight">{preset.name}</div>
+                        <div className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
+                          {preset.badge} · {preset.maxOwners}O/{preset.maxCashiers}C/{preset.maxDevices}D
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label
-                      htmlFor="create-max-branches"
+                      htmlFor="create-max-owners"
                       className="block text-[11px] font-semibold text-slate-700 mb-1"
                     >
-                      Max Branches
+                      Max Owners
                     </label>
                     <input
-                      id="create-max-branches"
+                      id="create-max-owners"
                       type="number"
                       min={1}
-                      max={100}
+                      max={50}
                       required
-                      value={maxBranches}
-                      onChange={(e) =>
-                        setMaxBranches(Math.max(1, Number.parseInt(e.target.value, 10) || 1))
-                      }
+                      value={maxOwners}
+                      onChange={(e) => {
+                        const val = Math.max(1, Number.parseInt(e.target.value, 10) || 1);
+                        setMaxOwners(val);
+                        setPlanName(matchShopPlanName(val, maxCashiers, maxDevices, maxStorageMB));
+                      }}
                       className="w-full h-10 px-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
@@ -876,9 +1006,11 @@ export const SuperAdminView: React.FC = () => {
                       max={500}
                       required
                       value={maxCashiers}
-                      onChange={(e) =>
-                        setMaxCashiers(Math.max(0, Number.parseInt(e.target.value, 10) || 0))
-                      }
+                      onChange={(e) => {
+                        const val = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                        setMaxCashiers(val);
+                        setPlanName(matchShopPlanName(maxOwners, val, maxDevices, maxStorageMB));
+                      }}
                       className="w-full h-10 px-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
@@ -896,12 +1028,57 @@ export const SuperAdminView: React.FC = () => {
                       max={500}
                       required
                       value={maxDevices}
-                      onChange={(e) =>
-                        setMaxDevices(Math.max(1, Number.parseInt(e.target.value, 10) || 1))
-                      }
+                      onChange={(e) => {
+                        const val = Math.max(1, Number.parseInt(e.target.value, 10) || 1);
+                        setMaxDevices(val);
+                        setPlanName(matchShopPlanName(maxOwners, maxCashiers, val, maxStorageMB));
+                      }}
                       className="w-full h-10 px-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
+                  <div>
+                    <label
+                      htmlFor="create-max-storage"
+                      className="block text-[11px] font-semibold text-slate-700 mb-1"
+                    >
+                      Max Storage (MB)
+                    </label>
+                    <input
+                      id="create-max-storage"
+                      type="number"
+                      min={10}
+                      max={50000}
+                      required
+                      value={maxStorageMB}
+                      onChange={(e) => {
+                        const val = Math.max(10, Number.parseInt(e.target.value, 10) || 500);
+                        setMaxStorageMB(val);
+                        setPlanName(matchShopPlanName(maxOwners, maxCashiers, maxDevices, val));
+                      }}
+                      className="w-full h-10 px-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="create-max-branches"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
+                    Max Branches
+                  </label>
+                  <input
+                    id="create-max-branches"
+                    type="number"
+                    min={1}
+                    max={100}
+                    required
+                    value={maxBranches}
+                    onChange={(e) =>
+                      setMaxBranches(Math.max(1, Number.parseInt(e.target.value, 10) || 1))
+                    }
+                    className="w-full h-10 px-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                  />
                 </div>
               </div>
 
@@ -1027,7 +1204,18 @@ export const SuperAdminView: React.FC = () => {
                       const quota = getStoreQuotaUsage(store, allBranches, allStaff);
                       const regDevices = store.registeredDevices ?? [];
                       const activeDeviceCount = regDevices.filter((d) => !d.blocked).length;
-                      const maxDev = store.maxDevices || Math.max(1, store.maxCashiers || 1);
+                      const storeMaxOwners = Math.max(1, store.maxOwners ?? 1);
+                      const storeMaxCashiers = Math.max(0, store.maxCashiers ?? 2);
+                      const maxDev = Math.max(1, store.maxDevices ?? 3);
+                      const storeMaxStorageMB = Math.max(1, store.maxStorageMB ?? 500);
+                      const storePlanName =
+                        store.planName?.trim() ||
+                        matchShopPlanName(
+                          storeMaxOwners,
+                          storeMaxCashiers,
+                          maxDev,
+                          storeMaxStorageMB
+                        );
                       const devPct = Math.min(100, Math.round((activeDeviceCount / maxDev) * 100));
 
                       return (
@@ -1112,8 +1300,14 @@ export const SuperAdminView: React.FC = () => {
                             )}
                           </td>
 
-                          <td className="py-3.5 px-3 align-top w-[170px] whitespace-nowrap">
+                          <td className="py-3.5 px-3 align-top w-[210px] whitespace-nowrap">
                             <div className="space-y-2 text-xs">
+                              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-800 tabular-nums">
+                                <span>
+                                  {storePlanName} | {storeMaxOwners}O / {storeMaxCashiers}C / {maxDev}D | {storeMaxStorageMB} MB
+                                </span>
+                              </div>
+
                               <div>
                                 <div className="flex items-center justify-between tabular-nums">
                                   <span className="text-slate-600 font-medium">Devices</span>
@@ -1137,7 +1331,7 @@ export const SuperAdminView: React.FC = () => {
 
                               <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
                                 <span>Branches: {quota.maxBranches} max</span>
-                                <span>Cashiers: {quota.maxCashiers}</span>
+                                <span>Owners: {storeMaxOwners}</span>
                               </div>
 
                               {/* Live Grafino AI 2.0 Usage Badge */}
@@ -1181,11 +1375,19 @@ export const SuperAdminView: React.FC = () => {
                               </button>
                               <button
                                 type="button"
+                                onClick={() => openEditStore(store, true)}
+                                className="h-8 px-2.5 rounded-md border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
+                              >
+                                <SlidersHorizontal className="w-3 h-3" />
+                                <span>Upgrade / Edit Quotas</span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => setQuotaModalStoreId(store.id)}
                                 className="h-8 px-2.5 rounded-md border border-blue-200 bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
                               >
                                 <Plus className="w-3 h-3" />
-                                <span>Increase Quota</span>
+                                <span>Increase AI Quota</span>
                               </button>
                               <button
                                 type="button"
@@ -1193,7 +1395,7 @@ export const SuperAdminView: React.FC = () => {
                                 className="h-8 px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
                               >
                                 <Edit3 className="w-3 h-3" />
-                                <span>Edit & Firebase</span>
+                                <span>Edit &amp; Firebase</span>
                               </button>
                               <button
                                 type="button"
@@ -1370,12 +1572,160 @@ export const SuperAdminView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Quotas */}
-              <div className="pt-3 border-t border-slate-200 space-y-2.5">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#2563EB]">
-                  Quotas & Device Limits
+              {/* Subscription Plan & Quotas */}
+              <div
+                ref={editQuotasSectionRef}
+                className="pt-3 border-t border-slate-200 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#2563EB]">
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Subscription Plan &amp; Quotas</span>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[11px] font-bold text-indigo-700">
+                    Active Plan: {editPlanName}
+                  </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {SHOP_PLAN_PRESETS.map((preset) => {
+                    const isSelected =
+                      editPlanName === preset.name &&
+                      editMaxOwners === preset.maxOwners &&
+                      editMaxCashiers === preset.maxCashiers &&
+                      editMaxDevices === preset.maxDevices &&
+                      editMaxStorageMB === preset.maxStorageMB;
+                    return (
+                      <button
+                        key={preset.name}
+                        type="button"
+                        onClick={() => {
+                          setEditPlanName(preset.name);
+                          setEditMaxOwners(preset.maxOwners);
+                          setEditMaxCashiers(preset.maxCashiers);
+                          setEditMaxDevices(preset.maxDevices);
+                          setEditMaxStorageMB(preset.maxStorageMB);
+                        }}
+                        className={`px-3 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-blue-50 border-[#2563EB] text-[#1D4ED8]'
+                            : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-bold">{preset.name}</span>
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 tabular-nums">
+                            {preset.badge}
+                          </span>
+                        </div>
+                        <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                          {preset.maxOwners}O · {preset.maxCashiers}C · {preset.maxDevices}D · {preset.maxStorageMB} MB
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label
+                      htmlFor="edit-max-owners"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Max Owners
+                    </label>
+                    <input
+                      id="edit-max-owners"
+                      type="number"
+                      min={1}
+                      max={50}
+                      required
+                      value={editMaxOwners}
+                      onChange={(e) => {
+                        const val = Math.max(1, Number.parseInt(e.target.value, 10) || 1);
+                        setEditMaxOwners(val);
+                        setEditPlanName(
+                          matchShopPlanName(val, editMaxCashiers, editMaxDevices, editMaxStorageMB)
+                        );
+                      }}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-max-cashiers"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Max Cashiers
+                    </label>
+                    <input
+                      id="edit-max-cashiers"
+                      type="number"
+                      min={0}
+                      max={500}
+                      required
+                      value={editMaxCashiers}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                        setEditMaxCashiers(val);
+                        setEditPlanName(
+                          matchShopPlanName(editMaxOwners, val, editMaxDevices, editMaxStorageMB)
+                        );
+                      }}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-max-devices"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Max Devices
+                    </label>
+                    <input
+                      id="edit-max-devices"
+                      type="number"
+                      min={1}
+                      max={500}
+                      required
+                      value={editMaxDevices}
+                      onChange={(e) => {
+                        const val = Math.max(1, Number.parseInt(e.target.value, 10) || 1);
+                        setEditMaxDevices(val);
+                        setEditPlanName(
+                          matchShopPlanName(editMaxOwners, editMaxCashiers, val, editMaxStorageMB)
+                        );
+                      }}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-max-storage"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Max Storage (MB)
+                    </label>
+                    <input
+                      id="edit-max-storage"
+                      type="number"
+                      min={10}
+                      max={50000}
+                      required
+                      value={editMaxStorageMB}
+                      onChange={(e) => {
+                        const val = Math.max(10, Number.parseInt(e.target.value, 10) || 500);
+                        setEditMaxStorageMB(val);
+                        setEditPlanName(
+                          matchShopPlanName(editMaxOwners, editMaxCashiers, editMaxDevices, val)
+                        );
+                      }}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label
                       htmlFor="edit-max-branches"
@@ -1396,45 +1746,10 @@ export const SuperAdminView: React.FC = () => {
                       className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
-                  <div>
-                    <label
-                      htmlFor="edit-max-cashiers"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      Max Cashiers
-                    </label>
-                    <input
-                      id="edit-max-cashiers"
-                      type="number"
-                      min={0}
-                      max={500}
-                      required
-                      value={editMaxCashiers}
-                      onChange={(e) =>
-                        setEditMaxCashiers(Math.max(0, Number.parseInt(e.target.value, 10) || 0))
-                      }
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="edit-max-devices"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      Max Devices
-                    </label>
-                    <input
-                      id="edit-max-devices"
-                      type="number"
-                      min={1}
-                      max={500}
-                      required
-                      value={editMaxDevices}
-                      onChange={(e) =>
-                        setEditMaxDevices(Math.max(1, Number.parseInt(e.target.value, 10) || 1))
-                      }
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums text-slate-900 focus:outline-none focus:border-[#2563EB]"
-                    />
+                  <div className="flex items-end">
+                    <div className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                      Upgrades sync live to connected terminals without requiring a re-login.
+                    </div>
                   </div>
                 </div>
               </div>

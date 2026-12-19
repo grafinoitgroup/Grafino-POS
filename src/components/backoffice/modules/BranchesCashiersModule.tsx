@@ -66,8 +66,14 @@ export const BranchesCashiersModule: React.FC = () => {
   const [resettingPassword, setResettingPassword] = useState(false);
 
   const storeCashiers = useMemo(
-    () => staff.filter((member) => member.role === 'cashier'),
-    [staff]
+    () =>
+      staff.filter((member) => {
+        if ((member.role || '').toLowerCase() !== 'cashier') return false;
+        if (!member.branchId) return true;
+        if (branches.some((b) => b.id === member.branchId)) return true;
+        return !member.storeId || member.storeId === activeStore.id;
+      }),
+    [staff, branches, activeStore.id]
   );
 
   // Map registerId -> assigned Cashier (1 Counter = 1 Cashier)
@@ -222,7 +228,10 @@ export const BranchesCashiersModule: React.FC = () => {
       let targetRegisterId = effectiveCashierRegisterSelection;
       if (targetRegisterId === AUTO_CREATE_COUNTER_VALUE) {
         const added = await addCounterToBranch(effectiveCashierBranchId);
-        if (!added.ok || !added.register) return;
+        if (!added.ok || !added.register) {
+          if (added.error) showToast('error', added.error);
+          return;
+        }
         targetRegisterId = added.register.id;
       }
 
@@ -237,7 +246,7 @@ export const BranchesCashiersModule: React.FC = () => {
       const newCashier: StaffMember = {
         id: `cashier-${Date.now().toString(36)}`,
         storeId: activeStore.id,
-        branchId: effectiveCashierBranchId || undefined,
+        branchId: effectiveCashierBranchId || branches[0]?.id || undefined,
         registerId: targetRegisterId,
         activeDeviceId: null,
         activeDeviceLabel: null,
@@ -597,7 +606,9 @@ export const BranchesCashiersModule: React.FC = () => {
 
           <div className="divide-y divide-slate-200">
             {branches.map((branch) => {
-              const assignedCashiers = storeCashiers.filter((c) => c.branchId === branch.id);
+              const assignedCashiers = storeCashiers.filter(
+                (c) => c.branchId === branch.id || (!c.branchId && branch.id === branches[0]?.id)
+              );
               return (
                 <div key={branch.id} className="p-4 hover:bg-slate-50/70 transition-colors">
                   <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2.5 sm:gap-3">
@@ -922,6 +933,9 @@ export const BranchesCashiersModule: React.FC = () => {
                           aria-label={`Counter for ${cashier.name}`}
                           className="h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-[#2563EB]"
                         >
+                          {!cashier.registerId && (
+                            <option value="">Unassigned Counter</option>
+                          )}
                           {selectableCounters.map((c) => (
                             <option key={c.registerId} value={c.registerId}>
                               {c.branchName} · {c.registerName} ({c.registerCode})

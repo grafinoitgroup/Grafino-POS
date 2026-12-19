@@ -12,8 +12,8 @@ rules_version = '2';
 //   Or add additional SuperAdmin UIDs under `superadmins/{uid}`.
 //
 // Strict Data Routing:
-//   - Master DB stores ONLY `shops/{shopCode}` and `licensing_logs/{logId}`.
-//   - Never store operational POS data (sales, products, customers, etc.) here.
+//   - Master DB stores ONLY `shops/{shopCode}`, `licensing_logs/{logId}`, and `superadmins/{uid}`.
+//   - Never store operational POS data (sales, products, customers, expenses, etc.) here.
 // ============================================================================
 
 service cloud.firestore {
@@ -32,24 +32,28 @@ service cloud.firestore {
       );
     }
 
+    function isActiveLicense() {
+      return ('licenseStatus' in resource.data && resource.data.licenseStatus in ['active', 'trial'])
+        || (!('licenseStatus' in resource.data) && resource.data.status == 'active');
+    }
+
+    // Terminals can ONLY append a new device to `registeredDevices` while licensed and within `maxDevices`
     function isValidTerminalDeviceRegistration() {
       let allowedKeys = ['registeredDevices', 'updatedAt'];
       let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
-      let maxAllowed = resource.data.maxDevices is int && resource.data.maxDevices > 0
+      let maxAllowed = ('maxDevices' in resource.data && resource.data.maxDevices is number && resource.data.maxDevices > 0)
         ? resource.data.maxDevices
         : 1;
-      let existingCount = resource.data.registeredDevices is list
+      let existingCount = ('registeredDevices' in resource.data && resource.data.registeredDevices is list)
         ? resource.data.registeredDevices.size()
         : 0;
       let nextCount = request.resource.data.registeredDevices is list
         ? request.resource.data.registeredDevices.size()
         : -1;
-      let preservesExistingDevices = !(resource.data.registeredDevices is list)
+      let preservesExistingDevices = !('registeredDevices' in resource.data)
+        || !(resource.data.registeredDevices is list)
         || request.resource.data.registeredDevices.hasAll(resource.data.registeredDevices);
-      // Require signed-in terminal, active/trial license, and append-only device registration
-      // so a terminal can never overwrite, unblock, or delete existing registered devices
-      return isSignedIn()
-        && resource.data.licenseStatus in ['active', 'trial']
+      return isActiveLicense()
         && changedKeys.hasOnly(allowedKeys)
         && request.resource.data.registeredDevices is list
         && preservesExistingDevices
@@ -57,65 +61,39 @@ service cloud.firestore {
         && nextCount <= maxAllowed;
     }
 
-    function isActiveLicense() {
-      return (resource.data.licenseStatus in ['active', 'trial'])
-        || (!('licenseStatus' in resource.data) && resource.data.status == 'active');
-    }
-
-    function isValidTerminalAIUsageUpdate() {
+    // Terminals can ONLY increment `aiConfig.usedCredits` (by up to `creditsPerAction`, capped at `monthlyCredits`)
+    // or reset `usedCredits` to 0 when advancing `quotaResetMonth` forward.
+    // Strictly blocks changing `monthlyCredits`, `creditsPerAction`, `apiKey`, `maxDevices`,
+    // `maxOwners`, `maxCashiers`, `maxStorageMB`, or `licenseStatus`.
+    function isValidAICreditDeduction() {
       let changedTopKeys = request.resource.data.diff(resource.data).affectedKeys();
       let prevAI = resource.data.aiConfig;
       let nextAI = request.resource.data.aiConfig;
       let changedAIKeys = nextAI.diff(prevAI).affectedKeys();
       let prevUsed = prevAI.usedCredits is number ? prevAI.usedCredits : 0;
+      let isCreditIncrement =
+        prevAI.enabled == true &&
+        prevAI.creditsPerAction is number &&
+        prevAI.creditsPerAction > 0 &&
+        prevAI.monthlyCredits is number &&
+        prevAI.monthlyCredits > 0 &&
+        changedAIKeys.hasOnly(['usedCredits']) &&
+        nextAI.usedCredits is number &&
+        nextAI.usedCredits > prevUsed &&
+        nextAI.usedCredits <= prevUsed + prevAI.creditsPerAction &&
+        nextAI.usedCredits <= prevAI.monthlyCredits;
+      let isMonthlyReset =
+        changedAIKeys.hasOnly(['usedCredits', 'quotaResetMonth']) &&
+        nextAI.usedCredits == 0 &&
+        nextAI.quotaResetMonth is string &&
+        nextAI.quotaResetMonth.matches('^[0-9]{4}-[0-9]{2}$') &&
+        (!(prevAI.quotaResetMonth is string) || nextAI.quotaResetMonth > prevAI.quotaResetMonth);
       return isSignedIn()
         && isActiveLicense()
         && changedTopKeys.hasOnly(['aiConfig', 'updatedAt'])
         && prevAI is map
         && nextAI is map
-        && prevAI.enabled == true
-        && prevAI.creditsPerAction is number
-        && prevAI.creditsPerAction > 0
-        && prevAI.monthlyCredits is number
-        && prevAI.monthlyCredits > 0
-        && changedAIKeys.hasOnly(['usedCredits'])
-        && nextAI.usedCredits is number
-        && nextAI.usedCredits > prevUsed
-        && nextAI.usedCredits <= prevAI.monthlyCredits;
-    }
-
-    function isValidTerminalAIMonthlyReset() {
-      let changedTopKeys = request.resource.data.diff(resource.data).affectedKeys();
-      let prevAI = resource.data.aiConfig;
-      let nextAI = request.resource.data.aiConfig;
-      let changedAIKeys = nextAI.diff(prevAI).affectedKeys();
-      return isSignedIn()
-        && resource.data.licenseStatus in ['active', 'trial']
-        && changedTopKeys.hasOnly(['aiConfig', 'updatedAt'])
-        && prevAI is map
-        && nextAI is map
-        && changedAIKeys.hasOnly(['usedCredits', 'quotaResetMonth'])
-        && nextAI.usedCredits == 0
-        && nextAI.quotaResetMonth is string
-        && nextAI.quotaResetMonth.matches('^[0-9]{4}-[0-9]{2}$')
-        && (!(prevAI.quotaResetMonth is string) || nextAI.quotaResetMonth > prevAI.quotaResetMonth);
-    }
-
-    function isValidTerminalAIApiKeyOverride() {
-      let changedTopKeys = request.resource.data.diff(resource.data).affectedKeys();
-      let prevAI = resource.data.aiConfig;
-      let nextAI = request.resource.data.aiConfig;
-      let changedAIKeys = nextAI.diff(prevAI).affectedKeys();
-      return isSignedIn()
-        && resource.data.licenseStatus in ['active', 'trial']
-        && changedTopKeys.hasOnly(['aiConfig', 'updatedAt'])
-        && prevAI is map
-        && nextAI is map
-        && prevAI.allowOwnerOverride == true
-        && changedAIKeys.hasOnly(['apiKey'])
-        && nextAI.apiKey is string
-        && nextAI.apiKey.size() > 0
-        && nextAI.apiKey.size() <= 256;
+        && (isCreditIncrement || isMonthlyReset);
     }
 
     // SuperAdmin UID allowlist (managed in Firebase Console)
@@ -125,22 +103,15 @@ service cloud.firestore {
     }
 
     // Shop Tenants & Licensing (`shops/{shopCode}`)
-    // - Signed-in terminals can `get` ONLY their exact Shop Code document (never `list` other shops)
-    // - Signed-in terminals can ONLY:
-    //     1. Append/heartbeat `registeredDevices` within `maxDevices` quota
-    //     2. Increment `aiConfig.usedCredits` by exact `+creditsPerAction` (never exceeding `monthlyCredits`)
-    //     3. Perform a valid forward monthly reset (`quotaResetMonth` > previous and `usedCredits == 0`)
-    //     4. Update `aiConfig.apiKey` ONLY when `aiConfig.allowOwnerOverride == true`
-    // - Changes to `monthlyCredits`, `creditsPerAction`, `enabled`, `model`, `allowOwnerOverride`,
-    //   and `quotaHistory` are strictly restricted to `isSuperAdmin()`
+    // - Signed-in terminals can `get` ONLY their exact Shop Code document (never `list` all shops)
+    // - Only SuperAdmin can `list`, `create`, or `delete` shops (and manage quotas/kick devices)
+    // - Terminals can only register devices or deduct/reset Grafino AI credits under strict guards
     match /shops/{shopCode} {
       allow get: if isSignedIn();
       allow list, create, delete: if isSuperAdmin();
       allow update: if isSuperAdmin()
         || isValidTerminalDeviceRegistration()
-        || isValidTerminalAIUsageUpdate()
-        || isValidTerminalAIMonthlyReset()
-        || isValidTerminalAIApiKeyOverride();
+        || isValidAICreditDeduction();
     }
 
     // Global Licensing Audit Logs (`licensing_logs/{logId}`)

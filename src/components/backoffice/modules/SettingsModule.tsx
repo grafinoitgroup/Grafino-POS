@@ -1,11 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Archive,
   Barcode,
   Bluetooth,
   CheckCircle2,
   Coins,
   CreditCard,
   Database,
+  Download,
+  HardDrive,
   Loader2,
   Monitor,
   Plus,
@@ -15,9 +19,16 @@ import {
   RotateCcw,
   Ruler,
   Save,
+  ShieldCheck,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
-import { usePOS } from '../../../context/POSContext';
+import {
+  parseBackupJsonFile,
+  usePOS,
+  type ParsedBackupResult,
+} from '../../../context/POSContext';
 import type {
   CustomPaymentMethod,
   ReceiptMargins,
@@ -59,12 +70,187 @@ const RECEIPT_PAPER_SIZES: Array<{
 ];
 
 export const SettingsModule: React.FC = () => {
-  const { settings, saveSettings, seedDemoToFirestore, isDemoMode, showToast } = usePOS();
+  const {
+    settings,
+    saveSettings,
+    seedDemoToFirestore,
+    isDemoMode,
+    showToast,
+    shopQuotas,
+    activeStore,
+    boundShopCode,
+    activeCashier,
+    staff,
+    exportFullShopBackup,
+    getArchivablePaidInvoices,
+    archiveOldPaidInvoices,
+    restoreShopBackup,
+  } = usePOS();
+
+  const canManageBackupAndArchive =
+    activeCashier?.role === 'owner' ||
+    activeCashier?.role === 'admin' ||
+    activeCashier?.role === 'super_admin';
+
+  const usedOwnersCount = staff.filter((m) => m.role === 'owner').length;
+  const usedCashiersCount = staff.filter((m) => m.role === 'cashier').length;
+  const registeredDevicesCount = (activeStore.registeredDevices ?? []).filter(
+    (d) => !d.blocked
+  ).length;
+  const storageUsagePct =
+    shopQuotas.maxStorageMB > 0
+      ? Math.min(100, Math.round((shopQuotas.estimatedStorageMB / shopQuotas.maxStorageMB) * 100))
+      : 0;
+  const storageBarClass =
+    shopQuotas.isStorageFull || storageUsagePct >= 100
+      ? 'bg-red-500'
+      : storageUsagePct >= 80
+        ? 'bg-amber-500'
+        : 'bg-emerald-500';
+  const storageTextClass =
+    shopQuotas.isStorageFull || storageUsagePct >= 100
+      ? 'text-red-700'
+      : storageUsagePct >= 80
+        ? 'text-amber-700'
+        : 'text-emerald-700';
 
   const [form, setForm] = useState<StoreSettings>(structuredClone(settings));
   const [newMethodName, setNewMethodName] = useState('');
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
+
+  // Local Backup & Old Paid Invoice Archiver state
+  const [archiveMonths, setArchiveMonths] = useState<6 | 12>(6);
+  const [archiveModalOpen, setArchiveModalOpen] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+
+  // Backup Upload / Restore state
+  const restoreFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [restorePreview, setRestorePreview] = useState<ParsedBackupResult | null>(null);
+  const [restoreFileName, setRestoreFileName] = useState('');
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [restoreProgress, setRestoreProgress] = useState<{ done: number; total: number } | null>(
+    null
+  );
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+
+  const archivableInvoices = useMemo(
+    () => getArchivablePaidInvoices(archiveMonths),
+    [getArchivablePaidInvoices, archiveMonths]
+  );
+
+  const getLocalDateStamp = () => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+  };
+
+  const triggerJsonFileDownload = (filename: string, payload: unknown) => {
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadFullBackup = () => {
+    try {
+      const backup = exportFullShopBackup();
+      const filename = `grafino-backup-${getLocalDateStamp()}.json`;
+      triggerJsonFileDownload(filename, backup);
+      showToast('success', `Full backup downloaded (${filename})`);
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Could not export full backup file.'
+      );
+    }
+  };
+
+  const handleRestoreFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const parsed = parseBackupJsonFile(rawText);
+      setRestorePreview(parsed);
+      setRestoreFileName(file.name);
+      setRestoreProgress(null);
+      setRestoreError(null);
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Could not read selected backup JSON file.'
+      );
+    }
+  };
+
+  const handleConfirmRestoreBackup = async () => {
+    if (!restorePreview || restoringBackup) return;
+    setRestoringBackup(true);
+    setRestoreError(null);
+    setRestoreProgress({ done: 0, total: restorePreview.totalRecords });
+    try {
+      const result = await restoreShopBackup(restorePreview, (done, total) => {
+        setRestoreProgress({ done, total });
+      });
+      setRestorePreview(null);
+      setRestoreProgress(null);
+      showToast(
+        'success',
+        `Restored ${result.restoredCount.toLocaleString()} record${
+          result.restoredCount === 1 ? '' : 's'
+        } into your store database`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to restore backup.';
+      setRestoreError(msg);
+      showToast('error', msg);
+    } finally {
+      setRestoringBackup(false);
+    }
+  };
+
+  const handleConfirmArchiveInvoices = async () => {
+    if (archiving || archivableInvoices.length === 0) return;
+    setArchiving(true);
+    try {
+      const dateStamp = getLocalDateStamp();
+      const filename = `grafino-archived-invoices-${dateStamp}.json`;
+      triggerJsonFileDownload(filename, {
+        archivedAt: new Date().toISOString(),
+        shopCode: activeStore.shopCode || activeStore.code,
+        shopName: activeStore.name,
+        olderThanMonths: archiveMonths,
+        archivedCount: archivableInvoices.length,
+        invoices: archivableInvoices,
+      });
+
+      const result = await archiveOldPaidInvoices(archiveMonths);
+      setArchiveModalOpen(false);
+      showToast(
+        'success',
+        `Archived ${result.archivedCount.toLocaleString()} old paid invoice${
+          result.archivedCount === 1 ? '' : 's'
+        } and freed storage`
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to archive old paid invoices.'
+      );
+    } finally {
+      setArchiving(false);
+    }
+  };
 
   // Native Electron Windows printers (when running inside Grafino POS Desktop .exe)
   const desktopMode = isElectronDesktop();
@@ -1125,8 +1311,175 @@ export const SettingsModule: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Column: Payment Methods + Scale Barcode Config + Firestore Seed */}
+        {/* Right Column: Plan & Storage Usage + Payment Methods + Scale Barcode Config + Firestore Seed */}
         <div className="xl:col-span-5 space-y-4 text-xs">
+          {/* Plan & Storage Usage Card */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <HardDrive className="w-4 h-4 text-[#2563EB]" />
+                <span>Plan &amp; Storage Usage</span>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-[11px] font-bold text-indigo-700">
+                {shopQuotas.planName} Plan
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Devices
+                </div>
+                <div className="mt-1 text-sm font-bold text-slate-900 tabular-nums">
+                  {registeredDevicesCount} / {shopQuotas.maxDevices}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Owners
+                </div>
+                <div
+                  className={`mt-1 text-sm font-bold tabular-nums ${
+                    usedOwnersCount >= shopQuotas.maxOwners ? 'text-amber-700' : 'text-slate-900'
+                  }`}
+                >
+                  {usedOwnersCount} / {shopQuotas.maxOwners}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Cashiers
+                </div>
+                <div
+                  className={`mt-1 text-sm font-bold tabular-nums ${
+                    usedCashiersCount >= shopQuotas.maxCashiers ? 'text-amber-700' : 'text-slate-900'
+                  }`}
+                >
+                  {usedCashiersCount} / {shopQuotas.maxCashiers}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold text-slate-700">Estimated Database Storage</span>
+                <span className={`font-bold tabular-nums ${storageTextClass}`}>
+                  {shopQuotas.estimatedStorageMB.toFixed(2)} MB / {shopQuotas.maxStorageMB} MB (
+                  {storageUsagePct}%)
+                </span>
+              </div>
+              <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden border border-slate-200">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${storageBarClass}`}
+                  style={{ width: `${Math.max(storageUsagePct, shopQuotas.estimatedStorageMB > 0 ? 2 : 0)}%` }}
+                />
+              </div>
+              <p className="text-[10px] text-slate-500">
+                Includes catalog products, images, batches, invoices, staff, and Z-reports with
+                Firestore index overhead. Plan upgrades apply automatically in real time.
+              </p>
+            </div>
+
+            {shopQuotas.isStorageFull && (
+              <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px] font-medium flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                <span>
+                  Storage limit reached ({shopQuotas.maxStorageMB} MB). New products, invoices, and
+                  imports are paused until your POS Administrator upgrades your storage plan.
+                </span>
+              </div>
+            )}
+
+            {canManageBackupAndArchive && (
+              <div className="pt-3 border-t border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#2563EB]" />
+                    <span>Data Backup &amp; Storage Cleanup</span>
+                  </div>
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Owner / Admin
+                  </span>
+                </div>
+
+                {/* Action 1: 1-Click Full Backup Download & Upload/Restore */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="settings-download-full-backup"
+                    onClick={handleDownloadFullBackup}
+                    className="w-full h-9 px-3 rounded-lg bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#2563EB]/40 text-[#2563EB] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Download Full Backup (JSON)</span>
+                  </button>
+
+                  <input
+                    ref={restoreFileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(e) => void handleRestoreFileSelected(e)}
+                    className="hidden"
+                    aria-label="Upload backup JSON file"
+                    data-testid="settings-restore-backup-input"
+                  />
+                  <button
+                    type="button"
+                    data-testid="settings-upload-restore-backup"
+                    onClick={() => restoreFileInputRef.current?.click()}
+                    className="w-full h-9 px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Upload / Restore Backup (JSON)</span>
+                  </button>
+                </div>
+
+                {/* Action 2: Archive Old Paid Invoices */}
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                    <Archive className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>Archive Old Paid Invoices</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+                    <select
+                      aria-label="Archive age threshold"
+                      data-testid="settings-archive-age-select"
+                      value={archiveMonths}
+                      onChange={(e) => setArchiveMonths(Number(e.target.value) === 12 ? 12 : 6)}
+                      className="w-full h-8 px-2.5 rounded-lg bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-[#2563EB]"
+                    >
+                      <option value={6}>Older than 6 Months</option>
+                      <option value={12}>Older than 12 Months</option>
+                    </select>
+
+                    <div
+                      data-testid="settings-archive-preview-count"
+                      className="text-[11px] font-semibold text-slate-700 sm:text-right tabular-nums"
+                    >
+                      Found{' '}
+                      <span className="text-slate-900 font-bold">
+                        {archivableInvoices.length.toLocaleString()}
+                      </span>{' '}
+                      old paid invoice{archivableInvoices.length === 1 ? '' : 's'}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="settings-archive-free-storage-btn"
+                    disabled={archivableInvoices.length === 0 || archiving}
+                    onClick={() => setArchiveModalOpen(true)}
+                    className="w-full h-8 px-3 rounded-lg bg-amber-50 hover:bg-amber-100 disabled:opacity-50 border border-amber-300 text-amber-900 font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>Archive &amp; Free Storage</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Custom Payment Methods */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
             <div className="flex items-center gap-2 text-sm font-bold text-slate-900 border-b border-slate-200 pb-2">
@@ -1288,6 +1641,291 @@ export const SettingsModule: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Confirm Archive Old Paid Invoices Modal */}
+      {archiveModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Archive Old Paid Invoices"
+          onClick={() => {
+            if (!archiving) setArchiveModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-950 font-display font-bold text-sm">
+                <Archive className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Archive Old Paid Invoices</span>
+              </div>
+              <button
+                type="button"
+                disabled={archiving}
+                onClick={() => setArchiveModalOpen(false)}
+                aria-label="Close archive confirmation"
+                className="w-8 h-8 rounded-lg hover:bg-amber-100 flex items-center justify-center text-amber-800 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-slate-700">
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                <span className="font-medium text-slate-600">
+                  Paid invoices older than {archiveMonths} months
+                </span>
+                <span className="font-display font-bold text-sm text-slate-900 tabular-nums">
+                  {archivableInvoices.length.toLocaleString()} invoice
+                  {archivableInvoices.length === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1.5">
+                <p className="font-semibold">
+                  Only fully-paid old invoices will be archived. Products, Stock, Customers, and
+                  Unpaid Udhar/Khata will NOT be touched.
+                </p>
+                <p>
+                  A backup file of the archived invoices will download automatically before
+                  deletion.
+                </p>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={archiving}
+                onClick={() => setArchiveModalOpen(false)}
+                className="h-9 px-4 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="settings-confirm-archive-btn"
+                disabled={archiving || archivableInvoices.length === 0}
+                onClick={() => {
+                  void handleConfirmArchiveInvoices();
+                }}
+                className="h-9 px-4 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {archiving ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Archiving...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Backup &amp; Archive</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Restore Backup Preview & Progress Modal */}
+      {restorePreview && (() => {
+        const currentShopCode = (boundShopCode || activeStore.shopCode || activeStore.code || '')
+          .trim()
+          .toUpperCase();
+        const backupShopCode = (restorePreview.shopCode || '').trim().toUpperCase();
+        const shopMismatch = Boolean(
+          backupShopCode && currentShopCode && backupShopCode !== currentShopCode
+        );
+        const progressPct =
+          restoreProgress && restoreProgress.total > 0
+            ? Math.min(100, Math.round((restoreProgress.done / restoreProgress.total) * 100))
+            : 0;
+        const countEntries: Array<{ label: string; value: number }> = [
+          { label: 'Products', value: restorePreview.counts.products },
+          { label: 'Batches', value: restorePreview.counts.productBatches },
+          { label: 'Categories', value: restorePreview.counts.categories },
+          { label: 'Customers & Suppliers', value: restorePreview.counts.entities },
+          { label: 'Invoices & Docs', value: restorePreview.counts.documents },
+          { label: 'Expenses', value: restorePreview.counts.expenses },
+          { label: 'Staff', value: restorePreview.counts.staff },
+          { label: 'Branches', value: restorePreview.counts.branches },
+          { label: 'Z-Reports', value: restorePreview.counts.zReports },
+          { label: 'Cash Movements', value: restorePreview.counts.cashMovements },
+          { label: 'Promotions', value: restorePreview.counts.promotions },
+          { label: 'Settings', value: restorePreview.counts.settings },
+        ].filter((item) => item.value > 0);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Restore Shop Backup Preview"
+            onClick={() => {
+              if (!restoringBackup) setRestorePreview(null);
+            }}
+          >
+            <div
+              className="w-full max-w-lg rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-3.5 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Upload className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <div className="min-w-0">
+                    <h3 className="font-display font-bold text-sm text-emerald-950 truncate">
+                      Restore Backup Preview
+                    </h3>
+                    <p className="text-[11px] text-emerald-700 truncate">{restoreFileName}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={restoringBackup}
+                  onClick={() => setRestorePreview(null)}
+                  aria-label="Close restore preview"
+                  className="w-8 h-8 rounded-lg hover:bg-emerald-100 flex items-center justify-center text-emerald-800 cursor-pointer disabled:opacity-50"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-3.5 text-xs text-slate-700 max-h-[75vh] overflow-y-auto">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Backup Type
+                    </div>
+                    <div className="mt-0.5 font-bold text-slate-900">
+                      {restorePreview.type === 'archived_invoices'
+                        ? 'Archived Paid Invoices'
+                        : 'Full Shop Backup'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Exported / Archived Date
+                    </div>
+                    <div className="mt-0.5 font-bold text-slate-900 tabular-nums">
+                      {restorePreview.exportedAt
+                        ? new Date(restorePreview.exportedAt).toLocaleString()
+                        : 'Not specified'}
+                    </div>
+                  </div>
+                </div>
+
+                {(restorePreview.shopName || restorePreview.shopCode) && (
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-slate-600 font-medium">Source Shop</span>
+                    <span className="font-bold text-slate-900">
+                      {restorePreview.shopName || 'Shop'}
+                      {backupShopCode ? (
+                        <span className="ml-1.5 font-mono text-[11px] px-1.5 py-0.5 rounded bg-white border border-slate-200">
+                          {backupShopCode}
+                        </span>
+                      ) : null}
+                    </span>
+                  </div>
+                )}
+
+                {shopMismatch && (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold">Different Source Shop Detected</div>
+                      <p className="mt-0.5 text-[11px] leading-relaxed">
+                        This backup belongs to shop <strong className="font-mono">{backupShopCode}</strong>,
+                        while this terminal is connected to{' '}
+                        <strong className="font-mono">{currentShopCode}</strong>. Restoring will
+                        merge these records into your active shop database.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-900">Records to Restore</span>
+                    <span className="font-mono font-bold text-[#2563EB] tabular-nums">
+                      {restorePreview.totalRecords.toLocaleString()} total
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {countEntries.map((entry) => (
+                      <div
+                        key={entry.label}
+                        className="p-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-1.5"
+                      >
+                        <span className="text-[11px] text-slate-600 truncate">{entry.label}</span>
+                        <span className="font-mono font-bold text-slate-900 tabular-nums shrink-0">
+                          {entry.value.toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {restoreError && (
+                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 font-medium">
+                    {restoreError}
+                  </div>
+                )}
+
+                {restoringBackup && restoreProgress && (
+                  <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-blue-900 tabular-nums">
+                      <span>Restoring records to database...</span>
+                      <span>
+                        {restoreProgress.done.toLocaleString()} /{' '}
+                        {restoreProgress.total.toLocaleString()} ({progressPct}%)
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full rounded-full bg-blue-100 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#2563EB] transition-all duration-200"
+                        style={{ width: `${Math.max(4, progressPct)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={restoringBackup}
+                  onClick={() => setRestorePreview(null)}
+                  className="h-9 px-4 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-confirm-restore-btn"
+                  disabled={restoringBackup}
+                  onClick={() => void handleConfirmRestoreBackup()}
+                  className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {restoringBackup ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Restoring...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Restore Now ({restorePreview.totalRecords.toLocaleString()})</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </form>
   );
 };

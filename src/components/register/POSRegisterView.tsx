@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Asterisk,
@@ -11,6 +11,7 @@ import {
   FolderOpen,
   Hash,
   Inbox,
+  Layers,
   Lock,
   Menu,
   Minus,
@@ -28,12 +29,20 @@ import {
   X,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
-import type { ComputedLineItem, PaymentMethod, PriceTier, Product, SaleTransaction } from '../../types/pos';
+import type {
+  ComputedLineItem,
+  PaymentMethod,
+  PriceTier,
+  Product,
+  ProductVariant,
+  SaleTransaction,
+} from '../../types/pos';
 import {
   canAuthorizeRefund,
   canAuthorizeSupervisorAction,
   formatMoney,
   formatQuantity,
+  roundWeight,
 } from '../../utils/posEngine';
 import { PaymentModal } from '../modals/PaymentModal';
 import { HoldOrdersModal } from '../modals/HoldOrdersModal';
@@ -63,6 +72,8 @@ export const POSRegisterView: React.FC = () => {
     priceTier,
     setPriceTier,
     attachedCustomer,
+    pendingVariantProduct,
+    setPendingVariantProduct,
     addProductToCart,
     scanBarcode,
     updateLineQuantity,
@@ -107,6 +118,21 @@ export const POSRegisterView: React.FC = () => {
   const [cameraScannerOpen, setCameraScannerOpen] = useState(false);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
 
+  const requestLineQuantityOrRemove = useCallback(
+    (line: ComputedLineItem, targetQty: number) => {
+      const safeTarget = line.isWeighed
+        ? roundWeight(Math.max(0, targetQty))
+        : Math.max(0, Math.round(targetQty * 100) / 100);
+
+      if (safeTarget <= 0) {
+        removeLine(line.lineId);
+      } else {
+        updateLineQuantity(line.lineId, safeTarget);
+      }
+    },
+    [removeLine, updateLineQuantity]
+  );
+
   const selectedLine = useMemo(
     () =>
       cartTotals.lines.find((l) => l.lineId === selectedLineId) ??
@@ -139,23 +165,38 @@ export const POSRegisterView: React.FC = () => {
     return products
       .filter((p) => {
         if (!p.active) return false;
+        const variants = p.variants ?? [];
         if (searchMode === 'barcode') {
           return (
             p.barcodes.some((b) => b.code.toLowerCase().includes(q)) ||
+            variants.some((v) => (v.barcode ?? '').toLowerCase().includes(q)) ||
             (p.plu ?? '').toLowerCase().includes(q)
           );
         }
         if (searchMode === 'sku') {
-          return p.sku.toLowerCase().includes(q) || (p.plu ?? '').toLowerCase().includes(q);
+          return (
+            p.sku.toLowerCase().includes(q) ||
+            variants.some((v) => (v.sku ?? '').toLowerCase().includes(q)) ||
+            (p.plu ?? '').toLowerCase().includes(q)
+          );
         }
         if (searchMode === 'name') {
-          return p.name.toLowerCase().includes(q);
+          return (
+            p.name.toLowerCase().includes(q) ||
+            variants.some((v) => v.label.toLowerCase().includes(q))
+          );
         }
         return (
           p.name.toLowerCase().includes(q) ||
           p.sku.toLowerCase().includes(q) ||
           (p.plu ?? '').toLowerCase().includes(q) ||
-          p.barcodes.some((b) => b.code.toLowerCase().includes(q))
+          p.barcodes.some((b) => b.code.toLowerCase().includes(q)) ||
+          variants.some(
+            (v) =>
+              v.label.toLowerCase().includes(q) ||
+              (v.barcode ?? '').toLowerCase().includes(q) ||
+              (v.sku ?? '').toLowerCase().includes(q)
+          )
         );
       })
       .slice(0, 8);
@@ -174,6 +215,7 @@ export const POSRegisterView: React.FC = () => {
     Boolean(itemDiscountTarget) ||
     Boolean(keypadLineTarget) ||
     Boolean(weighedProductTarget) ||
+    Boolean(pendingVariantProduct) ||
     scalePickerOpen ||
     customerModalOpen ||
     cameraScannerOpen;
@@ -195,7 +237,7 @@ export const POSRegisterView: React.FC = () => {
 
   const handleDeleteSelected = () => {
     if (!selectedLine) return;
-    removeLine(selectedLine.lineId);
+    requestLineQuantityOrRemove(selectedLine, 0);
   };
 
   const handleOpenQuantity = () => {
@@ -253,9 +295,19 @@ export const POSRegisterView: React.FC = () => {
   const selectQuickProduct = (prod: Product) => {
     if (prod.isWeighed) {
       setWeighedProductTarget(prod);
+    } else if (Array.isArray(prod.variants) && prod.variants.length > 0) {
+      setPendingVariantProduct(prod);
     } else {
       addProductToCart(prod, 1, prod.barcodes[0]?.code);
     }
+  };
+
+  const handleSelectVariant = (variant: ProductVariant) => {
+    if (!pendingVariantProduct) return;
+    addProductToCart(pendingVariantProduct, 1, variant.barcode, undefined, 1, variant);
+    showToast('success', `Added ${pendingVariantProduct.name} (${variant.label})`);
+    setPendingVariantProduct(null);
+    refocusScanner();
   };
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -354,7 +406,7 @@ export const POSRegisterView: React.FC = () => {
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag !== 'INPUT' && tag !== 'TEXTAREA' && selectedLine) {
           e.preventDefault();
-          removeLine(selectedLine.lineId);
+          requestLineQuantityOrRemove(selectedLine, 0);
         }
       }
     };
@@ -367,7 +419,7 @@ export const POSRegisterView: React.FC = () => {
     selectedLine,
     activeCashier,
     clearCart,
-    removeLine,
+    requestLineQuantityOrRemove,
     showToast,
   ]);
 
@@ -512,7 +564,14 @@ export const POSRegisterView: React.FC = () => {
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="text-sm font-medium text-slate-900 truncate">{prod.name}</div>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-sm font-medium text-slate-900 truncate">{prod.name}</span>
+                        {prod.variants && prod.variants.length > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] border border-[#2563EB]/30 text-[10px] font-bold text-[#2563EB] shrink-0">
+                            {prod.variants.length} variants
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-slate-500 font-mono">
                         SKU: {prod.sku}
                         {prod.plu ? ` · PLU ${prod.plu}` : ''} · Stock: {prod.stockQty} {prod.unit}
@@ -773,7 +832,7 @@ export const POSRegisterView: React.FC = () => {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          removeLine(line.lineId);
+                          requestLineQuantityOrRemove(line, 0);
                         }}
                         aria-label={`Remove ${line.name}`}
                         className="w-11 h-11 rounded-lg bg-red-50 active:bg-red-100 border border-red-200 flex items-center justify-center text-[#DC2626] cursor-pointer"
@@ -789,7 +848,8 @@ export const POSRegisterView: React.FC = () => {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          incrementLine(line.lineId, -1);
+                          const step = line.isWeighed ? 0.25 : 1;
+                          requestLineQuantityOrRemove(line, line.quantity - step);
                         }}
                         aria-label={`Decrease ${line.name}`}
                         className="w-11 h-11 rounded-lg border border-slate-200 bg-slate-50 active:bg-slate-200 flex items-center justify-center text-slate-800 cursor-pointer"
@@ -946,7 +1006,9 @@ export const POSRegisterView: React.FC = () => {
                       }`}
                     >
                       <div className="col-span-5 pr-3 min-w-0">
-                        <div className="font-semibold text-slate-900 truncate">{line.name}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">{line.name}</div>
+                        </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                           <span className="font-mono">{line.sku}</span>
                           {line.packLabel && (
@@ -971,7 +1033,8 @@ export const POSRegisterView: React.FC = () => {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            incrementLine(line.lineId, -1);
+                            const step = line.isWeighed ? 0.25 : 1;
+                            requestLineQuantityOrRemove(line, line.quantity - step);
                           }}
                           aria-label={`Decrease ${line.name}`}
                           className="w-9 h-9 rounded-md border border-slate-200 bg-white hover:bg-slate-100 active:bg-slate-200 flex items-center justify-center text-slate-700 transition-colors cursor-pointer shrink-0"
@@ -1194,12 +1257,19 @@ export const POSRegisterView: React.FC = () => {
                     <span className="text-xs font-semibold text-slate-800 truncate w-full">
                       {prod.name}
                     </span>
-                    <span className="text-[11px] font-bold text-[#2563EB] tabular-nums mt-0.5">
-                      {formatMoney(getTierPrice(prod))}
-                      {prod.isWeighed ? (
-                        <span className="text-[10px] font-medium text-amber-600"> /kg</span>
-                      ) : null}
-                    </span>
+                    <div className="flex items-center justify-between gap-1 mt-0.5">
+                      <span className="text-[11px] font-bold text-[#2563EB] tabular-nums">
+                        {formatMoney(getTierPrice(prod))}
+                        {prod.isWeighed ? (
+                          <span className="text-[10px] font-medium text-amber-600"> /kg</span>
+                        ) : null}
+                      </span>
+                      {prod.variants && prod.variants.length > 0 && (
+                        <span className="px-1.5 py-0.2 rounded bg-blue-50 text-[#2563EB] text-[9px] font-bold shrink-0">
+                          {prod.variants.length} var
+                        </span>
+                      )}
+                    </div>
                   </button>
                 ))}
               </div>
@@ -1503,8 +1573,9 @@ export const POSRegisterView: React.FC = () => {
           allowDecimals={keypadLineTarget.isWeighed}
           initialValue={keypadLineTarget.quantity}
           onConfirm={(val) => {
-            updateLineQuantity(keypadLineTarget.lineId, val);
+            const target = keypadLineTarget;
             setKeypadLineTarget(null);
+            requestLineQuantityOrRemove(target, val);
             refocusScanner();
           }}
           onClose={() => {
@@ -1547,6 +1618,106 @@ export const POSRegisterView: React.FC = () => {
             refocusScanner();
           }}
         />
+      )}
+
+      {pendingVariantProduct && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-0 md:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Select Product Variant"
+          onClick={() => {
+            setPendingVariantProduct(null);
+            refocusScanner();
+          }}
+        >
+          <div
+            className="w-full h-[100dvh] rounded-none md:h-auto md:max-w-lg md:rounded-xl bg-white border-0 md:border border-slate-200 shadow-2xl overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="safe-top px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0 sticky top-0 z-10">
+              <div className="min-w-0 flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="font-display font-bold text-sm text-slate-900">
+                    Select Variant
+                  </h3>
+                  <p className="text-xs text-slate-500 truncate">{pendingVariantProduct.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingVariantProduct(null);
+                  refocusScanner();
+                }}
+                aria-label="Close variant picker"
+                className="w-10 h-10 md:w-8 md:h-8 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5 flex-1 min-h-0 md:max-h-[60vh] overflow-y-auto content-start">
+              {(pendingVariantProduct.variants ?? []).map((variant) => {
+                const isOut = variant.stock <= 0;
+                const isLow = variant.stock > 0 && variant.stock <= 5;
+                return (
+                  <button
+                    key={variant.id}
+                    type="button"
+                    data-testid={`pick-variant-${variant.id}`}
+                    onClick={() => handleSelectVariant(variant)}
+                    className="p-3 rounded-lg border border-slate-200 hover:border-[#2563EB] hover:bg-[#EFF6FF] active:bg-blue-100 text-left transition-colors cursor-pointer flex flex-col justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm text-slate-900 truncate">
+                        {variant.label}
+                      </div>
+                      {(variant.barcode || variant.sku) && (
+                        <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                          {variant.barcode || variant.sku}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                      <span className="font-bold text-sm text-[#2563EB] tabular-nums">
+                        {formatMoney(variant.salePrice)}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-bold tabular-nums ${
+                          isOut
+                            ? 'bg-red-50 text-red-700 border border-red-200'
+                            : isLow
+                              ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        }`}
+                      >
+                        {isOut ? 'Out of stock' : `Stock: ${variant.stock}`}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="px-4 py-3 pb-safe md:pb-3 border-t border-slate-200 bg-slate-50 shrink-0 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                Tip: Scan a variant barcode directly to skip this popup.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingVariantProduct(null);
+                  refocusScanner();
+                }}
+                className="h-9 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer shrink-0"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {cameraScannerOpen && (
