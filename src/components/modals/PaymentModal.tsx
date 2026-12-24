@@ -40,6 +40,7 @@ import {
   roundMoney,
 } from '../../utils/posEngine';
 import {
+  GRAFINO_POWERED_BY_LINE,
   buildReceiptWhatsAppMessage,
   buildWhatsAppShareUrl,
   executeReceiptDirectPrint,
@@ -673,11 +674,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
   const whatsAppMessage = useMemo(() => {
     if (!completedSale) return '';
-    return buildReceiptWhatsAppMessage({
+    const msg = buildReceiptWhatsAppMessage({
       document: completedSale,
       branch: activeBranch,
       settings,
-    });
+    }).trim();
+    return msg.endsWith(GRAFINO_POWERED_BY_LINE)
+      ? msg
+      : `${msg}\n${GRAFINO_POWERED_BY_LINE}`;
   }, [completedSale, activeBranch, settings]);
 
   const whatsAppShareUrl = useMemo(() => {

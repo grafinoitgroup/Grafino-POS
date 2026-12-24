@@ -21,6 +21,25 @@ import {
   type BluetoothReceiptData,
 } from './printerBridge';
 
+export const GRAFINO_POWERED_BY_LINE = 'Powered by Grafino POS - 03336305066';
+
+function stripTrailingPoweredBy(raw?: string | null): string {
+  let text = (raw ?? '').trim();
+  while (text.endsWith(GRAFINO_POWERED_BY_LINE)) {
+    text = text.slice(0, -GRAFINO_POWERED_BY_LINE.length).trim();
+  }
+  return text;
+}
+
+export function getCustomReceiptFooter(raw?: string | null): string {
+  return stripTrailingPoweredBy(raw);
+}
+
+export function composeReceiptFooterText(raw?: string | null): string {
+  const custom = stripTrailingPoweredBy(raw);
+  return custom ? `${custom}\n${GRAFINO_POWERED_BY_LINE}` : GRAFINO_POWERED_BY_LINE;
+}
+
 const METHOD_LABELS: Record<string, string> = {
   cash: 'Cash',
   card: 'Credit/Debit Card',
@@ -539,19 +558,32 @@ function renderThermalContent(
     y += barH + 2.5;
   }
 
-  // Footer
-  if (settings.receiptFooter) {
+  // Footer (optional custom owner note first, locked Grafino branding always last)
+  const customThermalFooter = getCustomReceiptFooter(settings.receiptFooter);
+  if (customThermalFooter) {
     doc.setFont('courier', 'normal');
     doc.setFontSize(smallPt);
     doc.setTextColor(71, 85, 105);
     const footerLines = doc.splitTextToSize(
-      toPdfSafeText(settings.receiptFooter),
+      toPdfSafeText(customThermalFooter),
       usableW
     ) as string[];
     for (const ln of footerLines) {
       doc.text(ln, centerX, y, { align: 'center' });
       y += is58 ? 2.8 : 3.2;
     }
+    y += 0.8;
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(is58 ? 5.8 : 6.7);
+  doc.setTextColor(15, 23, 42);
+  const poweredByLines = doc.splitTextToSize(
+    toPdfSafeText(GRAFINO_POWERED_BY_LINE),
+    usableW
+  ) as string[];
+  for (const ln of poweredByLines) {
+    doc.text(ln, centerX, y, { align: 'center' });
+    y += is58 ? 2.7 : 3.1;
   }
 
   return y + Math.max(1, margins.bottom);
@@ -946,25 +978,33 @@ function buildA4InvoicePdf(input: ReceiptPdfInput): BuiltReceiptPdf {
     { bold: true, size: 12, color: [15, 23, 42] }
   );
 
-  // Footer
-  const footerY = Math.min(pageH - marginBottom, Math.max(payY + payBoxHeight, totY) + 12);
-  if (settings.receiptFooter) {
-    doc.setDrawColor(226, 232, 240);
-    doc.setLineWidth(0.2);
-    doc.line(marginLeft, footerY - 5, rightEdge, footerY - 5);
+  // Footer (optional custom owner note first, locked Grafino branding always last)
+  const customA4Footer = getCustomReceiptFooter(settings.receiptFooter);
+  const customA4FooterLines = customA4Footer
+    ? (doc.splitTextToSize(toPdfSafeText(customA4Footer), usableW) as string[])
+    : [];
+  const totalFooterH = customA4FooterLines.length * 3.8 + 5;
+  const maxFooterStartY = Math.max(marginTop, pageH - marginBottom - totalFooterH);
+  const footerY = Math.min(maxFooterStartY, Math.max(payY + payBoxHeight, totY) + 12);
+
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.2);
+  doc.line(marginLeft, footerY - 4, rightEdge, footerY - 4);
+  let fy = footerY;
+  if (customA4FooterLines.length > 0) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    const footerLines = doc.splitTextToSize(
-      toPdfSafeText(settings.receiptFooter),
-      usableW
-    ) as string[];
-    let fy = footerY;
-    for (const ln of footerLines) {
+    for (const ln of customA4FooterLines) {
       doc.text(ln, centerX, fy, { align: 'center' });
       fy += 3.8;
     }
+    fy += 1;
   }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(toPdfSafeText(GRAFINO_POWERED_BY_LINE), centerX, fy, { align: 'center' });
 
   const dataUri = doc.output('datauristring');
   const base64Pdf = dataUri.includes(',') ? dataUri.split(',')[1] : dataUri;
@@ -1258,13 +1298,18 @@ export function buildReceiptStandaloneHtml(input: ReceiptPdfInput): {
       </div>
     </div>
 
-    ${
-      settings.receiptFooter
-        ? `<div style="margin-top:8mm;padding-top:3mm;border-top:0.2mm solid #e2e8f0;text-align:center;font-size:8.2pt;color:#64748b;white-space:pre-line;">${escapeHtml(
-            settings.receiptFooter
-          )}</div>`
-        : ''
-    }
+    <div style="margin-top:8mm;padding-top:3mm;border-top:0.2mm solid #e2e8f0;text-align:center;">
+      ${
+        getCustomReceiptFooter(settings.receiptFooter)
+          ? `<div style="font-size:8.2pt;color:#64748b;white-space:pre-line;margin-bottom:1.5mm;">${escapeHtml(
+              getCustomReceiptFooter(settings.receiptFooter)
+            )}</div>`
+          : ''
+      }
+      <div style="font-size:8pt;font-weight:700;color:#0f172a;">${escapeHtml(
+        GRAFINO_POWERED_BY_LINE
+      )}</div>
+    </div>
   </div>
 </body>
 </html>`;
@@ -1502,12 +1547,17 @@ export function buildReceiptStandaloneHtml(input: ReceiptPdfInput): {
     }
 
     ${
-      settings.receiptFooter
+      getCustomReceiptFooter(settings.receiptFooter)
         ? `<div style="text-align:center;font-size:${smallFontPt}pt;color:#334155;margin-top:1.5mm;white-space:pre-line;">${escapeHtml(
-            settings.receiptFooter
+            getCustomReceiptFooter(settings.receiptFooter)
           )}</div>`
         : ''
     }
+    <div style="text-align:center;font-family:Arial,Helvetica,sans-serif;font-size:${
+      is58 ? 6.5 : 7.3
+    }pt;font-weight:700;color:#000000;margin-top:1.5mm;">${escapeHtml(
+      GRAFINO_POWERED_BY_LINE
+    )}</div>
   </div>
 </body>
 </html>`;
@@ -1573,7 +1623,7 @@ export function buildBluetoothReceiptData(params: {
     })),
     totalPaidText: formatMoney(document.totalPaid, sym),
     changeDueText: formatMoney(document.changeDue, sym),
-    footerNote: settings.receiptFooter?.trim() || undefined,
+    footerNote: composeReceiptFooterText(settings.receiptFooter),
   };
 }
 
@@ -1840,15 +1890,17 @@ export function buildReceiptWhatsAppMessage(params: {
   }
 
   lines.push('------------------------');
-  if (settings.receiptFooter?.trim()) {
-    lines.push(settings.receiptFooter.trim());
+  const customWhatsAppFooter = getCustomReceiptFooter(settings.receiptFooter);
+  if (customWhatsAppFooter) {
+    lines.push(customWhatsAppFooter);
   }
-  const hasThanks = /thank/i.test(settings.receiptFooter || '');
+  const hasThanks = /thank/i.test(customWhatsAppFooter);
   if (!hasThanks) {
     lines.push(
       `Thank you for shopping with *${storeName}*! We appreciate your visit and look forward to serving you again.`
     );
   }
+  lines.push(GRAFINO_POWERED_BY_LINE);
 
   return lines.join('\n');
 }

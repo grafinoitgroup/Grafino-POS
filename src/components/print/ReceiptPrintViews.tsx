@@ -2,6 +2,10 @@ import React from 'react';
 import { Store } from 'lucide-react';
 import type { AroniumDocument, Branch, StoreSettings } from '../../types/pos';
 import { formatMoney, formatQuantity, roundMoney } from '../../utils/posEngine';
+import {
+  GRAFINO_POWERED_BY_LINE,
+  getCustomReceiptFooter,
+} from '../../utils/receiptPrinter';
 import { BarcodeSvg } from './BarcodeSvg';
 
 interface PrintViewProps {
@@ -230,11 +234,17 @@ export const ThermalReceipt80mm: React.FC<PrintViewProps> = ({
         </div>
       )}
 
-      {settings.receiptFooter && (
+      {getCustomReceiptFooter(settings.receiptFooter) && (
         <div className="text-center text-[10px] text-slate-600 whitespace-pre-line pt-1">
-          {settings.receiptFooter}
+          {getCustomReceiptFooter(settings.receiptFooter)}
         </div>
       )}
+      <div
+        data-testid="receipt-powered-by-footer"
+        className="text-center text-[9.5px] font-sans font-bold text-slate-950 pt-1"
+      >
+        {GRAFINO_POWERED_BY_LINE}
+      </div>
     </div>
   );
 };
@@ -435,8 +445,18 @@ export const A4InvoiceView: React.FC<PrintViewProps> = ({ document, branch, sett
       </div>
 
       {/* Footer */}
-      <div className="pt-4 border-t border-slate-200 text-center text-[11px] text-slate-500 whitespace-pre-line">
-        {settings.receiptFooter}
+      <div className="pt-4 border-t border-slate-200 text-center space-y-1">
+        {getCustomReceiptFooter(settings.receiptFooter) && (
+          <div className="text-[11px] text-slate-500 whitespace-pre-line">
+            {getCustomReceiptFooter(settings.receiptFooter)}
+          </div>
+        )}
+        <div
+          data-testid="invoice-powered-by-footer"
+          className="text-[11px] font-bold text-slate-950"
+        >
+          {GRAFINO_POWERED_BY_LINE}
+        </div>
       </div>
     </div>
   );
