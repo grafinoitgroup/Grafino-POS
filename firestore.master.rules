@@ -70,24 +70,26 @@ service cloud.firestore {
       let prevAI = resource.data.aiConfig;
       let nextAI = request.resource.data.aiConfig;
       let changedAIKeys = nextAI.diff(prevAI).affectedKeys();
-      let prevUsed = prevAI.usedCredits is number ? prevAI.usedCredits : 0;
+      let prevUsed = ('usedCredits' in prevAI && prevAI.usedCredits is number) ? prevAI.usedCredits : 0;
+      let maxPerAction = ('creditsPerAction' in prevAI && prevAI.creditsPerAction is number && prevAI.creditsPerAction > 0)
+        ? prevAI.creditsPerAction
+        : 5;
       let isCreditIncrement =
         prevAI.enabled == true &&
-        prevAI.creditsPerAction is number &&
-        prevAI.creditsPerAction > 0 &&
+        'monthlyCredits' in prevAI &&
         prevAI.monthlyCredits is number &&
         prevAI.monthlyCredits > 0 &&
         changedAIKeys.hasOnly(['usedCredits']) &&
         nextAI.usedCredits is number &&
         nextAI.usedCredits > prevUsed &&
-        nextAI.usedCredits <= prevUsed + prevAI.creditsPerAction &&
+        nextAI.usedCredits <= prevUsed + maxPerAction &&
         nextAI.usedCredits <= prevAI.monthlyCredits;
       let isMonthlyReset =
         changedAIKeys.hasOnly(['usedCredits', 'quotaResetMonth']) &&
         nextAI.usedCredits == 0 &&
         nextAI.quotaResetMonth is string &&
         nextAI.quotaResetMonth.matches('^[0-9]{4}-[0-9]{2}$') &&
-        (!(prevAI.quotaResetMonth is string) || nextAI.quotaResetMonth > prevAI.quotaResetMonth);
+        (!('quotaResetMonth' in prevAI) || !(prevAI.quotaResetMonth is string) || nextAI.quotaResetMonth > prevAI.quotaResetMonth);
       return isSignedIn()
         && isActiveLicense()
         && changedTopKeys.hasOnly(['aiConfig', 'updatedAt'])

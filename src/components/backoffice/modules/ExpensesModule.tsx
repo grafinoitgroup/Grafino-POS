@@ -1,11 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Building,
   Calendar,
+  Camera,
   Edit3,
+  Loader2,
   Plus,
   ReceiptText,
   Search,
+  Sparkles,
   Trash2,
   UserCheck,
   Users,
@@ -14,11 +17,20 @@ import {
   X,
 } from 'lucide-react';
 import { usePOS } from '../../../context/POSContext';
+import { deductShopAICreditsInMaster, normalizeShopCode } from '../../../lib/firebase';
 import type {
   ExpenseCategory,
   ExpensePaymentMethod,
   ExpenseRecord,
 } from '../../../types/pos';
+import {
+  extractExpenseFromImage,
+  getAICreditCost,
+  getAIQuotaStatus,
+  isAIConfiguredAndEnabled,
+  readFileAsBase64,
+  resolveMediaMimeType,
+} from '../../../utils/aiImportEngine';
 import { formatMoney } from '../../../utils/posEngine';
 
 const CATEGORY_META: Record<
@@ -137,11 +149,28 @@ export const ExpensesModule: React.FC = () => {
     expenses,
     staff,
     activeBranch,
+    activeCashier,
     shopQuotas,
+    aiConfig,
+    activeStore,
+    boundShopCode,
+    showToast,
     addExpense,
     updateExpense,
     deleteExpense,
   } = usePOS();
+
+  const normalizedRole = (activeCashier?.role || '').toLowerCase();
+  const isOwnerOrAdmin =
+    normalizedRole === 'owner' ||
+    normalizedRole === 'admin' ||
+    normalizedRole === 'super_admin';
+
+  const aiEnabled = isAIConfiguredAndEnabled(aiConfig);
+  const expenseScanCost = getAICreditCost(aiConfig, 'expense_scan');
+  const expenseScanQuota = getAIQuotaStatus(aiConfig, 'expense_scan');
+  const billFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [scanningBill, setScanningBill] = useState(false);
 
   const currentMonth = useMemo(() => getCurrentMonthKey(), []);
   const [monthFilter, setMonthFilter] = useState<string>(currentMonth);
@@ -427,11 +456,109 @@ export const ExpensesModule: React.FC = () => {
     }
   };
 
+  const triggerBillScanPicker = () => {
+    if (scanningBill) return;
+    if (!aiEnabled) {
+      showToast('warning', 'Grafino AI 2.0 is not enabled or missing an API key.');
+      return;
+    }
+    if (expenseScanQuota.remainingCredits < expenseScanCost) {
+      showToast(
+        'warning',
+        `Insufficient AI credits. Scanning an expense bill requires ${expenseScanCost} credits (${expenseScanQuota.remainingCredits} remaining).`
+      );
+      return;
+    }
+    billFileInputRef.current?.click();
+  };
+
+  const handleBillFileSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    const mimeType = resolveMediaMimeType(file);
+    if (!mimeType) {
+      showToast('error', 'Please upload a valid bill photo (JPG, PNG, WEBP) or PDF file.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      showToast('error', 'File is too large. Please upload a bill smaller than 10 MB.');
+      return;
+    }
+    if (expenseScanQuota.remainingCredits < expenseScanCost) {
+      showToast(
+        'warning',
+        `Insufficient AI credits. Scanning an expense bill requires ${expenseScanCost} credits (${expenseScanQuota.remainingCredits} remaining).`
+      );
+      return;
+    }
+
+    setScanningBill(true);
+    setFormError(null);
+    try {
+      const base64 = await readFileAsBase64(file);
+      const res = await extractExpenseFromImage(base64, mimeType, aiConfig);
+      if (!res.ok) {
+        if (modalOpen && !editingExpense) {
+          setFormError(res.error);
+        }
+        showToast('error', res.error);
+        return;
+      }
+
+      const shopCode = normalizeShopCode(
+        boundShopCode || activeStore?.shopCode || activeStore?.code || ''
+      );
+      if (shopCode) {
+        await deductShopAICreditsInMaster(
+          shopCode,
+          res.creditsRequired,
+          aiConfig,
+          activeStore
+        );
+      }
+
+      setEditingExpense(null);
+      setCategory(res.expense.category);
+      setSelectedStaffId('');
+      setCustomEmployeeName('');
+      setTitle(res.expense.title);
+      setAmountInput(String(res.expense.amount));
+      setDateInput(res.expense.date || getTodayDateString());
+      setPaymentMethod(res.expense.paymentMethod);
+      setReferenceNo(res.expense.referenceNo);
+      setNotes(res.expense.notes);
+      setFormError(null);
+      setModalOpen(true);
+      showToast(
+        'success',
+        `Bill scanned (${res.creditsRequired} credits used). Please review details and click Save Expense.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to read the uploaded expense bill. No credits were deducted.';
+      showToast('error', msg);
+    } finally {
+      setScanningBill(false);
+    }
+  };
+
   const activePeriodLabel =
     monthFilter === 'all' ? 'All Months' : formatMonthLabel(monthFilter);
 
   return (
     <div className="space-y-4">
+      <input
+        ref={billFileInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,application/pdf"
+        className="hidden"
+        onChange={(e) => void handleBillFileSelected(e)}
+      />
+
       {/* Header Row */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
@@ -444,15 +571,37 @@ export const ExpensesModule: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          data-testid="add-expense-btn"
-          onClick={openAddModal}
-          className="h-10 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4 shrink-0" />
-          <span>Add Expense</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {aiEnabled && (
+            <button
+              type="button"
+              data-testid="scan-expense-bill-btn"
+              onClick={triggerBillScanPicker}
+              disabled={scanningBill || shopQuotas.isStorageFull}
+              className="h-10 min-h-[42px] md:min-h-0 px-3.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {scanningBill ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <Camera className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {scanningBill
+                  ? 'Scanning Bill...'
+                  : `Scan Expense Bill (AI · ${expenseScanCost} Credits)`}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="add-expense-btn"
+            onClick={openAddModal}
+            className="h-10 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>Add Expense</span>
+          </button>
+        </div>
       </div>
 
       {shopQuotas.isStorageFull && (
@@ -637,107 +786,226 @@ export const ExpensesModule: React.FC = () => {
             </div>
           </div>
         ) : (
-          <div className="w-full overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <th className="py-3 px-4 whitespace-nowrap">Date</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Category</th>
-                  <th className="py-3 px-4">Title / Employee</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Payment Method</th>
-                  <th className="py-3 px-4">Notes</th>
-                  <th className="py-3 px-4 text-right whitespace-nowrap">Amount (PKR)</th>
-                  <th className="py-3 px-4 text-right whitespace-nowrap">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {filteredExpenses.map((exp) => {
-                  const catInfo = CATEGORY_META[exp.category] ?? CATEGORY_META.other;
-                  return (
-                    <tr
-                      key={exp.id}
-                      className="hover:bg-slate-50/80 transition-colors"
-                    >
-                      <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap tabular-nums">
-                        {exp.date}
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${catInfo.badgeClass}`}
-                        >
-                          {catInfo.shortLabel}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 min-w-[200px]">
-                        <div className="font-semibold text-slate-900">{exp.title}</div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                          {exp.staffName && (
-                            <span className="inline-flex items-center gap-1 text-blue-700 font-medium">
-                              <UserCheck className="w-3 h-3 shrink-0" />
-                              {exp.staffName}
-                            </span>
-                          )}
-                          {exp.referenceNo && (
-                            <span className="font-mono text-slate-500">
-                              Ref: {exp.referenceNo}
-                            </span>
-                          )}
+          <>
+            {/* Mobile Expense Cards (< md) */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {filteredExpenses.map((exp) => {
+                const catInfo = CATEGORY_META[exp.category] ?? CATEGORY_META.other;
+                return (
+                  <div
+                    key={exp.id}
+                    className="w-full max-w-full overflow-hidden p-3.5 space-y-2.5"
+                  >
+                    {/* Top row: Expense Title (left) & full Rs. Amount (right) */}
+                    <div className="flex items-start justify-between gap-3 min-w-0">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-sm text-slate-900 break-words leading-snug">
+                          {exp.title}
                         </div>
-                      </td>
-                      <td className="py-3 px-4 text-slate-700 font-medium whitespace-nowrap">
-                        {PAYMENT_METHOD_LABELS[exp.paymentMethod] ?? exp.paymentMethod}
-                      </td>
-                      <td className="py-3 px-4 text-slate-500 max-w-[240px]">
-                        {exp.notes ? (
-                          <span className="line-clamp-2">{exp.notes}</span>
-                        ) : (
-                          <span className="text-slate-300">—</span>
+                        {(exp.staffName || exp.referenceNo) && (
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                            {exp.staffName && (
+                              <span className="inline-flex items-center gap-1 text-blue-700 font-medium">
+                                <UserCheck className="w-3 h-3 shrink-0" />
+                                <span>{exp.staffName}</span>
+                              </span>
+                            )}
+                            {exp.referenceNo && (
+                              <span className="font-mono break-all">
+                                Ref: {exp.referenceNo}
+                              </span>
+                            )}
+                          </div>
                         )}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 whitespace-nowrap tabular-nums">
+                      </div>
+                      <div className="font-mono font-bold text-sm text-slate-900 whitespace-nowrap tabular-nums shrink-0">
                         {formatMoney(exp.amount)}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1">
+                      </div>
+                    </div>
+
+                    {/* Middle row: Category badge, Date & Payment Method */}
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md border font-semibold ${catInfo.badgeClass}`}
+                      >
+                        {catInfo.shortLabel}
+                      </span>
+                      <span className="font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                        {exp.date}
+                      </span>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-medium text-slate-700 whitespace-nowrap">
+                        {PAYMENT_METHOD_LABELS[exp.paymentMethod] ?? exp.paymentMethod}
+                      </span>
+                    </div>
+
+                    {/* Bottom row: Notes (if any) & actions */}
+                    {(exp.notes || isOwnerOrAdmin) && (
+                      <div className="flex items-start justify-between gap-2 pt-2 border-t border-slate-100">
+                        <div className="min-w-0 flex-1 text-xs text-slate-500 break-words">
+                          {exp.notes ? exp.notes : ''}
+                        </div>
+                        <div className="inline-flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => openEditModal(exp)}
                             aria-label={`Edit ${exp.title}`}
-                            title="Edit expense"
-                            className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 inline-flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer"
+                            className="min-h-[38px] px-3 rounded-lg border border-slate-200 bg-white active:bg-slate-100 text-slate-700 inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
                           >
-                            <Edit3 className="w-3.5 h-3.5" />
+                            <Edit3 className="w-3.5 h-3.5 shrink-0" />
                             <span>Edit</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(exp)}
-                            aria-label={`Delete ${exp.title}`}
-                            title="Delete expense"
-                            className="h-8 w-8 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 inline-flex items-center justify-center transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {isOwnerOrAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(exp)}
+                              aria-label={`Delete ${exp.title}`}
+                              className="min-h-[38px] px-3 rounded-lg border border-rose-200 bg-rose-50 active:bg-rose-100 text-rose-700 inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>Delete</span>
+                            </button>
+                          )}
                         </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-              <tfoot>
-                <tr className="bg-slate-50 border-t border-slate-200 text-xs font-bold text-slate-900">
-                  <td colSpan={5} className="py-3 px-4 text-right text-slate-600">
-                    Filtered Total ({filteredExpenses.length}{' '}
+                      </div>
+                    )}
+                    {!exp.notes && !isOwnerOrAdmin && (
+                      <div className="flex justify-end pt-2 border-t border-slate-100">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(exp)}
+                          aria-label={`Edit ${exp.title}`}
+                          className="min-h-[38px] px-3 rounded-lg border border-slate-200 bg-white active:bg-slate-100 text-slate-700 inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Edit</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Non-truncated Mobile Filtered Total Footer */}
+              <div className="w-full max-w-full overflow-hidden p-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3">
+                <div className="min-w-0 text-xs font-semibold text-slate-600">
+                  Filtered Total
+                  <span className="ml-1 text-[11px] font-normal text-slate-500">
+                    ({filteredExpenses.length}{' '}
                     {filteredExpenses.length === 1 ? 'record' : 'records'})
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono text-sm font-bold text-slate-900 whitespace-nowrap tabular-nums">
-                    {formatMoney(kpiStats.total)}
-                  </td>
-                  <td className="py-3 px-4" />
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+                  </span>
+                </div>
+                <div className="font-mono text-sm font-bold text-slate-900 whitespace-nowrap tabular-nums shrink-0">
+                  {formatMoney(kpiStats.total)}
+                </div>
+              </div>
+            </div>
+
+            {/* Desktop Expenses Table (md+ unchanged) */}
+            <div className="hidden md:block">
+              <div className="w-full overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      <th className="py-3 px-4 whitespace-nowrap">Date</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Category</th>
+                      <th className="py-3 px-4">Title / Employee</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Payment Method</th>
+                      <th className="py-3 px-4">Notes</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">Amount (PKR)</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {filteredExpenses.map((exp) => {
+                      const catInfo = CATEGORY_META[exp.category] ?? CATEGORY_META.other;
+                      return (
+                        <tr
+                          key={exp.id}
+                          className="hover:bg-slate-50/80 transition-colors"
+                        >
+                          <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap tabular-nums">
+                            {exp.date}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${catInfo.badgeClass}`}
+                            >
+                              {catInfo.shortLabel}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 min-w-[200px]">
+                            <div className="font-semibold text-slate-900">{exp.title}</div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                              {exp.staffName && (
+                                <span className="inline-flex items-center gap-1 text-blue-700 font-medium">
+                                  <UserCheck className="w-3 h-3 shrink-0" />
+                                  {exp.staffName}
+                                </span>
+                              )}
+                              {exp.referenceNo && (
+                                <span className="font-mono text-slate-500">
+                                  Ref: {exp.referenceNo}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-slate-700 font-medium whitespace-nowrap">
+                            {PAYMENT_METHOD_LABELS[exp.paymentMethod] ?? exp.paymentMethod}
+                          </td>
+                          <td className="py-3 px-4 text-slate-500 max-w-[240px]">
+                            {exp.notes ? (
+                              <span className="line-clamp-2">{exp.notes}</span>
+                            ) : (
+                              <span className="text-slate-300">—</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 whitespace-nowrap tabular-nums">
+                            {formatMoney(exp.amount)}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(exp)}
+                                aria-label={`Edit ${exp.title}`}
+                                title="Edit expense"
+                                className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 inline-flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(exp)}
+                                aria-label={`Delete ${exp.title}`}
+                                title="Delete expense"
+                                className="h-8 w-8 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 inline-flex items-center justify-center transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-50 border-t border-slate-200 text-xs font-bold text-slate-900">
+                      <td colSpan={5} className="py-3 px-4 text-right text-slate-600">
+                        Filtered Total ({filteredExpenses.length}{' '}
+                        {filteredExpenses.length === 1 ? 'record' : 'records'})
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-sm font-bold text-slate-900 whitespace-nowrap tabular-nums">
+                        {formatMoney(kpiStats.total)}
+                      </td>
+                      <td className="py-3 px-4" />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          </>
         )}
       </div>
 
@@ -751,7 +1019,7 @@ export const ExpensesModule: React.FC = () => {
         >
           <div className="w-full h-[100dvh] rounded-none md:h-auto md:max-h-[90vh] md:max-w-xl md:rounded-xl bg-white border-0 md:border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
             {/* Modal Header */}
-            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0">
+            <div className="safe-top sticky top-0 z-10 px-4 md:px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center shrink-0">
                   <Wallet className="w-4 h-4" />
@@ -781,6 +1049,40 @@ export const ExpensesModule: React.FC = () => {
                 {formError && (
                   <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-medium">
                     {formError}
+                  </div>
+                )}
+
+                {!editingExpense && aiEnabled && (
+                  <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <Sparkles className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-indigo-950">
+                          Auto-fill from Bill Photo or PDF
+                        </div>
+                        <p className="text-[11px] text-indigo-800/80">
+                          Upload a utility bill, rent receipt, or invoice to pre-fill fields before
+                          saving ({expenseScanQuota.remainingCredits} credits left).
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={triggerBillScanPicker}
+                      disabled={scanningBill || shopQuotas.isStorageFull}
+                      className="h-9 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {scanningBill ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>
+                        {scanningBill
+                          ? 'Scanning...'
+                          : `Scan Bill (${expenseScanCost} Credits)`}
+                      </span>
+                    </button>
                   </div>
                 )}
 
@@ -980,18 +1282,18 @@ export const ExpensesModule: React.FC = () => {
               </div>
 
               {/* Modal Footer */}
-              <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+              <div className="sticky bottom-0 z-10 px-4 md:px-5 pt-3 pb-safe md:py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="h-10 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  className="h-10 min-h-[42px] md:min-h-0 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={saving || (!editingExpense && shopQuotas.isStorageFull)}
-                  className="h-10 px-5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                  className="h-10 min-h-[42px] md:min-h-0 px-5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
                 >
                   {saving
                     ? 'Saving...'

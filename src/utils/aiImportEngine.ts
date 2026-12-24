@@ -1,9 +1,49 @@
-import type { AIConfig, AIModelId, AIQuotaHistoryEntry, Product } from '../types/pos';
+import type {
+  AIActionCreditCosts,
+  AIActionType,
+  AIAdvisorResponse,
+  AIAgentAction,
+  AIAgentPaymentMethod,
+  AIConfig,
+  AIModelId,
+  AIQuotaHistoryEntry,
+  ExpenseCategory,
+  ExpensePaymentMethod,
+  Product,
+} from '../types/pos';
 import { generateInternalEan13, isValidEan13, roundMoney } from './posEngine';
 
 export const AI_DISPLAY_NAME = 'Grafino AI 2.0';
 export const AI_MAX_ROWS_PER_CHUNK = 50;
 export const AI_CHUNK_DELAY_MS = 2000;
+
+export const DEFAULT_AI_ACTION_CREDITS: Record<AIActionType, number> = {
+  chat_advisor: 1,
+  expense_scan: 2,
+  catalog_audit: 2,
+  reorder_insights: 2,
+  bulk_import: 5,
+};
+
+function clampActionCreditCost(value: unknown, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.min(5, Math.max(1, Math.floor(num)));
+}
+
+export function getAICreditCost(
+  config?: Partial<AIConfig> | null,
+  action: AIActionType = 'bulk_import'
+): number {
+  const overrides = config?.actionCredits;
+  if (overrides && typeof overrides[action] === 'number' && overrides[action]! > 0) {
+    return clampActionCreditCost(overrides[action], DEFAULT_AI_ACTION_CREDITS[action]);
+  }
+  if (action === 'bulk_import') {
+    return clampActionCreditCost(config?.creditsPerAction, DEFAULT_AI_ACTION_CREDITS.bulk_import);
+  }
+  return DEFAULT_AI_ACTION_CREDITS[action];
+}
 
 export const AI_MODEL_OPTIONS: Array<{ value: AIModelId; label: string; description: string }> = [
   {
@@ -61,6 +101,21 @@ export function normalizeAIConfig(raw?: Partial<AIConfig> | null): AIConfig {
     ? raw.quotaHistory.filter((h): h is AIQuotaHistoryEntry => Boolean(h && typeof h === 'object'))
     : [];
 
+  const rawActionCredits =
+    raw.actionCredits && typeof raw.actionCredits === 'object' ? raw.actionCredits : undefined;
+  let actionCredits: AIActionCreditCosts | undefined;
+  if (rawActionCredits) {
+    const cleaned: AIActionCreditCosts = {};
+    (Object.keys(DEFAULT_AI_ACTION_CREDITS) as AIActionType[]).forEach((key) => {
+      if (typeof rawActionCredits[key] === 'number' && rawActionCredits[key]! > 0) {
+        cleaned[key] = clampActionCreditCost(rawActionCredits[key], DEFAULT_AI_ACTION_CREDITS[key]);
+      }
+    });
+    if (Object.keys(cleaned).length > 0) {
+      actionCredits = cleaned;
+    }
+  }
+
   return {
     enabled: Boolean(raw.enabled),
     aiDisplayName: AI_DISPLAY_NAME,
@@ -70,6 +125,7 @@ export function normalizeAIConfig(raw?: Partial<AIConfig> | null): AIConfig {
     monthlyCredits,
     usedCredits,
     creditsPerAction,
+    ...(actionCredits ? { actionCredits } : {}),
     quotaResetMonth,
     quotaHistory,
   };
@@ -93,14 +149,18 @@ export interface AIQuotaStatus {
   tone: 'healthy' | 'low' | 'exhausted';
 }
 
-export function getAIQuotaStatus(config?: Partial<AIConfig> | null): AIQuotaStatus {
+export function getAIQuotaStatus(
+  config?: Partial<AIConfig> | null,
+  action: AIActionType = 'bulk_import'
+): AIQuotaStatus {
   const cfg = normalizeAIConfig(config);
+  const requiredCredits = getAICreditCost(cfg, action);
   const remainingCredits = Math.max(0, cfg.monthlyCredits - cfg.usedCredits);
   const remainingPercent =
     cfg.monthlyCredits > 0 ? Math.min(100, Math.round((remainingCredits / cfg.monthlyCredits) * 100)) : 0;
   const usedPercent =
     cfg.monthlyCredits > 0 ? Math.min(100, Math.round((cfg.usedCredits / cfg.monthlyCredits) * 100)) : 100;
-  const canRunAction = remainingCredits >= cfg.creditsPerAction;
+  const canRunAction = remainingCredits >= requiredCredits;
 
   let tone: AIQuotaStatus['tone'] = 'healthy';
   if (remainingCredits <= 0 || !canRunAction) {
@@ -113,7 +173,7 @@ export function getAIQuotaStatus(config?: Partial<AIConfig> | null): AIQuotaStat
     monthlyCredits: cfg.monthlyCredits,
     usedCredits: cfg.usedCredits,
     remainingCredits,
-    creditsPerAction: cfg.creditsPerAction,
+    creditsPerAction: requiredCredits,
     remainingPercent,
     usedPercent,
     canRunAction,
@@ -259,13 +319,14 @@ function buildInstructionPrompt(
   if (mode === 'products') {
     const catHint =
       existingCategories.length > 0
-        ? `Prefer matching one of these existing store categories when relevant: ${existingCategories.join(', ')}.`
-        : 'Assign a clear retail category name (e.g. Groceries, Beverages, Dairy, Snacks, Personal Care).';
+        ? `ALWAYS assign the closest matching store category from this exact list: ${existingCategories.join(', ')}. Only invent a new category name if none of those fit.`
+        : 'Assign a clear retail category name (e.g. Groceries, Beverages, Dairy, Snacks, Household, Personal Care).';
     return [
       'Extract all retail/supermarket products from the provided supplier bill, price list, CSV, or text.',
       'Return valid JSON matching the exact schema under {"items": [...]}.',
       'Rules:',
       '- Extract ONLY the distinct products actually listed in the source. NEVER invent, repeat, or duplicate rows, and skip grand totals, subtotals, tax lines, invoice headers, and footers.',
+      '- AUTO-CLEAN messy wholesale product names into clear, customer-friendly retail Title Case names with standardized units (e.g. "DLD OIL 1L" -> "Dalda Cooking Oil 1L", "TPL DND 900G" -> "Tapal Danedar Tea 900g", "SRF EXCL 1KG" -> "Surf Excel 1kg", "OLP MILK 1LTR" -> "Olpers Milk 1L", "LFTB SOAP 120G" -> "Lifebuoy Soap 120g"). Expand obvious brand/product abbreviations while preserving exact weights, volumes, flavors, and pack sizes.',
       '- Prices are numeric values in PKR (strip "Rs.", "PKR", commas).',
       '- If only one price is shown on a wholesale bill, set costPrice to that price and estimate salePrice at ~15% markup; if only a retail price is shown, set salePrice to it and estimate costPrice at ~80% of salePrice.',
       '- unit must be one of "pcs", "kg", "L", "pack".',
@@ -310,7 +371,7 @@ function mapHttpErrorToFriendlyMessage(status: number, rawMessage?: string): str
     return `${AI_DISPLAY_NAME} could not read the uploaded file or input format. Please try a clearer image, PDF, or plain CSV/text.`;
   }
   if (status === 503) {
-    return `${AI_DISPLAY_NAME} service is temporarily unavailable (HTTP 503). Please check your API key configuration or try again shortly.`;
+    return `${AI_DISPLAY_NAME} is busy right now. Please wait 5 seconds and try again (no credits were deducted).`;
   }
   if (status >= 500) {
     return `${AI_DISPLAY_NAME} service is temporarily busy (HTTP ${status}). No credits were deducted. Please try again shortly.`;
@@ -329,8 +390,80 @@ function parseJsonResponseText(rawText: string): unknown {
   return JSON.parse(stripped);
 }
 
+const MISSING_API_KEY_MESSAGE =
+  'Grafino AI 2.0 API key is missing. Please add your key in SuperAdmin or Settings.';
+
+const RETRY_BACKOFF_MS = [1500, 3000] as const;
+
+function getAlternateFlashModel(model: string): AIModelId {
+  return model === 'gemini-3.5-flash-lite' ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite';
+}
+
+/**
+ * Shared Gemini REST caller with automatic exponential backoff retries on HTTP 503/429
+ * and 1 alternate Flash model fallback attempt when the primary model remains overloaded (503/429).
+ */
+async function fetchGeminiWithRetry(
+  model: AIModelId | string,
+  apiKey: string,
+  payload: Record<string, unknown>
+): Promise<{ response: Response } | { networkError: true }> {
+  const cleanKey = apiKey.trim();
+  const primaryModel = (model ?? 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
+  const bodyJson = JSON.stringify(payload);
+
+  const postToModel = (targetModel: string): Promise<Response> =>
+    fetch(`https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey,
+      },
+      body: bodyJson,
+    });
+
+  let lastResponse: Response | null = null;
+
+  for (let attempt = 0; attempt <= RETRY_BACKOFF_MS.length; attempt += 1) {
+    let response: Response;
+    try {
+      response = await postToModel(primaryModel);
+    } catch {
+      if (attempt < RETRY_BACKOFF_MS.length) {
+        await sleep(RETRY_BACKOFF_MS[attempt]);
+        continue;
+      }
+      return { networkError: true };
+    }
+
+    lastResponse = response;
+
+    if (response.status !== 503 && response.status !== 429) {
+      return { response };
+    }
+
+    if (attempt < RETRY_BACKOFF_MS.length) {
+      await sleep(RETRY_BACKOFF_MS[attempt]);
+    }
+  }
+
+  // If primary model is still returning 503 or 429 after retries, try 1 fallback attempt on the alternate Flash model
+  if (lastResponse && (lastResponse.status === 503 || lastResponse.status === 429)) {
+    const fallbackModel = getAlternateFlashModel(primaryModel);
+    try {
+      const fallbackResponse = await postToModel(fallbackModel);
+      return { response: fallbackResponse };
+    } catch {
+      // Keep the primary 503/429 response so caller shows the clear busy/rate-limit message
+      return { response: lastResponse };
+    }
+  }
+
+  return lastResponse ? { response: lastResponse } : { networkError: true };
+}
+
 async function callAIContentEndpoint(params: {
-  apiKey: string;
+  apiKey?: string;
   model: AIModelId;
   parts: Array<Record<string, unknown>>;
   responseSchema?: Record<string, unknown>;
@@ -341,7 +474,7 @@ async function callAIContentEndpoint(params: {
     return {
       ok: false,
       status: 401,
-      error: `${AI_DISPLAY_NAME} API key is not configured. Please enter your API key in Settings or contact your POS Administrator.`,
+      error: MISSING_API_KEY_MESSAGE,
     };
   }
 
@@ -362,25 +495,15 @@ async function callAIContentEndpoint(params: {
   };
 
   const resolvedModel = (params.model ?? 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${resolvedModel}:generateContent`;
-
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': cleanKey,
-      },
-      body: JSON.stringify(body),
-    });
-  } catch {
+  const fetchResult = await fetchGeminiWithRetry(resolvedModel, cleanKey, body);
+  if ('networkError' in fetchResult) {
     return {
       ok: false,
       status: 0,
       error: `Unable to reach ${AI_DISPLAY_NAME}. Check your internet connection and try again. No credits were deducted.`,
     };
   }
+  const response = fetchResult.response;
 
   if (!response.ok) {
     let detail = '';
@@ -757,6 +880,12 @@ export async function extractBulkImportWithAI(
       sanitizeProductRow(item, idx, usedBarcodes, defaultCategory)
     );
     const rows = deduplicateExtractedProducts(sanitized);
+    if (rows.length === 0) {
+      return {
+        ok: false,
+        error: `${AI_DISPLAY_NAME} did not find any valid product rows in the provided input. No credits were deducted.`,
+      };
+    }
     return { ok: true, rows, chunksProcessed };
   }
 
@@ -984,4 +1113,1249 @@ export async function analyzeProductImportChat(
     rows,
     chunksProcessed,
   };
+}
+
+// ============================================================================
+// AI EXPENSE BILL SCANNER (Image / PDF -> Pre-filled Expense Form)
+// ============================================================================
+const VALID_EXPENSE_CATEGORIES: ExpenseCategory[] = [
+  'employee_salary',
+  'shop_rent',
+  'godam_rent',
+  'utilities',
+  'maintenance',
+  'transport',
+  'misc',
+  'other',
+];
+
+const VALID_EXPENSE_PAYMENT_METHODS: ExpensePaymentMethod[] = [
+  'cash',
+  'bank_transfer',
+  'easypaisa_jazzcash',
+  'cheque',
+];
+
+const EXPENSE_BILL_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    category: { type: 'STRING', enum: VALID_EXPENSE_CATEGORIES },
+    title: { type: 'STRING' },
+    amount: { type: 'NUMBER' },
+    date: { type: 'STRING' },
+    paymentMethod: { type: 'STRING', enum: VALID_EXPENSE_PAYMENT_METHODS },
+    referenceNo: { type: 'STRING' },
+    notes: { type: 'STRING' },
+  },
+  required: ['category', 'title', 'amount'],
+};
+
+export interface AIExtractedExpense {
+  category: ExpenseCategory;
+  title: string;
+  amount: number;
+  date: string;
+  paymentMethod: ExpensePaymentMethod;
+  referenceNo: string;
+  notes: string;
+}
+
+export type ExtractExpenseFromImageResult =
+  | { ok: true; expense: AIExtractedExpense; creditsRequired: number }
+  | { ok: false; error: string; status?: number };
+
+export async function extractExpenseFromImage(
+  base64: string,
+  mimeType: string,
+  aiConfig: Partial<AIConfig>
+): Promise<ExtractExpenseFromImageResult> {
+  const cfg = normalizeAIConfig(aiConfig);
+  const creditsRequired = getAICreditCost(cfg, 'expense_scan');
+  const quota = getAIQuotaStatus(cfg, 'expense_scan');
+
+  if (!cfg.enabled) {
+    return {
+      ok: false,
+      status: 401,
+      error: `${AI_DISPLAY_NAME} is not enabled for this shop. Please contact your POS Administrator.`,
+    };
+  }
+  if (!cfg.apiKey.trim()) {
+    return {
+      ok: false,
+      status: 401,
+      error: MISSING_API_KEY_MESSAGE,
+    };
+  }
+
+  if (quota.remainingCredits < creditsRequired) {
+    return {
+      ok: false,
+      status: 402,
+      error: `Insufficient ${AI_DISPLAY_NAME} credits. Scanning an expense bill requires ${creditsRequired} credits (${quota.remainingCredits} remaining).`,
+    };
+  }
+
+  const cleanBase64 = (base64 ?? '').trim();
+  const cleanMime = (mimeType ?? '').trim();
+  if (!cleanBase64 || !cleanMime) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Please upload a valid expense bill image (JPG/PNG/WEBP) or PDF file.',
+    };
+  }
+
+  const prompt = [
+    'Read this retail shop expense bill, utility bill, rent receipt, salary slip, transport voucher, or maintenance invoice.',
+    'Extract the single total expense entry as JSON matching the exact schema.',
+    'Rules:',
+    `- category must be one of: ${VALID_EXPENSE_CATEGORIES.join(', ')}. Map electricity/gas/water/internet bills (e.g., LESCO, K-Electric, SNGPL, PTCL) to "utilities", shop rent to "shop_rent", warehouse/godown rent to "godam_rent", salaries/wages to "employee_salary", repairs/electrician/plumber to "maintenance", delivery/loading/fuel/rickshaw to "transport", tea/food/office supplies to "misc", otherwise "other".`,
+    '- title: concise, clear description (e.g., "Electricity Bill - LESCO (Dec 2026)", "Main Shop Rent", "Generator Fuel & Repair").',
+    '- amount: final payable total in PKR as a positive number (strip "Rs.", "PKR", commas). If both before-due-date and after-due-date totals appear, prefer the payable/due amount shown prominently.',
+    '- date: bill or payment date in "YYYY-MM-DD" format if readable, otherwise "".',
+    `- paymentMethod: one of ${VALID_EXPENSE_PAYMENT_METHODS.join(', ')} (infer from slip if mentioned, otherwise "cash").`,
+    '- referenceNo: bill number, consumer/reference number, or receipt/slip number if visible, otherwise "".',
+    '- notes: concise extra details (vendor name, meter reading, billing month, or address) if visible, otherwise "".',
+  ].join('\n');
+
+  const res = await callAIContentEndpoint({
+    apiKey: cfg.apiKey,
+    model: cfg.model,
+    responseSchema: EXPENSE_BILL_RESPONSE_SCHEMA,
+    parts: [
+      { text: prompt },
+      {
+        inlineData: {
+          mimeType: cleanMime,
+          data: cleanBase64,
+        },
+      },
+    ],
+  });
+
+  if (!res.ok) {
+    return { ok: false, error: res.error, status: res.status };
+  }
+
+  try {
+    const parsed = parseJsonResponseText(res.text) as Record<string, unknown>;
+    const rawCat = String(parsed?.category ?? '').trim() as ExpenseCategory;
+    const category: ExpenseCategory = VALID_EXPENSE_CATEGORIES.includes(rawCat) ? rawCat : 'other';
+    const rawPm = String(parsed?.paymentMethod ?? '').trim() as ExpensePaymentMethod;
+    const paymentMethod: ExpensePaymentMethod = VALID_EXPENSE_PAYMENT_METHODS.includes(rawPm)
+      ? rawPm
+      : 'cash';
+    const title = String(parsed?.title ?? '').trim().replace(/\s+/g, ' ').slice(0, 140);
+    const amount = roundMoney(Math.max(0, Number(parsed?.amount) || 0));
+    const rawDate = String(parsed?.date ?? '').trim();
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
+    const referenceNo = String(parsed?.referenceNo ?? '').trim().slice(0, 80);
+    const notes = String(parsed?.notes ?? '').trim().slice(0, 400);
+
+    if (!title || amount <= 0) {
+      return {
+        ok: false,
+        error: `${AI_DISPLAY_NAME} could not detect a valid expense title and amount on this bill. No credits were deducted.`,
+      };
+    }
+
+    return {
+      ok: true,
+      creditsRequired,
+      expense: {
+        category,
+        title,
+        amount,
+        date,
+        paymentMethod,
+        referenceNo,
+        notes,
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      error: `${AI_DISPLAY_NAME} could not parse structured expense details from this bill. No credits were deducted.`,
+    };
+  }
+}
+
+// ============================================================================
+// GRAFINO AI 2.0 BUSINESS ADVISOR (CHAT, REORDER/DEAD STOCK, CATALOG HEALTH)
+// ============================================================================
+function scrubAIBrandLeaks(text: string): string {
+  return text
+    .replace(/\bgoogle\s+gemini\b/gi, AI_DISPLAY_NAME)
+    .replace(/\bgemini\b/gi, AI_DISPLAY_NAME)
+    .replace(/\blarge language model\b/gi, 'assistant')
+    .replace(/\bLLM\b/g, AI_DISPLAY_NAME);
+}
+
+const ADVISOR_AGENT_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    reply: { type: 'STRING' },
+    actionType: {
+      type: 'STRING',
+      enum: [
+        'NONE',
+        'ADD_EXPENSE',
+        'UPDATE_PRODUCT_PRICE',
+        'CREATE_DISCOUNT_PROMO',
+        'SEND_UDHAR_WHATSAPP',
+        'RECEIVE_UDHAR_PAYMENT',
+        'SEND_SUPPLIER_WHATSAPP_ORDER',
+        'ADJUST_PRODUCT_STOCK',
+        'CREATE_COMBO_PRODUCT',
+      ],
+    },
+    addExpense: {
+      type: 'OBJECT',
+      properties: {
+        title: { type: 'STRING' },
+        category: { type: 'STRING', enum: VALID_EXPENSE_CATEGORIES },
+        amount: { type: 'NUMBER' },
+        paymentMethod: { type: 'STRING', enum: ['cash', 'bank', 'mobile'] },
+        date: { type: 'STRING' },
+        notes: { type: 'STRING' },
+      },
+    },
+    updateProductPrice: {
+      type: 'OBJECT',
+      properties: {
+        productId: { type: 'STRING' },
+        productName: { type: 'STRING' },
+        newSalePrice: { type: 'NUMBER' },
+        reason: { type: 'STRING' },
+      },
+    },
+    createDiscountPromo: {
+      type: 'OBJECT',
+      properties: {
+        name: { type: 'STRING' },
+        discountPercent: { type: 'NUMBER' },
+        productIds: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+        },
+        reason: { type: 'STRING' },
+      },
+    },
+    sendUdharWhatsapp: {
+      type: 'OBJECT',
+      properties: {
+        customerId: { type: 'STRING' },
+        customerName: { type: 'STRING' },
+        phone: { type: 'STRING' },
+        balance: { type: 'NUMBER' },
+        message: { type: 'STRING' },
+      },
+    },
+    receiveUdharPayment: {
+      type: 'OBJECT',
+      properties: {
+        customerId: { type: 'STRING' },
+        customerName: { type: 'STRING' },
+        amount: { type: 'NUMBER' },
+        paymentMethod: { type: 'STRING', enum: ['cash', 'bank', 'mobile'] },
+        notes: { type: 'STRING' },
+      },
+    },
+    sendSupplierWhatsappOrder: {
+      type: 'OBJECT',
+      properties: {
+        supplierId: { type: 'STRING' },
+        supplierName: { type: 'STRING' },
+        phone: { type: 'STRING' },
+        items: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              productName: { type: 'STRING' },
+              qty: { type: 'NUMBER' },
+            },
+          },
+        },
+        message: { type: 'STRING' },
+      },
+    },
+    adjustProductStock: {
+      type: 'OBJECT',
+      properties: {
+        productId: { type: 'STRING' },
+        productName: { type: 'STRING' },
+        delta: { type: 'NUMBER' },
+        reason: { type: 'STRING' },
+      },
+    },
+    createComboProduct: {
+      type: 'OBJECT',
+      properties: {
+        name: { type: 'STRING' },
+        salePrice: { type: 'NUMBER' },
+        items: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              productId: { type: 'STRING' },
+              productName: { type: 'STRING' },
+              qty: { type: 'NUMBER' },
+            },
+          },
+        },
+      },
+    },
+  },
+  required: ['reply', 'actionType'],
+};
+
+function parseFlexibleNumber(value: unknown): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0;
+  }
+  if (typeof value === 'string') {
+    const cleaned = value
+      .replace(/(?:rs\.?|pkr|%)/gi, '')
+      .replace(/,/g, '')
+      .trim();
+    if (!cleaned) return 0;
+    const direct = Number(cleaned);
+    if (Number.isFinite(direct)) return direct;
+    const match = cleaned.match(/-?\d+(?:\.\d+)?/);
+    if (match) {
+      const extracted = Number(match[0]);
+      if (Number.isFinite(extracted)) return extracted;
+    }
+  }
+  return 0;
+}
+
+function parseDiscountValue(value: unknown): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : NaN;
+  }
+  if (typeof value === 'string') {
+    const cleaned = value.replace(/,/g, '').trim();
+    if (!cleaned) return NaN;
+    const withoutPercent = cleaned.replace(/%|percent\b/gi, '').trim();
+    const direct = parseFloat(withoutPercent);
+    if (Number.isFinite(direct)) return direct;
+    const match = cleaned.match(/\d+(?:\.\d+)?/);
+    if (match) {
+      const extracted = parseFloat(match[0]);
+      if (Number.isFinite(extracted)) return extracted;
+    }
+  }
+  return NaN;
+}
+
+function extractFirstPercentFromText(text: string): number {
+  if (!text) return NaN;
+  const regex = /(\d+(?:\.\d+)?)\s*(?:%|percent\b)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const num = parseFloat(match[1]);
+    if (Number.isFinite(num) && num >= 1 && num <= 90) {
+      return num;
+    }
+  }
+  return NaN;
+}
+
+function sanitizeAgentAction(
+  parsed: Record<string, unknown>,
+  shopSummaryObj: Record<string, unknown> | null,
+  userPrompt = '',
+  aiReply = ''
+): { action: AIAgentAction | null; rejectedNote?: string } {
+  // Accept either flat schema ({ actionType, addExpense, ... }) or direct { proposedAction }
+  const direct =
+    parsed.proposedAction && typeof parsed.proposedAction === 'object'
+      ? (parsed.proposedAction as Record<string, unknown>)
+      : null;
+
+  const actionType = String(direct?.type ?? parsed.actionType ?? 'NONE')
+    .trim()
+    .toUpperCase();
+
+  if (!actionType || actionType === 'NONE' || actionType === 'NULL') {
+    return { action: null };
+  }
+
+  const productList = Array.isArray(shopSummaryObj?.products)
+    ? (shopSummaryObj!.products as Array<Record<string, unknown>>)
+    : [];
+  const productById = new Map(
+    productList
+      .filter((p) => typeof p?.id === 'string' && p.id.trim().length > 0)
+      .map((p) => [String(p.id).trim(), p])
+  );
+
+  const customerList = Array.isArray(shopSummaryObj?.customersWithUdhar)
+    ? (shopSummaryObj!.customersWithUdhar as Array<Record<string, unknown>>)
+    : [];
+  const customerById = new Map(
+    customerList
+      .filter((c) => typeof c?.id === 'string' && c.id.trim().length > 0)
+      .map((c) => [String(c.id).trim(), c])
+  );
+
+  const supplierList = Array.isArray(shopSummaryObj?.suppliers)
+    ? (shopSummaryObj!.suppliers as Array<Record<string, unknown>>)
+    : [];
+  const supplierById = new Map(
+    supplierList
+      .filter((s) => typeof s?.id === 'string' && s.id.trim().length > 0)
+      .map((s) => [String(s.id).trim(), s])
+  );
+
+  if (actionType === 'ADD_EXPENSE') {
+    const raw = (direct?.payload ?? parsed.addExpense) as Record<string, unknown> | undefined;
+    if (!raw || typeof raw !== 'object') return { action: null };
+    const title = String(raw.title ?? raw.name ?? raw.description ?? '').trim().slice(0, 140);
+    const amount = roundMoney(Math.max(0, parseFlexibleNumber(raw.amount)));
+    if (!title || amount <= 0) {
+      return {
+        action: null,
+        rejectedNote: 'Expense title and a positive PKR amount are required.',
+      };
+    }
+    const rawCat = String(raw.category ?? 'other').trim().toLowerCase() as ExpenseCategory;
+    const category = VALID_EXPENSE_CATEGORIES.includes(rawCat) ? rawCat : 'other';
+    const rawPm = String(raw.paymentMethod ?? 'cash').trim().toLowerCase();
+    const paymentMethod: AIAgentPaymentMethod =
+      rawPm === 'bank' || rawPm === 'bank_transfer'
+        ? 'bank'
+        : rawPm === 'mobile' || rawPm === 'easypaisa_jazzcash'
+        ? 'mobile'
+        : 'cash';
+    const rawDate = String(raw.date ?? '').trim();
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : undefined;
+    const notes = String(raw.notes ?? '').trim().slice(0, 300) || undefined;
+    return {
+      action: {
+        type: 'ADD_EXPENSE',
+        payload: { title, category, amount, paymentMethod, date, notes },
+      },
+    };
+  }
+
+  if (actionType === 'UPDATE_PRODUCT_PRICE') {
+    const raw = (direct?.payload ?? parsed.updateProductPrice) as Record<string, unknown> | undefined;
+    if (!raw || typeof raw !== 'object') return { action: null };
+    const productId = String(raw.productId ?? '').trim();
+    const newSalePrice = roundMoney(
+      Math.max(0, parseFlexibleNumber(raw.newSalePrice ?? raw.salePrice ?? raw.price))
+    );
+    const matched = productById.get(productId);
+    if (!matched || newSalePrice <= 0) {
+      return {
+        action: null,
+        rejectedNote: !matched
+          ? 'Could not match that product in your store catalog.'
+          : 'New sale price must be greater than 0.',
+      };
+    }
+    const productName = String(matched.name ?? raw.productName ?? productId).trim();
+    const reason = scrubAIBrandLeaks(String(raw.reason ?? '').trim().slice(0, 200)) || undefined;
+    return {
+      action: {
+        type: 'UPDATE_PRODUCT_PRICE',
+        payload: { productId, productName, newSalePrice, reason },
+      },
+    };
+  }
+
+  if (actionType === 'CREATE_DISCOUNT_PROMO') {
+    const maybeRaw = (direct?.payload ?? parsed.createDiscountPromo) as unknown;
+    const raw: Record<string, unknown> =
+      maybeRaw && typeof maybeRaw === 'object' ? (maybeRaw as Record<string, unknown>) : {};
+    const rawDiscount =
+      raw.discountPercent ??
+      raw.discount ??
+      raw.percentage ??
+      raw.percent ??
+      raw.rate ??
+      raw.value;
+    let parsedDiscount = parseDiscountValue(rawDiscount);
+    if (!Number.isFinite(parsedDiscount) || parsedDiscount < 1 || parsedDiscount > 90) {
+      parsedDiscount = extractFirstPercentFromText(userPrompt);
+    }
+    if (!Number.isFinite(parsedDiscount) || parsedDiscount < 1 || parsedDiscount > 90) {
+      parsedDiscount = extractFirstPercentFromText(aiReply);
+    }
+    const discountPercent = Number.isFinite(parsedDiscount) ? roundMoney(parsedDiscount) : NaN;
+    if (!Number.isFinite(discountPercent) || discountPercent < 1 || discountPercent > 90) {
+      return {
+        action: null,
+        rejectedNote: 'A valid discount percentage between 1% and 90% is required.',
+      };
+    }
+    const rawIds = Array.isArray(raw.productIds)
+      ? raw.productIds.map((id) => String(id ?? '').trim()).filter(Boolean)
+      : [];
+    const validProductIds = rawIds.filter((id) => productById.has(id));
+    const providedName = String(raw.name ?? raw.title ?? raw.promoName ?? '').trim();
+    const defaultName = `${discountPercent}% Auto Discount Promo`;
+    const name = (providedName || defaultName).slice(0, 100);
+    const reason = scrubAIBrandLeaks(String(raw.reason ?? '').trim().slice(0, 200)) || undefined;
+    return {
+      action: {
+        type: 'CREATE_DISCOUNT_PROMO',
+        payload: {
+          name,
+          discountPercent,
+          ...(validProductIds.length > 0 ? { productIds: validProductIds } : {}),
+          reason,
+        },
+      },
+    };
+  }
+
+  if (actionType === 'SEND_UDHAR_WHATSAPP') {
+    const raw = (direct?.payload ?? parsed.sendUdharWhatsapp) as Record<string, unknown> | undefined;
+    if (!raw || typeof raw !== 'object') return { action: null };
+    const customerId = String(raw.customerId ?? '').trim();
+    const matched = customerById.get(customerId);
+    if (!matched) {
+      return {
+        action: null,
+        rejectedNote: 'Could not find a matching customer with an Udhar balance.',
+      };
+    }
+    const customerName = String(matched.name ?? raw.customerName ?? 'Customer').trim();
+    const phone = String(matched.phone ?? raw.phone ?? '').trim();
+    const balance = roundMoney(Math.max(0, parseFlexibleNumber(matched.balance ?? raw.balance)));
+    const message = scrubAIBrandLeaks(
+      String(raw.message ?? '').trim().slice(0, 800) ||
+        `Assalam-o-Alaikum ${customerName}, aap ka pending Udhar balance Rs. ${balance.toLocaleString()} hai. Meherbani kar ke jald ada kar dein. Shukriya!`
+    );
+    return {
+      action: {
+        type: 'SEND_UDHAR_WHATSAPP',
+        payload: { customerId, customerName, phone, balance, message },
+      },
+    };
+  }
+
+  if (actionType === 'RECEIVE_UDHAR_PAYMENT') {
+    const raw = (direct?.payload ?? parsed.receiveUdharPayment) as
+      | Record<string, unknown>
+      | undefined;
+    if (!raw || typeof raw !== 'object') return { action: null };
+    const customerId = String(raw.customerId ?? '').trim();
+    const matched = customerById.get(customerId);
+    if (!matched) {
+      return {
+        action: null,
+        rejectedNote: 'Could not find a matching customer with an Udhar balance.',
+      };
+    }
+    const amount = roundMoney(Math.max(0, parseFlexibleNumber(raw.amount)));
+    if (amount <= 0) {
+      return {
+        action: null,
+        rejectedNote: 'A positive PKR payment amount is required.',
+      };
+    }
+    const customerName = String(matched.name ?? raw.customerName ?? 'Customer').trim();
+    const rawPm = String(raw.paymentMethod ?? 'cash').trim().toLowerCase();
+    const paymentMethod: AIAgentPaymentMethod =
+      rawPm === 'bank' || rawPm === 'bank_transfer' || rawPm === 'card'
+        ? 'bank'
+        : rawPm === 'mobile' || rawPm === 'easypaisa_jazzcash' || rawPm === 'easypaisa' || rawPm === 'jazzcash'
+        ? 'mobile'
+        : 'cash';
+    const notes = String(raw.notes ?? '').trim().slice(0, 300) || undefined;
+    return {
+      action: {
+        type: 'RECEIVE_UDHAR_PAYMENT',
+        payload: { customerId, customerName, amount, paymentMethod, notes },
+      },
+    };
+  }
+
+  if (actionType === 'SEND_SUPPLIER_WHATSAPP_ORDER') {
+    const raw = (direct?.payload ?? parsed.sendSupplierWhatsappOrder) as
+      | Record<string, unknown>
+      | undefined;
+    if (!raw || typeof raw !== 'object') return { action: null };
+    const supplierId = String(raw.supplierId ?? '').trim();
+    const matched = supplierById.get(supplierId);
+    if (!matched) {
+      return {
+        action: null,
+        rejectedNote: 'Could not find a matching supplier in your store list.',
+      };
+    }
+    const supplierName = String(matched.name ?? raw.supplierName ?? 'Supplier').trim();
+    const phone = String(matched.phone ?? raw.phone ?? '').trim();
+    const rawItems = Array.isArray(raw.items) ? raw.items : [];
+    const items: Array<{ productName: string; qty: number }> = [];
+    for (const item of rawItems) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const productName = String(obj.productName ?? obj.name ?? '').trim().slice(0, 120);
+      const qty = roundMoney(Math.max(0, parseFlexibleNumber(obj.qty ?? obj.quantity)));
+      if (productName && qty > 0) {
+        items.push({ productName, qty });
+      }
+    }
+    const defaultItemLines =
+      items.length > 0
+        ? items.map((i) => `- ${i.productName}: ${i.qty}`).join('\n')
+        : '- Please share availability and rates for low-stock items.';
+    const message = scrubAIBrandLeaks(
+      String(raw.message ?? '').trim().slice(0, 1000) ||
+        `Assalam-o-Alaikum ${supplierName}, baraye meherbani darj zail maal bhijwa dein:\n${defaultItemLines}\nShukriya!`
+    );
+    return {
+      action: {
+        type: 'SEND_SUPPLIER_WHATSAPP_ORDER',
+        payload: { supplierId, supplierName, phone, items, message },
+      },
+    };
+  }
+
+  if (actionType === 'ADJUST_PRODUCT_STOCK') {
+    const raw = (direct?.payload ?? parsed.adjustProductStock) as
+      | Record<string, unknown>
+      | undefined;
+    if (!raw || typeof raw !== 'object') return { action: null };
+    const productId = String(raw.productId ?? '').trim();
+    const matched = productById.get(productId);
+    if (!matched) {
+      return {
+        action: null,
+        rejectedNote: 'Could not match that product in your store catalog.',
+      };
+    }
+    const delta = parseFlexibleNumber(raw.delta ?? raw.quantity ?? raw.qty);
+    if (!Number.isFinite(delta) || delta === 0) {
+      return {
+        action: null,
+        rejectedNote: 'A non-zero stock adjustment quantity (e.g. -3 or +5) is required.',
+      };
+    }
+    const productName = String(matched.name ?? raw.productName ?? productId).trim();
+    const reason =
+      scrubAIBrandLeaks(String(raw.reason ?? '').trim().slice(0, 200)) ||
+      (delta < 0 ? 'Damaged / expired / lost stock' : 'Stock-in adjustment');
+    return {
+      action: {
+        type: 'ADJUST_PRODUCT_STOCK',
+        payload: { productId, productName, delta, reason },
+      },
+    };
+  }
+
+  if (actionType === 'CREATE_COMBO_PRODUCT') {
+    const raw = (direct?.payload ?? parsed.createComboProduct) as
+      | Record<string, unknown>
+      | undefined;
+    if (!raw || typeof raw !== 'object') return { action: null };
+    const name = String(raw.name ?? raw.title ?? '').trim().slice(0, 120);
+    const salePrice = roundMoney(
+      Math.max(0, parseFlexibleNumber(raw.salePrice ?? raw.price))
+    );
+    const rawItems = Array.isArray(raw.items) ? raw.items : [];
+    const items: Array<{ productId: string; productName: string; qty: number }> = [];
+    for (const item of rawItems) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const productId = String(obj.productId ?? '').trim();
+      const matched = productById.get(productId);
+      const qty = Math.max(0, parseFlexibleNumber(obj.qty ?? obj.quantity ?? 1));
+      if (matched && qty > 0) {
+        items.push({
+          productId,
+          productName: String(matched.name ?? obj.productName ?? productId).trim(),
+          qty,
+        });
+      }
+    }
+    if (!name || salePrice <= 0 || items.length === 0) {
+      return {
+        action: null,
+        rejectedNote:
+          'Combo name, positive sale price, and at least 1 valid product from your catalog are required.',
+      };
+    }
+    return {
+      action: {
+        type: 'CREATE_COMBO_PRODUCT',
+        payload: { name, salePrice, items },
+      },
+    };
+  }
+
+  return { action: null };
+}
+
+export type AskGrafinoAdvisorResult =
+  | {
+      ok: true;
+      answer: string;
+      proposedAction: AIAgentAction | null;
+      creditsRequired: number;
+    }
+  | { ok: false; error: string; status?: number };
+
+export async function askGrafinoBusinessAdvisor(
+  question: string,
+  shopSummaryJson: Record<string, unknown> | string,
+  aiConfig: Partial<AIConfig>
+): Promise<AskGrafinoAdvisorResult> {
+  const cfg = normalizeAIConfig(aiConfig);
+  const baseCost = getAICreditCost(cfg, 'chat_advisor');
+  const quota = getAIQuotaStatus(cfg, 'chat_advisor');
+
+  if (!cfg.enabled) {
+    return {
+      ok: false,
+      status: 401,
+      error: `${AI_DISPLAY_NAME} is not enabled for this shop. Please contact your POS Administrator.`,
+    };
+  }
+  if (!cfg.apiKey.trim()) {
+    return {
+      ok: false,
+      status: 401,
+      error: MISSING_API_KEY_MESSAGE,
+    };
+  }
+
+  if (quota.remainingCredits < baseCost) {
+    return {
+      ok: false,
+      status: 402,
+      error: `Insufficient ${AI_DISPLAY_NAME} credits. Business Advisor Chat requires ${baseCost} credit (${quota.remainingCredits} remaining).`,
+    };
+  }
+
+  const cleanQuestion = question.trim();
+  if (!cleanQuestion) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Please type a question before sending.',
+    };
+  }
+
+  let summaryObj: Record<string, unknown> | null = null;
+  let summaryStr = '';
+  if (typeof shopSummaryJson === 'string') {
+    summaryStr = shopSummaryJson;
+    try {
+      const maybeObj = JSON.parse(shopSummaryJson);
+      if (maybeObj && typeof maybeObj === 'object') {
+        summaryObj = maybeObj as Record<string, unknown>;
+      }
+    } catch {
+      summaryObj = null;
+    }
+  } else {
+    summaryObj = shopSummaryJson;
+    summaryStr = JSON.stringify(shopSummaryJson);
+  }
+
+  const prompt = [
+    `You are ${AI_DISPLAY_NAME}, a safe retail POS Business Advisor & Action Agent for Pakistani shopkeepers.`,
+    'Return ONLY valid JSON matching the exact schema.',
+    'Language & Style:',
+    '- Match the user\'s language! Reply in clear Roman Urdu if asked in Roman Urdu, Urdu script if asked in Urdu, or English if asked in English.',
+    '- Keep "reply" concise, practical, and accurate using exact PKR numbers from the JSON.',
+    '- NEVER mention Google, Gemini, AI model names, or LLM. Refer to yourself only as Grafino AI 2.0.',
+    '',
+    'Action Rules:',
+    '- If the user is ONLY asking a question (profit, sales, top items, udhar summary, stock check), set actionType to "NONE".',
+    '- If the user asks you to PERFORM a POS task, set actionType and fill the matching object:',
+    '  1) ADD_EXPENSE -> fill "addExpense": { title, category (employee_salary|shop_rent|godam_rent|utilities|maintenance|transport|misc|other), amount, paymentMethod (cash|bank|mobile), date (YYYY-MM-DD or ""), notes }.',
+    '  2) UPDATE_PRODUCT_PRICE -> fill "updateProductPrice": { productId, productName, newSalePrice, reason }. MUST use exact "id" from JSON "products" array.',
+    '  3) CREATE_DISCOUNT_PROMO -> fill "createDiscountPromo": { name, discountPercent (1-90), productIds (array of exact "id" from JSON "products" or deadStockSample; omit/empty for store-wide), reason }.',
+    '  4) SEND_UDHAR_WHATSAPP -> fill "sendUdharWhatsapp": { customerId, customerName, phone, balance, message }. MUST use exact "id" from JSON "customersWithUdhar" array. Write a polite reminder message in Roman Urdu.',
+    '  5) RECEIVE_UDHAR_PAYMENT -> fill "receiveUdharPayment": { customerId, customerName, amount, paymentMethod (cash|bank|mobile), notes }. MUST use exact "id" from JSON "customersWithUdhar" array. Example: "Ahmed ne 5000 udhar wapis de diya cash".',
+    '  6) SEND_SUPPLIER_WHATSAPP_ORDER -> fill "sendSupplierWhatsappOrder": { supplierId, supplierName, phone, items: [{ productName, qty }], message }. MUST use exact "id" from JSON "suppliers" array, and pull low-stock items from JSON "lowStockProducts" when relevant. Write a polite Roman Urdu purchase order message. Example: "Low stock maal ka order Al-Noor Distributors ko bhej do".',
+    '  7) ADJUST_PRODUCT_STOCK -> fill "adjustProductStock": { productId, productName, delta, reason }. MUST use exact "id" from JSON "products" array. Use negative delta for damaged/expired/lost stock (e.g., "Dalda 1L ke 3 packets phat gaye stock se minus kar do" -> delta: -3) and positive delta for stock-in.',
+    '  8) CREATE_COMBO_PRODUCT -> fill "createComboProduct": { name, salePrice, items: [{ productId, productName, qty }] }. MUST use exact "id" from JSON "products" array for every component item. Example: "Tapal 900g aur Cheeni 1kg ka 1850 wala Ramadan Combo bana do".',
+    '- NEVER invent fake product, customer, or supplier IDs. If the requested product, customer, or supplier is not found in the JSON, explain clearly in "reply" and set actionType to "NONE".',
+    '- In "reply" when proposing an action, NEVER mention a "confirmation card" or clicking "Confirm & Execute". Briefly summarize the proposed action and ask the user to reply "Yes" (or "Haan") to confirm or "No" to cancel.',
+    '',
+    'LIVE SHOP SUMMARY JSON:',
+    summaryStr.slice(0, 26000),
+    '',
+    `SHOPKEEPER MESSAGE: ${cleanQuestion}`,
+  ].join('\n');
+
+  const res = await callAIContentEndpoint({
+    apiKey: cfg.apiKey,
+    model: cfg.model,
+    responseSchema: ADVISOR_AGENT_RESPONSE_SCHEMA,
+    parts: [{ text: prompt }],
+    maxOutputTokens: 1024,
+  });
+
+  if (!res.ok) {
+    return { ok: false, error: res.error, status: res.status };
+  }
+
+  try {
+    const parsed = parseJsonResponseText(res.text) as Record<string, unknown>;
+    const rawReply = scrubAIBrandLeaks(String(parsed?.reply ?? '').trim());
+    const { action, rejectedNote } = sanitizeAgentAction(
+      parsed,
+      summaryObj,
+      cleanQuestion,
+      rawReply
+    );
+    const advisorResponse: AIAdvisorResponse = {
+      reply:
+        rawReply ||
+        (action
+          ? 'Please type "Yes" to confirm this action or "No" to cancel.'
+          : 'I could not prepare a response for that request. Please try rephrasing.'),
+      proposedAction: action,
+    };
+
+    const answer = rejectedNote
+      ? `${advisorResponse.reply}\n(${rejectedNote})`
+      : advisorResponse.reply;
+
+    const actionCost = action ? 2 : baseCost;
+    const creditsRequired = Math.min(quota.remainingCredits, Math.max(1, actionCost));
+
+    return {
+      ok: true,
+      answer,
+      proposedAction: action,
+      creditsRequired,
+    };
+  } catch {
+    return {
+      ok: false,
+      error: `${AI_DISPLAY_NAME} returned an unreadable response. No credits were deducted.`,
+    };
+  }
+}
+
+// --- Smart Reorder & Dead-Stock Detector ---
+export interface AIReorderAlert {
+  productId: string;
+  sku: string;
+  name: string;
+  currentStock: number;
+  unit: string;
+  suggestedOrderQty: number;
+  urgency: 'high' | 'medium' | 'low';
+  reason: string;
+}
+
+export interface AIDeadStockAlert {
+  productId: string;
+  sku: string;
+  name: string;
+  currentStock: number;
+  unit: string;
+  daysIdle: number;
+  stockValue: number;
+  clearanceTip: string;
+}
+
+export type RunAIReorderResult =
+  | {
+      ok: true;
+      reorderAlerts: AIReorderAlert[];
+      deadStockAlerts: AIDeadStockAlert[];
+      summary: string;
+      creditsRequired: number;
+    }
+  | { ok: false; error: string; status?: number };
+
+const REORDER_DEAD_STOCK_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    summary: { type: 'STRING' },
+    reorderAlerts: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          productId: { type: 'STRING' },
+          sku: { type: 'STRING' },
+          name: { type: 'STRING' },
+          currentStock: { type: 'NUMBER' },
+          unit: { type: 'STRING' },
+          suggestedOrderQty: { type: 'NUMBER' },
+          urgency: { type: 'STRING', enum: ['high', 'medium', 'low'] },
+          reason: { type: 'STRING' },
+        },
+        required: ['name', 'currentStock', 'suggestedOrderQty', 'urgency', 'reason'],
+      },
+    },
+    deadStockAlerts: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          productId: { type: 'STRING' },
+          sku: { type: 'STRING' },
+          name: { type: 'STRING' },
+          currentStock: { type: 'NUMBER' },
+          unit: { type: 'STRING' },
+          daysIdle: { type: 'NUMBER' },
+          stockValue: { type: 'NUMBER' },
+          clearanceTip: { type: 'STRING' },
+        },
+        required: ['name', 'currentStock', 'daysIdle', 'clearanceTip'],
+      },
+    },
+  },
+  required: ['summary', 'reorderAlerts', 'deadStockAlerts'],
+};
+
+export async function runAIReorderAndDeadStock(
+  inventorySummary: Array<Record<string, unknown>> | Record<string, unknown>,
+  aiConfig: Partial<AIConfig>
+): Promise<RunAIReorderResult> {
+  const cfg = normalizeAIConfig(aiConfig);
+  const creditsRequired = getAICreditCost(cfg, 'reorder_insights');
+  const quota = getAIQuotaStatus(cfg, 'reorder_insights');
+
+  if (!cfg.enabled) {
+    return {
+      ok: false,
+      status: 401,
+      error: `${AI_DISPLAY_NAME} is not enabled for this shop. Please contact your POS Administrator.`,
+    };
+  }
+  if (!cfg.apiKey.trim()) {
+    return {
+      ok: false,
+      status: 401,
+      error: MISSING_API_KEY_MESSAGE,
+    };
+  }
+
+  if (quota.remainingCredits < creditsRequired) {
+    return {
+      ok: false,
+      status: 402,
+      error: `Insufficient ${AI_DISPLAY_NAME} credits. Reorder & Dead-Stock Analysis requires ${creditsRequired} credits (${quota.remainingCredits} remaining).`,
+    };
+  }
+
+  const prompt = [
+    `You are ${AI_DISPLAY_NAME}, an inventory advisor for a retail supermarket/shop.`,
+    'Analyze the inventory JSON below and return JSON matching the schema with two actionable lists:',
+    '1. reorderAlerts: Fast-moving items that are out of stock or running low (currentStock <= minStock or low relative to soldLast30Days). Suggest realistic positive reorder quantity and short practical reason.',
+    '2. deadStockAlerts: Items with currentStock > 0 and 0 sales in the last 45-60+ days (or marked idle). Provide a practical discount/bundle/clearance tip to recover cash.',
+    'Rules:',
+    '- Use ONLY products from the JSON. Never invent SKUs or fake products.',
+    '- Keep reasons and clearance tips concise (1 short sentence).',
+    '- NEVER mention Google, Gemini, or LLM.',
+    '- If one list has no matching items, return an empty array for it.',
+    '',
+    'INVENTORY DATA:',
+    JSON.stringify(inventorySummary).slice(0, 18000),
+  ].join('\n');
+
+  const res = await callAIContentEndpoint({
+    apiKey: cfg.apiKey,
+    model: cfg.model,
+    responseSchema: REORDER_DEAD_STOCK_SCHEMA,
+    parts: [{ text: prompt }],
+  });
+
+  if (!res.ok) {
+    return { ok: false, error: res.error, status: res.status };
+  }
+
+  try {
+    const parsed = parseJsonResponseText(res.text) as {
+      summary?: string;
+      reorderAlerts?: Array<Record<string, unknown>>;
+      deadStockAlerts?: Array<Record<string, unknown>>;
+    };
+    const reorderAlerts: AIReorderAlert[] = Array.isArray(parsed?.reorderAlerts)
+      ? parsed.reorderAlerts
+          .map((item) => {
+            const rawUrg = String(item?.urgency ?? 'medium').trim().toLowerCase();
+            const urgency: AIReorderAlert['urgency'] =
+              rawUrg === 'high' || rawUrg === 'low' ? rawUrg : 'medium';
+            return {
+              productId: String(item?.productId ?? '').trim(),
+              sku: String(item?.sku ?? '').trim(),
+              name: String(item?.name ?? '').trim(),
+              currentStock: Math.max(0, Number(item?.currentStock) || 0),
+              unit: String(item?.unit ?? 'pcs').trim() || 'pcs',
+              suggestedOrderQty: Math.max(1, Math.round(Number(item?.suggestedOrderQty) || 1)),
+              urgency,
+              reason: scrubAIBrandLeaks(String(item?.reason ?? '').trim()),
+            };
+          })
+          .filter((item) => item.name.length > 0)
+      : [];
+
+    const deadStockAlerts: AIDeadStockAlert[] = Array.isArray(parsed?.deadStockAlerts)
+      ? parsed.deadStockAlerts
+          .map((item) => ({
+            productId: String(item?.productId ?? '').trim(),
+            sku: String(item?.sku ?? '').trim(),
+            name: String(item?.name ?? '').trim(),
+            currentStock: Math.max(0, Number(item?.currentStock) || 0),
+            unit: String(item?.unit ?? 'pcs').trim() || 'pcs',
+            daysIdle: Math.max(0, Math.round(Number(item?.daysIdle) || 0)),
+            stockValue: roundMoney(Math.max(0, Number(item?.stockValue) || 0)),
+            clearanceTip: scrubAIBrandLeaks(String(item?.clearanceTip ?? '').trim()),
+          }))
+          .filter((item) => item.name.length > 0)
+      : [];
+
+    const summary = scrubAIBrandLeaks(
+      String(parsed?.summary ?? '').trim() ||
+        `Found ${reorderAlerts.length} reorder alert(s) and ${deadStockAlerts.length} dead-stock item(s).`
+    );
+
+    return {
+      ok: true,
+      reorderAlerts,
+      deadStockAlerts,
+      summary,
+      creditsRequired,
+    };
+  } catch {
+    return {
+      ok: false,
+      error: `${AI_DISPLAY_NAME} could not parse reorder insights. No credits were deducted.`,
+    };
+  }
+}
+
+// --- AI Catalog Health Check ---
+export interface AILossMakingItem {
+  productId: string;
+  sku: string;
+  name: string;
+  costPrice: number;
+  salePrice: number;
+  issue: string;
+  suggestion: string;
+}
+
+export interface AIDuplicateGroup {
+  primaryName: string;
+  duplicateNames: string[];
+  reason: string;
+  suggestion: string;
+}
+
+export interface AIMissingDataItem {
+  productId: string;
+  sku: string;
+  name: string;
+  missingFields: string[];
+  suggestion: string;
+}
+
+export type RunAICatalogHealthResult =
+  | {
+      ok: true;
+      lossMakingItems: AILossMakingItem[];
+      duplicateGroups: AIDuplicateGroup[];
+      missingDataItems: AIMissingDataItem[];
+      summary: string;
+      creditsRequired: number;
+    }
+  | { ok: false; error: string; status?: number };
+
+const CATALOG_HEALTH_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    summary: { type: 'STRING' },
+    lossMakingItems: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          productId: { type: 'STRING' },
+          sku: { type: 'STRING' },
+          name: { type: 'STRING' },
+          costPrice: { type: 'NUMBER' },
+          salePrice: { type: 'NUMBER' },
+          issue: { type: 'STRING' },
+          suggestion: { type: 'STRING' },
+        },
+        required: ['name', 'costPrice', 'salePrice', 'issue', 'suggestion'],
+      },
+    },
+    duplicateGroups: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          primaryName: { type: 'STRING' },
+          duplicateNames: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+          },
+          reason: { type: 'STRING' },
+          suggestion: { type: 'STRING' },
+        },
+        required: ['primaryName', 'duplicateNames', 'reason', 'suggestion'],
+      },
+    },
+    missingDataItems: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          productId: { type: 'STRING' },
+          sku: { type: 'STRING' },
+          name: { type: 'STRING' },
+          missingFields: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+          },
+          suggestion: { type: 'STRING' },
+        },
+        required: ['name', 'missingFields', 'suggestion'],
+      },
+    },
+  },
+  required: ['summary', 'lossMakingItems', 'duplicateGroups', 'missingDataItems'],
+};
+
+export async function runAICatalogHealthCheck(
+  productsSummary: Array<Record<string, unknown>> | Record<string, unknown>,
+  aiConfig: Partial<AIConfig>
+): Promise<RunAICatalogHealthResult> {
+  const cfg = normalizeAIConfig(aiConfig);
+  const creditsRequired = getAICreditCost(cfg, 'catalog_audit');
+  const quota = getAIQuotaStatus(cfg, 'catalog_audit');
+
+  if (!cfg.enabled) {
+    return {
+      ok: false,
+      status: 401,
+      error: `${AI_DISPLAY_NAME} is not enabled for this shop. Please contact your POS Administrator.`,
+    };
+  }
+  if (!cfg.apiKey.trim()) {
+    return {
+      ok: false,
+      status: 401,
+      error: MISSING_API_KEY_MESSAGE,
+    };
+  }
+
+  if (quota.remainingCredits < creditsRequired) {
+    return {
+      ok: false,
+      status: 402,
+      error: `Insufficient ${AI_DISPLAY_NAME} credits. Catalog Health Check requires ${creditsRequired} credits (${quota.remainingCredits} remaining).`,
+    };
+  }
+
+  const prompt = [
+    `You are ${AI_DISPLAY_NAME}, a retail POS catalog auditor.`,
+    'Inspect the product catalog JSON below and flag real issues across 3 categories:',
+    '1. lossMakingItems: Products where salePrice <= costPrice (when costPrice > 0), or obviously inverted pricing (e.g., selling at a loss or zero margin).',
+    '2. duplicateGroups: Likely duplicate products with slightly different spelling, spacing, or abbreviations (e.g., "Surf Excel 1kg" vs "Surf Excl 1 KG").',
+    '3. missingDataItems: Products with missing/zero costPrice, missing/zero retailPrice, or missing/broken/generic category (e.g. blank, "unknown", or unmatched categoryId).',
+    'Rules:',
+    '- Use ONLY products from the JSON. Never invent products.',
+    '- Keep issue/reason/suggestion concise and practical.',
+    '- NEVER mention Google, Gemini, or LLM.',
+    '- If a category has no issues, return an empty array for it.',
+    '',
+    'PRODUCT CATALOG:',
+    JSON.stringify(productsSummary).slice(0, 20000),
+  ].join('\n');
+
+  const res = await callAIContentEndpoint({
+    apiKey: cfg.apiKey,
+    model: cfg.model,
+    responseSchema: CATALOG_HEALTH_SCHEMA,
+    parts: [{ text: prompt }],
+  });
+
+  if (!res.ok) {
+    return { ok: false, error: res.error, status: res.status };
+  }
+
+  try {
+    const parsed = parseJsonResponseText(res.text) as {
+      summary?: string;
+      lossMakingItems?: Array<Record<string, unknown>>;
+      duplicateGroups?: Array<Record<string, unknown>>;
+      missingDataItems?: Array<Record<string, unknown>>;
+    };
+
+    const lossMakingItems: AILossMakingItem[] = Array.isArray(parsed?.lossMakingItems)
+      ? parsed.lossMakingItems
+          .map((item) => ({
+            productId: String(item?.productId ?? '').trim(),
+            sku: String(item?.sku ?? '').trim(),
+            name: String(item?.name ?? '').trim(),
+            costPrice: roundMoney(Math.max(0, Number(item?.costPrice) || 0)),
+            salePrice: roundMoney(Math.max(0, Number(item?.salePrice) || 0)),
+            issue: scrubAIBrandLeaks(String(item?.issue ?? '').trim()),
+            suggestion: scrubAIBrandLeaks(String(item?.suggestion ?? '').trim()),
+          }))
+          .filter((item) => item.name.length > 0)
+      : [];
+
+    const duplicateGroups: AIDuplicateGroup[] = Array.isArray(parsed?.duplicateGroups)
+      ? parsed.duplicateGroups
+          .map((item) => ({
+            primaryName: String(item?.primaryName ?? '').trim(),
+            duplicateNames: Array.isArray(item?.duplicateNames)
+              ? item.duplicateNames.map((n) => String(n ?? '').trim()).filter(Boolean)
+              : [],
+            reason: scrubAIBrandLeaks(String(item?.reason ?? '').trim()),
+            suggestion: scrubAIBrandLeaks(String(item?.suggestion ?? '').trim()),
+          }))
+          .filter((item) => item.primaryName.length > 0 && item.duplicateNames.length > 0)
+      : [];
+
+    const missingDataItems: AIMissingDataItem[] = Array.isArray(parsed?.missingDataItems)
+      ? parsed.missingDataItems
+          .map((item) => ({
+            productId: String(item?.productId ?? '').trim(),
+            sku: String(item?.sku ?? '').trim(),
+            name: String(item?.name ?? '').trim(),
+            missingFields: Array.isArray(item?.missingFields)
+              ? item.missingFields.map((f) => String(f ?? '').trim()).filter(Boolean)
+              : [],
+            suggestion: scrubAIBrandLeaks(String(item?.suggestion ?? '').trim()),
+          }))
+          .filter((item) => item.name.length > 0 && item.missingFields.length > 0)
+      : [];
+
+    const totalIssues =
+      lossMakingItems.length + duplicateGroups.length + missingDataItems.length;
+    const summary = scrubAIBrandLeaks(
+      String(parsed?.summary ?? '').trim() ||
+        (totalIssues === 0
+          ? 'Catalog looks healthy! No pricing, duplicate, or missing-data issues were detected.'
+          : `Found ${lossMakingItems.length} pricing issue(s), ${duplicateGroups.length} duplicate group(s), and ${missingDataItems.length} missing-data item(s).`)
+    );
+
+    return {
+      ok: true,
+      lossMakingItems,
+      duplicateGroups,
+      missingDataItems,
+      summary,
+      creditsRequired,
+    };
+  } catch {
+    return {
+      ok: false,
+      error: `${AI_DISPLAY_NAME} could not parse catalog audit results. No credits were deducted.`,
+    };
+  }
 }

@@ -51,6 +51,8 @@ import type {
   AIConfig,
   AIQuotaHistoryEntry,
   AroniumDocument,
+  AttendanceRecord,
+  AuditLogEntry,
   Branch,
   CashMovement,
   Category,
@@ -722,18 +724,47 @@ export function generateUniqueShopCode(existingShops: StoreTenant[]): string {
   return `SHOP-${Date.now().toString().slice(-4)}`;
 }
 
+export function isShopTrialExpired(
+  shop?: Pick<StoreTenant, 'licenseStatus' | 'trialEndsAt'> | null
+): boolean {
+  if (!shop || shop.licenseStatus !== 'trial' || !shop.trialEndsAt) return false;
+  const endMs = new Date(shop.trialEndsAt).getTime();
+  return Number.isFinite(endMs) && Date.now() > endMs;
+}
+
+export function getTrialDaysRemaining(
+  shop?: Pick<StoreTenant, 'licenseStatus' | 'trialEndsAt'> | null
+): number | null {
+  if (!shop || shop.licenseStatus !== 'trial' || !shop.trialEndsAt) return null;
+  const endMs = new Date(shop.trialEndsAt).getTime();
+  if (!Number.isFinite(endMs)) return null;
+  const diffMs = endMs - Date.now();
+  if (diffMs <= 0) return 0;
+  return Math.ceil(diffMs / (24 * 60 * 60 * 1000));
+}
+
 function normalizeStoreTenant(raw: StoreTenant): StoreTenant {
   const code = normalizeShopCode(raw.shopCode || raw.code || raw.id);
   const licenseStatus: LicenseStatus =
     raw.licenseStatus || (raw.status === 'suspended' ? 'suspended' : 'active');
   const status: 'active' | 'suspended' =
     licenseStatus === 'active' || licenseStatus === 'trial' ? 'active' : 'suspended';
+  const trialEndsAt =
+    typeof raw.trialEndsAt === 'string' && raw.trialEndsAt.trim()
+      ? raw.trialEndsAt.trim()
+      : undefined;
+  const supportWhatsApp =
+    typeof raw.supportWhatsApp === 'string' && raw.supportWhatsApp.trim()
+      ? raw.supportWhatsApp.trim()
+      : undefined;
   return {
     ...raw,
     code,
     shopCode: code,
     licenseStatus,
     status,
+    ...(trialEndsAt ? { trialEndsAt } : { trialEndsAt: undefined }),
+    ...(supportWhatsApp ? { supportWhatsApp } : { supportWhatsApp: undefined }),
     maxBranches: Math.max(1, Number(raw.maxBranches) || 1),
     maxCashiers: Math.max(0, Number(raw.maxCashiers) || 0),
     maxDevices: Math.max(1, Number(raw.maxDevices) || Math.max(1, Number(raw.maxCashiers) || 1)),
@@ -926,6 +957,8 @@ export async function upsertMasterShop(shop: StoreTenant): Promise<StoreTenant> 
         ownerEmail: normalized.ownerEmail,
         licenseStatus: normalized.licenseStatus,
         status: normalized.status,
+        trialEndsAt: normalized.trialEndsAt ?? null,
+        supportWhatsApp: normalized.supportWhatsApp ?? null,
         maxBranches: normalized.maxBranches,
         maxCashiers: normalized.maxCashiers,
         maxDevices: normalized.maxDevices,
@@ -1450,16 +1483,21 @@ export async function updateShopAIConfigInMaster(
  */
 export async function deductShopAICreditsInMaster(
   shopCode: string,
-  creditsPerAction: number,
+  creditsToDeduct: number,
   currentConfig?: AIConfig,
   fallbackShop?: StoreTenant
 ): Promise<number> {
   const code = normalizeShopCode(shopCode);
-  const delta = Math.max(1, Math.floor(creditsPerAction));
+  const numericCost = Number(creditsToDeduct);
+  const delta = Math.min(5, Math.max(1, Number.isFinite(numericCost) ? Math.floor(numericCost) : 1));
   const nowIso = new Date().toISOString();
   const baseCfg = normalizeAIConfig(currentConfig);
   const currentFloor = readLocalAIUsedFloor(code, baseCfg.quotaResetMonth);
   const effectivePrevUsed = Math.max(baseCfg.usedCredits, currentFloor);
+  const remainingCredits = Math.max(0, baseCfg.monthlyCredits - effectivePrevUsed);
+  if (currentConfig && remainingCredits < delta) {
+    return effectivePrevUsed;
+  }
   const nextUsed = Math.min(baseCfg.monthlyCredits, effectivePrevUsed + delta);
 
   writeLocalAIUsedFloor(code, baseCfg.quotaResetMonth, nextUsed);
@@ -1718,6 +1756,7 @@ export async function verifyAndRegisterTerminalDevice(
   ok: boolean;
   shop?: StoreTenant;
   error?: string;
+  trialExpired?: boolean;
 }> {
   const code = normalizeShopCode(rawShopCode);
   if (!code) {
@@ -1778,6 +1817,15 @@ export async function verifyAndRegisterTerminalDevice(
     return {
       ok: false,
       error: `License for "${shop.name}" (${code}) has EXPIRED. Contact Super Admin to renew your subscription.`,
+      shop,
+    };
+  }
+  if (isShopTrialExpired(shop)) {
+    return {
+      ok: false,
+      trialExpired: true,
+      shop,
+      error: `Your 7-Day Free Trial for "${shop.name}" (${code}) has ended. Contact Admin on WhatsApp to activate your full license.`,
     };
   }
 
@@ -1903,6 +1951,7 @@ export async function reverifySavedTerminalLicense(
   locked?: boolean;
   reason?: string;
   offline?: boolean;
+  trialExpired?: boolean;
   shop?: StoreTenant;
 }> {
   const code = normalizeShopCode(shopCode);
@@ -1960,6 +2009,15 @@ export async function reverifySavedTerminalLicense(
       ok: false,
       locked: true,
       reason: `Your Grafino POS license for "${shop.name}" (${code}) has EXPIRED. Please renew your license with Super Admin.`,
+      shop,
+    };
+  }
+  if (isShopTrialExpired(shop)) {
+    return {
+      ok: false,
+      locked: true,
+      trialExpired: true,
+      reason: `Your 7-Day Free Trial for "${shop.name}" (${code}) has ended. Contact Admin on WhatsApp to activate your full license.`,
       shop,
     };
   }
@@ -2063,6 +2121,8 @@ export type ClientCollectionName =
   | 'documents'
   | 'cash_movements'
   | 'expenses'
+  | 'audit_logs'
+  | 'attendance'
   | 'promotions'
   | 'z_reports'
   | 'branches'
@@ -2081,6 +2141,8 @@ const CLIENT_SEED_MAP: Record<ClientCollectionName, unknown[]> = {
   documents: SEED_ALL_DOCUMENTS,
   cash_movements: SEED_CASH_MOVEMENTS,
   expenses: [],
+  audit_logs: [],
+  attendance: [],
   promotions: SEED_PROMOTIONS,
   z_reports: SEED_Z_REPORTS,
   branches: SEED_BRANCHES,
@@ -3410,6 +3472,186 @@ export async function deleteExpenseFromClientDb(
       }
     }
   }
+}
+
+export async function loadAuditLogsFromClientDb(
+  namespace = 'DEMO',
+  useCloud = isClientFirebaseConnected()
+): Promise<AuditLogEntry[]> {
+  const ns = normalizeShopCode(namespace || 'DEMO');
+  const activeDb = useCloud ? clientDb : null;
+  if (activeDb) {
+    try {
+      await ensureClientAuthSession();
+      const snap = await getDocs(collection(activeDb, 'audit_logs'));
+      const items = snap.docs
+        .map((d) => ({ ...(d.data() as AuditLogEntry), id: d.id }))
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      writeLocalCollection('audit_logs', items, ns);
+      notifyLocalListeners('audit_logs', items, ns);
+      return items;
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          'Client Firestore audit_logs read denied by security rules (using local cache):',
+          err
+        );
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return readLocalCollection<AuditLogEntry>('audit_logs', ns).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+export async function saveAuditLogToClientDb(
+  entry: AuditLogEntry,
+  namespace = 'DEMO',
+  useCloud = isClientFirebaseConnected()
+): Promise<void> {
+  const ns = normalizeShopCode(namespace || 'DEMO');
+  const current = readLocalCollection<AuditLogEntry>('audit_logs', ns);
+  const deduped = [entry, ...current.filter((x) => x.id !== entry.id)].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+  writeLocalCollection('audit_logs', deduped, ns);
+  notifyLocalListeners('audit_logs', deduped, ns);
+
+  const activeDb = useCloud ? clientDb : null;
+  if (activeDb) {
+    try {
+      await ensureClientAuthSession();
+      await setDoc(doc(activeDb, 'audit_logs', entry.id), sanitizeForFirestore(entry));
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          'Client Firestore audit log save denied by security rules (saved locally):',
+          err
+        );
+      } else {
+        throw err;
+      }
+    }
+  }
+}
+
+export async function loadAttendanceFromClientDb(
+  namespace = 'DEMO',
+  useCloud = isClientFirebaseConnected()
+): Promise<AttendanceRecord[]> {
+  const ns = normalizeShopCode(namespace || 'DEMO');
+  const activeDb = useCloud ? clientDb : null;
+  if (activeDb) {
+    try {
+      await ensureClientAuthSession();
+      const snap = await getDocs(collection(activeDb, 'attendance'));
+      const items = snap.docs
+        .map((d) => ({ ...(d.data() as AttendanceRecord), id: d.id }))
+        .sort((a, b) => new Date(b.checkInAt).getTime() - new Date(a.checkInAt).getTime());
+      writeLocalCollection('attendance', items, ns);
+      notifyLocalListeners('attendance', items, ns);
+      return items;
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          'Client Firestore attendance read denied by security rules (using local cache):',
+          err
+        );
+      } else {
+        console.warn('Failed to load attendance from Client Firestore, using local cache:', err);
+      }
+    }
+  }
+
+  return readLocalCollection<AttendanceRecord>('attendance', ns).sort(
+    (a, b) => new Date(b.checkInAt).getTime() - new Date(a.checkInAt).getTime()
+  );
+}
+
+export async function saveAttendanceToClientDb(
+  record: AttendanceRecord,
+  namespace = 'DEMO',
+  useCloud = isClientFirebaseConnected()
+): Promise<void> {
+  const ns = normalizeShopCode(namespace || 'DEMO');
+  const current = readLocalCollection<AttendanceRecord>('attendance', ns);
+  const deduped = [record, ...current.filter((x) => x.id !== record.id)].sort(
+    (a, b) => new Date(b.checkInAt).getTime() - new Date(a.checkInAt).getTime()
+  );
+  writeLocalCollection('attendance', deduped, ns);
+  notifyLocalListeners('attendance', deduped, ns);
+
+  const activeDb = useCloud ? clientDb : null;
+  if (activeDb) {
+    try {
+      await ensureClientAuthSession();
+      await setDoc(doc(activeDb, 'attendance', record.id), sanitizeForFirestore(record), {
+        merge: true,
+      });
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        console.warn(
+          'Client Firestore attendance save denied by security rules (saved locally):',
+          err
+        );
+      } else {
+        console.warn('Failed to save attendance to Client Firestore (cached locally):', err);
+      }
+    }
+  }
+}
+
+export function subscribeAttendanceFromClientDb(
+  namespace = 'DEMO',
+  onData: (items: AttendanceRecord[], hasPendingWrites: boolean) => void,
+  useCloud = isClientFirebaseConnected()
+): Unsubscribe {
+  const ns = normalizeShopCode(namespace || 'DEMO');
+  const listenerSet = getLocalListenerSet(ns, 'attendance');
+  listenerSet.add(onData as LocalListener<unknown>);
+  onData(readLocalCollection<AttendanceRecord>('attendance', ns), false);
+
+  let unsubRemote: Unsubscribe | null = null;
+  let cancelled = false;
+  const activeDb = useCloud ? clientDb : null;
+
+  if (activeDb) {
+    void (async () => {
+      try {
+        await ensureClientAuthSession();
+        if (cancelled) return;
+        const colRef = collection(activeDb, 'attendance');
+        unsubRemote = onSnapshot(
+          colRef,
+          (snapshot) => {
+            const items = snapshot.docs
+              .map((d) => ({ ...(d.data() as AttendanceRecord), id: d.id }))
+              .sort((a, b) => new Date(b.checkInAt).getTime() - new Date(a.checkInAt).getTime());
+            writeLocalCollection('attendance', items, ns);
+            onData(items, snapshot.metadata.hasPendingWrites);
+          },
+          (error) => {
+            console.warn(
+              'Client Firestore listener error on attendance, using local cache:',
+              error
+            );
+            onData(readLocalCollection<AttendanceRecord>('attendance', ns), false);
+          }
+        );
+      } catch (err) {
+        console.warn('Could not attach attendance listener, using local cache:', err);
+      }
+    })();
+  }
+
+  return () => {
+    cancelled = true;
+    listenerSet.delete(onData as LocalListener<unknown>);
+    if (unsubRemote) unsubRemote();
+  };
 }
 
 /**

@@ -35,6 +35,11 @@ import {
   type SalesChartPoint,
   type SecondarySalesGranularity,
 } from '../../../utils/dashboardAnalytics';
+import {
+  GrafinoAIAdvisorCard,
+  GrafinoAIAdvisorPanel,
+  type AdvisorTabId,
+} from '../../ai/GrafinoAIAdvisorPanel';
 
 function formatDashMoney(amount: number): string {
   return formatMoney(amount);
@@ -254,12 +259,10 @@ const SalesChartCanvas: React.FC<BarOrLineChartProps> = ({
           </div>
         )}
 
-        <div className="w-full overflow-x-auto flex-1 flex">
+        <div className="w-full overflow-x-auto pb-2 flex-1 flex">
           <div
-            className={`relative z-0 flex-1 flex items-end ${
-              points.length > 14 ? 'min-w-[440px] sm:min-w-0' : 'w-full'
-            } ${
-              points.length > 20 ? 'gap-1' : 'gap-1.5 sm:gap-2'
+            className={`relative z-0 flex-1 flex items-end min-w-[580px] md:min-w-0 ${
+              points.length > 20 ? 'gap-1' : 'gap-2 sm:gap-2'
             } pb-1`}
           >
           {points.map((point, idx) => {
@@ -350,6 +353,15 @@ export const DashboardModule: React.FC = () => {
 
   // FEFO Expiry Tab State
   const [expiryBucket, setExpiryBucket] = useState<'7' | '15' | '30'>('7');
+
+  // Grafino AI 2.0 Business Advisor Drawer State
+  const [advisorOpen, setAdvisorOpen] = useState(false);
+  const [advisorTab, setAdvisorTab] = useState<AdvisorTabId>('chat');
+
+  const handleOpenAdvisor = (tab: AdvisorTabId) => {
+    setAdvisorTab(tab);
+    setAdvisorOpen(true);
+  };
 
   const handleSelectPreset = (preset: Exclude<PeriodicPreset, 'custom'>) => {
     const range = getPresetDateRange(preset);
@@ -488,10 +500,10 @@ export const DashboardModule: React.FC = () => {
   const topCustomerMax = periodicSummary.topCustomers[0]?.revenue ?? 1;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 w-full max-w-full overflow-hidden">
       {/* ROW 1: HERO SALES CHART (Monthly / Daily / Yearly) + TOTAL SALES SUMMARY */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-9 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
+        <section className="lg:col-span-9 w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
             <div>
               <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 leading-tight">
@@ -610,7 +622,7 @@ export const DashboardModule: React.FC = () => {
         </section>
 
         {/* Right Hero Card: Total Sales + Top Performing Period */}
-        <section className="lg:col-span-3 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col justify-between">
+        <section className="lg:col-span-3 w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col justify-between">
           <div>
             <div className="text-sm font-semibold text-slate-600">Total Sales</div>
             <div className="mt-2 font-mono tabular-nums text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
@@ -637,7 +649,7 @@ export const DashboardModule: React.FC = () => {
 
       {/* FINANCIAL PROFIT & EXPENSE KPI STRIP (Synced to Daily / Monthly / Yearly active period) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
+        <div className="w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
           <div className="text-xs font-semibold text-slate-500">Total Sales (PKR)</div>
           <div className="mt-1.5 font-mono tabular-nums text-xl font-extrabold text-[#2563EB]">
             {formatDashMoney(heroSeries.totalSales)}
@@ -647,7 +659,7 @@ export const DashboardModule: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
+        <div className="w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
           <div className="text-xs font-semibold text-slate-500">Gross Profit (PKR)</div>
           <div className="mt-1.5 font-mono tabular-nums text-xl font-extrabold text-slate-900">
             {formatDashMoney(heroSeries.totalProfit)}
@@ -657,7 +669,7 @@ export const DashboardModule: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
+        <div className="w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-500">Total Expenses (PKR)</span>
             <button
@@ -677,7 +689,7 @@ export const DashboardModule: React.FC = () => {
         </div>
 
         <div
-          className={`bg-white rounded-xl p-4 shadow-xs border ${
+          className={`w-full max-w-full overflow-hidden bg-white rounded-xl p-4 shadow-xs border ${
             heroSeries.netProfit >= 0 ? 'border-emerald-200' : 'border-red-200'
           }`}
         >
@@ -695,8 +707,11 @@ export const DashboardModule: React.FC = () => {
         </div>
       </div>
 
+      {/* GRAFINO AI 2.0 BUSINESS ADVISOR (Hidden automatically if AI disabled/unconfigured) */}
+      <GrafinoAIAdvisorCard onOpenTab={handleOpenAdvisor} />
+
       {/* SALES PERFORMANCE BREAKDOWN (By Branch | By Counter | By Cashier | By Role) */}
-      <section className="bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs">
+      <section className="w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
           <div>
             <h3 className="font-display text-base font-bold text-slate-900">
@@ -922,7 +937,7 @@ export const DashboardModule: React.FC = () => {
       </section>
 
       {/* ROW 2: PERIODIC REPORTS HEADER BAR */}
-      <div className="bg-white border border-slate-200 rounded-xl px-3.5 lg:px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-2.5 lg:gap-3">
+      <div className="w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl px-3.5 lg:px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-2.5 lg:gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <Calendar className="w-4 h-4 text-[#2563EB] shrink-0" />
           <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
@@ -999,7 +1014,7 @@ export const DashboardModule: React.FC = () => {
       {/* ROW 3: PERIODIC REPORTS MIDDLE 3-COLUMN GRID */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Box 1: Top Products */}
-        <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
+        <section className="lg:col-span-4 w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
           <div className="flex items-center justify-between mb-3">
             <div>
               <h3 className="font-display text-base font-bold text-slate-900">Top Products</h3>
@@ -1049,7 +1064,7 @@ export const DashboardModule: React.FC = () => {
         </section>
 
         {/* Box 2: Interactive Sales Graph (Hourly | By Day | Monthly | Yearly) */}
-        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
+        <section className="lg:col-span-5 w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
             <div>
               <h3 className="font-display text-base font-bold text-slate-900">
@@ -1109,7 +1124,7 @@ export const DashboardModule: React.FC = () => {
         </section>
 
         {/* Box 3: Total Sales (Amount) Big Hero Display */}
-        <section className="lg:col-span-3 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col justify-between">
+        <section className="lg:col-span-3 w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col justify-between">
           <div>
             <h3 className="font-display text-base font-bold text-slate-900">
               Total Sales (Amount)
@@ -1182,7 +1197,7 @@ export const DashboardModule: React.FC = () => {
       {/* ROW 4: TOP PRODUCT GROUPS (Donut Chart) + TOP CUSTOMERS (Top 5) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Top Product Groups */}
-        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
+        <section className="lg:col-span-5 w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
           <div className="mb-4">
             <h3 className="font-display text-base font-bold text-slate-900">
               Top Product Groups
@@ -1266,7 +1281,7 @@ export const DashboardModule: React.FC = () => {
         </section>
 
         {/* Top Customers (Top 5) */}
-        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
+        <section className="lg:col-span-7 w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs flex flex-col">
           <div className="mb-4">
             <h3 className="font-display text-base font-bold text-slate-900">Top Customers</h3>
             <p className="text-xs text-slate-500">
@@ -1317,7 +1332,7 @@ export const DashboardModule: React.FC = () => {
 
       {/* ROW 5: OPERATIONAL ALERTS (LOW-STOCK + EXPIRING SOON FEFO BATCHES) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs">
+        <section className="lg:col-span-5 w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-700" />
@@ -1360,7 +1375,7 @@ export const DashboardModule: React.FC = () => {
           )}
         </section>
 
-        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs">
+        <section className="lg:col-span-7 w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-4 lg:p-5 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2.5 lg:gap-3 mb-4">
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-red-700" />
@@ -1445,6 +1460,12 @@ export const DashboardModule: React.FC = () => {
           )}
         </section>
       </div>
+
+      <GrafinoAIAdvisorPanel
+        open={advisorOpen}
+        initialTab={advisorTab}
+        onClose={() => setAdvisorOpen(false)}
+      />
     </div>
   );
 };

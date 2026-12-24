@@ -41,9 +41,9 @@ export const GrafinoAIStatusCard: React.FC<GrafinoAIStatusCardProps> = ({ compac
 
   const quota = useMemo(() => getAIQuotaStatus(aiConfig), [aiConfig]);
   const hasShopKey = aiConfig.apiKey.trim().length > 0;
-  const isActive = Boolean(aiConfig.enabled && hasShopKey);
+  const isActive = Boolean(aiConfig.enabled);
   const maskedKey = useMemo(
-    () => (hasShopKey ? maskApiKey(aiConfig.apiKey) : 'Not configured'),
+    () => (hasShopKey ? maskApiKey(aiConfig.apiKey) : 'Server-managed'),
     [aiConfig.apiKey, hasShopKey]
   );
 
@@ -80,13 +80,6 @@ export const GrafinoAIStatusCard: React.FC<GrafinoAIStatusCardProps> = ({ compac
       aiConfig.allowOwnerOverride && overrideKeyInput.trim()
         ? overrideKeyInput.trim()
         : aiConfig.apiKey;
-    if (!keyToTest.trim()) {
-      setConnResult({
-        ok: false,
-        message: `${AI_DISPLAY_NAME} API key is not configured for this shop.`,
-      });
-      return;
-    }
     setTestingConn(true);
     try {
       const res = await testGrafinoAIConnection(keyToTest, aiConfig.model);
@@ -277,7 +270,7 @@ export const GrafinoAIStatusCard: React.FC<GrafinoAIStatusCardProps> = ({ compac
 
             <button
               type="button"
-              disabled={testingConn || !hasShopKey}
+              disabled={testingConn || !aiConfig.enabled}
               onClick={() => void handleTestConnection()}
               className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >

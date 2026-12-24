@@ -32,6 +32,8 @@ import {
 import { usePOS } from '../../context/POSContext';
 import {
   deleteShopFromMaster,
+  getTrialDaysRemaining,
+  isShopTrialExpired,
   parseClientFirebaseConfigJson,
   removeDeviceFromShop,
   testClientFirebaseConnection,
@@ -191,6 +193,8 @@ export const SuperAdminView: React.FC = () => {
   const [ownerPassword, setOwnerPassword] = useState('');
   const [ownerPin, setOwnerPin] = useState('1234');
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>('active');
+  const [trialExpiryDate, setTrialExpiryDate] = useState<string>('');
+  const [supportWhatsApp, setSupportWhatsApp] = useState<string>('+923001234567');
   const [planName, setPlanName] = useState<string>('Starter');
   const [maxBranches, setMaxBranches] = useState<number>(3);
   const [maxOwners, setMaxOwners] = useState<number>(1);
@@ -230,6 +234,8 @@ export const SuperAdminView: React.FC = () => {
   const [editOwnerEmail, setEditOwnerEmail] = useState('');
   const [editOwnerPassword, setEditOwnerPassword] = useState('');
   const [editLicenseStatus, setEditLicenseStatus] = useState<LicenseStatus>('active');
+  const [editTrialExpiryDate, setEditTrialExpiryDate] = useState<string>('');
+  const [editSupportWhatsApp, setEditSupportWhatsApp] = useState<string>('+923001234567');
   const [editPlanName, setEditPlanName] = useState<string>('Starter');
   const [editMaxBranches, setEditMaxBranches] = useState<number>(3);
   const [editMaxOwners, setEditMaxOwners] = useState<number>(1);
@@ -399,6 +405,10 @@ export const SuperAdminView: React.FC = () => {
         maxDevices,
         maxStorageMB,
         licenseStatus,
+        ...(licenseStatus === 'trial' && trialExpiryDate
+          ? { trialEndsAt: new Date(`${trialExpiryDate}T23:59:59.999`).toISOString() }
+          : {}),
+        supportWhatsApp: supportWhatsApp.trim() || '+923001234567',
         clientFirebaseConfig,
       });
       if (!result.ok) {
@@ -425,6 +435,8 @@ export const SuperAdminView: React.FC = () => {
         setOwnerPassword('');
         setOwnerPin('1234');
         setLicenseStatus('active');
+        setTrialExpiryDate('');
+        setSupportWhatsApp('+923001234567');
         setPlanName('Starter');
         setMaxBranches(3);
         setMaxOwners(1);
@@ -453,6 +465,10 @@ export const SuperAdminView: React.FC = () => {
     setEditLicenseStatus(
       store.licenseStatus || (store.status === 'active' ? 'active' : 'suspended')
     );
+    setEditTrialExpiryDate(
+      store.trialEndsAt ? store.trialEndsAt.slice(0, 10) : ''
+    );
+    setEditSupportWhatsApp(store.supportWhatsApp || '+923001234567');
     setEditPlanName(
       store.planName?.trim() ||
         matchShopPlanName(resolvedOwners, resolvedCashiers, resolvedDevices, resolvedStorageMB)
@@ -512,6 +528,13 @@ export const SuperAdminView: React.FC = () => {
         ownerEmail: editOwnerEmail,
         ownerPassword: editOwnerPassword || undefined,
         licenseStatus: editLicenseStatus,
+        trialEndsAt:
+          editLicenseStatus === 'trial' && editTrialExpiryDate
+            ? new Date(`${editTrialExpiryDate}T23:59:59.999`).toISOString()
+            : editLicenseStatus === 'active'
+            ? null
+            : undefined,
+        supportWhatsApp: editSupportWhatsApp.trim() || '+923001234567',
         planName: editPlanName,
         maxBranches: editMaxBranches,
         maxOwners: editMaxOwners,
@@ -818,6 +841,51 @@ export const SuperAdminView: React.FC = () => {
                         </option>
                       ))}
                     </select>
+                  </div>
+                </div>
+
+                {/* 7-Day Free Trial Controls */}
+                <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+                      7-Day Auto-Trial Mode
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sevenDaysLater = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+                        setLicenseStatus('trial');
+                        setTrialExpiryDate(sevenDaysLater.toISOString().slice(0, 10));
+                      }}
+                      className="h-7 px-2.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Start 7-Day Free Trial
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Trial Expiry Date
+                      </label>
+                      <input
+                        type="date"
+                        value={trialExpiryDate}
+                        onChange={(e) => setTrialExpiryDate(e.target.value)}
+                        className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Support WhatsApp Number
+                      </label>
+                      <input
+                        type="text"
+                        value={supportWhatsApp}
+                        onChange={(e) => setSupportWhatsApp(e.target.value)}
+                        placeholder="+923001234567"
+                        className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1200,6 +1268,9 @@ export const SuperAdminView: React.FC = () => {
                       const licStatus: LicenseStatus =
                         store.licenseStatus || (store.status === 'active' ? 'active' : 'suspended');
                       const badge = getLicenseBadgeStyle(licStatus);
+                      const isTrial = licStatus === 'trial';
+                      const trialExpired = isShopTrialExpired(store);
+                      const trialDaysLeft = getTrialDaysRemaining(store);
                       const isActive = licStatus === 'active' || licStatus === 'trial';
                       const quota = getStoreQuotaUsage(store, allBranches, allStaff);
                       const regDevices = store.registeredDevices ?? [];
@@ -1223,12 +1294,33 @@ export const SuperAdminView: React.FC = () => {
                           <td className="py-3.5 px-3.5 align-top min-w-[200px]">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-semibold text-slate-900">{store.name}</span>
-                              <span
-                                className={`inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap ${badge.text}`}
-                              >
-                                <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
-                                {badge.label}
-                              </span>
+                              {isTrial ? (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-bold whitespace-nowrap ${
+                                    trialExpired
+                                      ? 'bg-red-50 border-red-200 text-red-700'
+                                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      trialExpired ? 'bg-red-500' : 'bg-amber-500'
+                                    }`}
+                                  />
+                                  {trialExpired
+                                    ? 'Trial Expired'
+                                    : trialDaysLeft !== null
+                                    ? `Trial · ${trialDaysLeft} day${trialDaysLeft === 1 ? '' : 's'} left`
+                                    : 'Trial'}
+                                </span>
+                              ) : (
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap ${badge.text}`}
+                                >
+                                  <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
+                                  {badge.label}
+                                </span>
+                              )}
                             </div>
 
                             <div className="mt-1.5 flex items-center gap-1.5 whitespace-nowrap">
@@ -1366,6 +1458,21 @@ export const SuperAdminView: React.FC = () => {
 
                           <td className="py-3.5 px-3.5 align-top text-right whitespace-nowrap">
                             <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {isTrial && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void updateStoreLicenseAndFirebase(store.id, {
+                                      licenseStatus: 'active',
+                                      trialEndsAt: null,
+                                    })
+                                  }
+                                  className="h-8 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Activate Full License</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => void enterStoreAsSuperAdmin(store.id)}
@@ -1477,13 +1584,13 @@ export const SuperAdminView: React.FC = () => {
       {/* Edit Shop Licensing, Client Firebase Config & Registered Devices Modal */}
       {editingStore && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-0 md:p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Edit Shop License, Client Firebase and Devices"
         >
-          <div className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden">
-            <div className="px-4 lg:px-5 py-3.5 lg:py-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50 shrink-0">
+          <div className="w-full h-[100dvh] rounded-none md:w-full md:max-w-2xl md:h-auto md:max-h-[90vh] md:rounded-2xl flex flex-col bg-white border-0 md:border border-slate-200 shadow-2xl overflow-hidden">
+            <div className="safe-top sticky top-0 z-10 px-4 lg:px-5 py-3.5 lg:py-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50 shrink-0">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="font-display font-bold text-sm text-slate-900">
@@ -1500,7 +1607,7 @@ export const SuperAdminView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setEditingStoreId(null)}
-                className="w-8 h-8 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer shrink-0"
+                className="w-10 h-10 md:w-8 md:h-8 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1508,8 +1615,9 @@ export const SuperAdminView: React.FC = () => {
 
             <form
               onSubmit={handleSaveEditStore}
-              className="p-4 lg:p-5 space-y-5 overflow-y-auto flex-1"
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
             >
+              <div className="p-4 lg:p-5 space-y-5 overflow-y-auto flex-1">
               {editFormError && (
                 <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
                   {editFormError}
@@ -1569,6 +1677,65 @@ export const SuperAdminView: React.FC = () => {
                     placeholder="Leave unchanged if using Client DB"
                     className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-[#2563EB]"
                   />
+                </div>
+              </div>
+
+              {/* Edit 7-Day Free Trial Controls */}
+              <div className="p-3.5 rounded-lg bg-amber-50/70 border border-amber-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+                    7-Day Auto-Trial &amp; Renewal WhatsApp
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sevenDaysLater = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+                        setEditLicenseStatus('trial');
+                        setEditTrialExpiryDate(sevenDaysLater.toISOString().slice(0, 10));
+                      }}
+                      className="h-7 px-2.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Start 7-Day Free Trial
+                    </button>
+                    {editLicenseStatus === 'trial' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditLicenseStatus('active');
+                          setEditTrialExpiryDate('');
+                        }}
+                        className="h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        Activate Full License
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Trial Expiry Date
+                    </label>
+                    <input
+                      type="date"
+                      value={editTrialExpiryDate}
+                      onChange={(e) => setEditTrialExpiryDate(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Support WhatsApp Number
+                    </label>
+                    <input
+                      type="text"
+                      value={editSupportWhatsApp}
+                      onChange={(e) => setEditSupportWhatsApp(e.target.value)}
+                      placeholder="+923001234567"
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -2116,19 +2283,20 @@ export const SuperAdminView: React.FC = () => {
                   </div>
                 )}
               </div>
+              </div>
 
-              <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200">
+              <div className="sticky bottom-0 z-10 px-4 lg:px-5 pt-3 pb-safe md:py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap justify-end gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setEditingStoreId(null)}
-                  className="h-9 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                  className="h-9 min-h-[42px] md:min-h-0 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingEdit}
-                  className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                  className="h-9 min-h-[42px] md:min-h-0 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                 >
                   {savingEdit ? 'Saving to Master DB...' : 'Save License & Firebase Config'}
                 </button>
@@ -2152,12 +2320,12 @@ export const SuperAdminView: React.FC = () => {
         const canConfirm = deleteConfirmInput.trim() === targetCode && !deletingShop;
         return (
           <div
-            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3 md:p-4"
             role="dialog"
             aria-modal="true"
             aria-label="Confirm Permanent Shop Deletion"
           >
-            <div className="w-full max-w-md bg-white border border-red-200 rounded-xl shadow-2xl overflow-hidden">
+            <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white border border-red-200 rounded-2xl shadow-2xl">
               <div className="px-4 lg:px-5 py-3.5 border-b border-red-100 bg-red-50 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <div className="w-8 h-8 rounded-lg bg-red-100 text-red-600 flex items-center justify-center shrink-0">

@@ -9,13 +9,27 @@ import {
   Laptop,
   Loader2,
   LogOut,
+  MessageCircle,
   Monitor,
   RefreshCw,
+  ShieldCheck,
   Store,
   WifiOff,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
+import { isShopTrialExpired } from '../../lib/firebase';
 import { GrafinoAIStatusCard } from '../ai/GrafinoAIStatusCard';
+
+function buildTrialRenewalWhatsAppUrl(phone: string | undefined, shopCode: string): string {
+  let digits = String(phone || '+923001234567').replace(/\D/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('03')) digits = `92${digits.slice(1)}`;
+  else if (digits.length === 10 && digits.startsWith('3')) digits = `92${digits}`;
+  const text = `Salam, mera Grafino POS 7-Day Trial (Shop Code: ${shopCode}) khatam ho gaya hai. Full license activate karwana hai.`;
+  return digits
+    ? `https://wa.me/${digits}?text=${encodeURIComponent(text)}`
+    : `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
 
 export const TerminalSetupScreen: React.FC = () => {
   const {
@@ -39,6 +53,11 @@ export const TerminalSetupScreen: React.FC = () => {
 
   const [shopCodeInput, setShopCodeInput] = useState(boundShopCode ?? '');
   const [bindError, setBindError] = useState<string | null>(null);
+  const [expiredTrialShop, setExpiredTrialShop] = useState<{
+    code: string;
+    name: string;
+    supportWhatsApp?: string;
+  } | null>(null);
   const [showShopCodeStep, setShowShopCodeStep] = useState<boolean>(() => !boundShopCode);
 
   const [selectedBranchId, setSelectedBranchId] = useState(activeBranch.id);
@@ -96,6 +115,14 @@ export const TerminalSetupScreen: React.FC = () => {
     }
     const res = await bindTerminalWithShopCode(cleaned);
     if (!res.ok) {
+      if (res.trialExpired) {
+        setExpiredTrialShop({
+          code: res.shop?.shopCode || res.shop?.code || cleaned,
+          name: res.shop?.name || cleaned,
+          supportWhatsApp: res.shop?.supportWhatsApp,
+        });
+        return;
+      }
       const rawError = res.error ?? '';
       const isPermissionDenied = /permission-denied|Missing or insufficient permissions/i.test(
         rawError
@@ -117,8 +144,19 @@ export const TerminalSetupScreen: React.FC = () => {
       }
       return;
     }
+    setExpiredTrialShop(null);
     setShowShopCodeStep(false);
   };
+
+  const activeTrialLock =
+    expiredTrialShop ||
+    (boundShop && isShopTrialExpired(boundShop)
+      ? {
+          code: boundShopCode || boundShop.shopCode || boundShop.code,
+          name: boundShop.name,
+          supportWhatsApp: boundShop.supportWhatsApp,
+        }
+      : null);
 
   const handleContinue = (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,7 +203,65 @@ export const TerminalSetupScreen: React.FC = () => {
       </header>
 
       <div className="flex-1 flex items-start lg:items-center justify-center py-4 px-4 pb-safe lg:p-6 overflow-y-auto">
-        {showShopCodeStep ? (
+        {activeTrialLock ? (
+          <div className="w-full max-w-lg bg-white border border-amber-200 rounded-2xl p-6 sm:p-8 shadow-xl text-center space-y-5">
+            <div className="w-12 h-12 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 mx-auto flex items-center justify-center">
+              <ShieldCheck className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="font-display text-2xl font-bold text-slate-900">
+                7-Day Free Trial Ended
+              </h1>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Your free trial for <strong className="text-slate-900">{activeTrialLock.name}</strong>{' '}
+                has completed. <strong>Zero data has been lost</strong> — all your products, invoices,
+                customers, and Udhar records remain completely safe.
+              </p>
+            </div>
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 font-mono text-sm font-bold text-slate-900">
+              <span>Shop Code: {activeTrialLock.code}</span>
+            </div>
+            <div className="space-y-2.5 pt-2">
+              <a
+                href={buildTrialRenewalWhatsAppUrl(
+                  activeTrialLock.supportWhatsApp,
+                  activeTrialLock.code
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full h-12 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>Contact Admin on WhatsApp to Activate</span>
+              </a>
+              <div className="flex items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpiredTrialShop(null);
+                    setShowShopCodeStep(true);
+                    setBindError(null);
+                  }}
+                  className="text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  Try Another Shop Code
+                </button>
+                {boundShopCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpiredTrialShop(null);
+                      void unbindTerminalShop();
+                    }}
+                    className="text-xs font-semibold text-red-600 hover:text-red-700 cursor-pointer"
+                  >
+                    Disconnect Shop
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : showShopCodeStep ? (
           <form
             onSubmit={handleBindShopCode}
             className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-5 sm:p-8 shadow-xl space-y-6"

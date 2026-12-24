@@ -2,6 +2,9 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
+  CalendarClock,
+  CheckCircle2,
+  Clock,
   GitBranch,
   KeyRound,
   Laptop,
@@ -14,20 +17,27 @@ import {
   Trash2,
   UserPlus,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { usePOS } from '../../../context/POSContext';
-import type { StaffMember } from '../../../types/pos';
-import { getDefaultPermissionsForRole } from '../../../utils/posEngine';
+import { getTrialDaysRemaining, isShopTrialExpired } from '../../../lib/firebase';
+import type { ExpensePaymentMethod, StaffMember } from '../../../types/pos';
+import { formatMoney, getDefaultPermissionsForRole } from '../../../utils/posEngine';
+import { getTodayIsoDate } from '../../../utils/udharEngine';
 
 const AUTO_CREATE_COUNTER_VALUE = '__AUTO_CREATE_COUNTER__';
 
 export const BranchesCashiersModule: React.FC = () => {
   const {
     activeStore,
+    activeCashier,
+    boundShop,
     branches,
     staff,
     allStaff,
+    expenses,
+    attendanceRecords,
     activeStoreQuota,
     createStoreBranch,
     deleteStoreBranch,
@@ -37,8 +47,22 @@ export const BranchesCashiersModule: React.FC = () => {
     resetStaffPassword,
     deleteStaffMember,
     resetCashierDeviceLock,
+    markStaffCheckIn,
+    markStaffCheckOut,
+    postStaffSalaryToExpense,
     showToast,
   } = usePOS();
+
+  const roleKey = String(activeCashier?.role || '').trim().toLowerCase();
+  const canViewPayroll =
+    roleKey === 'owner' || roleKey === 'admin' || roleKey === 'super_admin';
+
+  const [activeTab, setActiveTab] = useState<'structure' | 'payroll'>('structure');
+
+  // Trial Status Banner Info
+  const isTrialShop = boundShop?.licenseStatus === 'trial';
+  const trialExpired = isShopTrialExpired(boundShop);
+  const trialDaysLeft = getTrialDaysRemaining(boundShop);
 
   // New Branch Form State
   const [branchName, setBranchName] = useState('');
@@ -54,14 +78,26 @@ export const BranchesCashiersModule: React.FC = () => {
   const [cashierEmail, setCashierEmail] = useState('');
   const [cashierPassword, setCashierPassword] = useState('');
   const [cashierPin, setCashierPin] = useState('');
+  const [cashierSalary, setCashierSalary] = useState('');
   const [cashierBranchId, setCashierBranchId] = useState<string>(branches[0]?.id ?? '');
   const [cashierRegisterId, setCashierRegisterId] = useState<string>('');
   const [creatingCashier, setCreatingCashier] = useState(false);
 
-  // Reset Password Modal State
+  // Payroll / Attendance State
+  const todayIso = getTodayIsoDate();
+  const [payrollMonth, setPayrollMonth] = useState<string>(todayIso.slice(0, 7));
+  const [payableDrafts, setPayableDrafts] = useState<Record<string, string>>({});
+  const [salaryMethodByStaff, setSalaryMethodByStaff] = useState<
+    Record<string, ExpensePaymentMethod>
+  >({});
+  const [postingStaffId, setPostingStaffId] = useState<string | null>(null);
+  const [markingStaffId, setMarkingStaffId] = useState<string | null>(null);
+
+  // Reset Password / Edit Salary Modal State
   const [resetTarget, setResetTarget] = useState<StaffMember | null>(null);
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetNewPin, setResetNewPin] = useState('');
+  const [resetSalary, setResetSalary] = useState('');
   const [resetError, setResetError] = useState<string | null>(null);
   const [resettingPassword, setResettingPassword] = useState(false);
 
@@ -243,6 +279,7 @@ export const BranchesCashiersModule: React.FC = () => {
         return;
       }
 
+      const parsedSalary = Number.parseFloat(cashierSalary);
       const newCashier: StaffMember = {
         id: `cashier-${Date.now().toString(36)}`,
         storeId: activeStore.id,
@@ -256,6 +293,9 @@ export const BranchesCashiersModule: React.FC = () => {
         role: 'cashier',
         pin: cashierPin.trim(),
         active: true,
+        ...(Number.isFinite(parsedSalary) && parsedSalary > 0
+          ? { monthlySalary: Math.round(parsedSalary) }
+          : {}),
         permissions: getDefaultPermissionsForRole('cashier'),
       };
       const res = await saveStaffMember(newCashier);
@@ -264,6 +304,7 @@ export const BranchesCashiersModule: React.FC = () => {
         setCashierEmail('');
         setCashierPassword('');
         setCashierPin('');
+        setCashierSalary('');
         setCashierRegisterId('');
       }
     } finally {
@@ -281,13 +322,54 @@ export const BranchesCashiersModule: React.FC = () => {
     });
   };
 
+  const payrollStaffList = useMemo(
+    () =>
+      staff.filter((m) => m.role !== 'super_admin' && m.active !== false),
+    [staff]
+  );
+
+  const handleToggleTodayAttendance = async (member: StaffMember) => {
+    const todayRec = attendanceRecords.find(
+      (r) => r.staffId === member.id && r.date === todayIso
+    );
+    setMarkingStaffId(member.id);
+    try {
+      if (!todayRec) {
+        await markStaffCheckIn(member);
+        showToast('success', `Marked ${member.name} Present for today.`);
+      } else if (!todayRec.checkOutAt) {
+        await markStaffCheckOut(member.id);
+        showToast('success', `Checked out ${member.name}.`);
+      }
+    } finally {
+      setMarkingStaffId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Subtle Active Trial Banner */}
+      {isTrialShop && !trialExpired && trialDaysLeft !== null && (
+        <div className="px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 font-semibold">
+            <CalendarClock className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              Free Trial · {trialDaysLeft} day{trialDaysLeft === 1 ? '' : 's'} remaining
+            </span>
+          </div>
+          {boundShop?.trialEndsAt && (
+            <span className="text-[11px] text-amber-700 font-mono">
+              Ends {new Date(boundShop.trialEndsAt).toLocaleDateString()}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="font-display text-lg font-bold text-slate-900">
-            Branches, Counters & Cashiers Management
+            Branches, Counters &amp; Cashiers Management
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             Manage branches, dedicated counters, and cashier logins for{' '}
@@ -302,6 +384,281 @@ export const BranchesCashiersModule: React.FC = () => {
         </div>
       </div>
 
+      {/* Module Tabs (Attendance & Payroll visible to Owner/Admin only) */}
+      {canViewPayroll && (
+        <div className="flex flex-wrap items-center gap-1 border-b border-slate-200">
+          <button
+            type="button"
+            onClick={() => setActiveTab('structure')}
+            className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              activeTab === 'structure'
+                ? 'border-[#2563EB] text-[#1D4ED8]'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            <span>Branches &amp; Cashiers</span>
+          </button>
+          <button
+            type="button"
+            data-testid="tab-attendance-payroll"
+            onClick={() => setActiveTab('payroll')}
+            className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              activeTab === 'payroll'
+                ? 'border-[#2563EB] text-[#1D4ED8]'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Wallet className="w-3.5 h-3.5" />
+            <span>Attendance &amp; Payroll</span>
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'payroll' && canViewPayroll ? (
+        <section className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
+          <div className="px-4 lg:px-5 py-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Clock className="w-4 h-4 text-[#2563EB]" />
+                <span>Staff Attendance &amp; Auto Payroll</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Auto-tracks daily check-in on sign-in/PIN unlock and check-out on shift close/logout. Post monthly salaries directly to Expenses with duplicate protection.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="payroll-month-input"
+                className="text-xs font-semibold text-slate-600"
+              >
+                Month:
+              </label>
+              <input
+                id="payroll-month-input"
+                type="month"
+                value={payrollMonth}
+                onChange={(e) => {
+                  setPayrollMonth(e.target.value);
+                  setPayableDrafts({});
+                }}
+                className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-semibold text-slate-900 focus:outline-none focus:border-[#2563EB]"
+              />
+            </div>
+          </div>
+
+          <div className="w-full overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] font-bold border-b border-slate-200">
+                <tr>
+                  <th className="py-2.5 px-4 whitespace-nowrap">Staff Name</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Today</th>
+                  <th className="py-2.5 px-3 text-center whitespace-nowrap">Days Present</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Monthly Salary</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Calculated Payable</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Payment</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {payrollStaffList.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-8 px-4 text-center text-slate-500">
+                      No active staff members found for {activeStore.name}.
+                    </td>
+                  </tr>
+                ) : (
+                  payrollStaffList.map((member) => {
+                    const monthAttendance = attendanceRecords.filter(
+                      (r) =>
+                        r.staffId === member.id &&
+                        r.monthKey === payrollMonth &&
+                        r.status !== 'absent'
+                    );
+                    const daysPresent = monthAttendance.reduce(
+                      (sum, r) => sum + (r.status === 'half_day' ? 0.5 : 1),
+                      0
+                    );
+                    const todayRecord = attendanceRecords.find(
+                      (r) => r.staffId === member.id && r.date === todayIso
+                    );
+                    const baseSalary = Math.max(0, Number(member.monthlySalary) || 0);
+                    const defaultPayable =
+                      daysPresent > 0 && baseSalary > 0
+                        ? Math.round((baseSalary / 30) * daysPresent)
+                        : baseSalary;
+                    const draftValue =
+                      payableDrafts[member.id] !== undefined
+                        ? payableDrafts[member.id]
+                        : String(defaultPayable || '');
+                    const paidExpense = expenses.find(
+                      (exp) =>
+                        exp.category === 'employee_salary' &&
+                        exp.staffId === member.id &&
+                        exp.monthKey === payrollMonth
+                    );
+                    const selectedMethod: ExpensePaymentMethod =
+                      salaryMethodByStaff[member.id] ?? 'cash';
+
+                    return (
+                      <tr key={member.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="font-semibold text-slate-900">{member.name}</div>
+                          <div className="text-[11px] text-slate-400 uppercase font-medium">
+                            {member.role}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {todayRecord ? (
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-medium text-emerald-700">
+                                {todayRecord.checkOutAt
+                                  ? `Out · ${todayRecord.hoursWorked ?? 0}h`
+                                  : `In ${new Date(todayRecord.checkInAt).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}`}
+                              </span>
+                              {!todayRecord.checkOutAt && (
+                                <button
+                                  type="button"
+                                  disabled={markingStaffId === member.id}
+                                  onClick={() => void handleToggleTodayAttendance(member)}
+                                  className="h-7 px-2 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  Check Out
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={markingStaffId === member.id}
+                              onClick={() => void handleToggleTodayAttendance(member)}
+                              className="h-7 px-2.5 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              Mark Present
+                            </button>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-center font-mono font-bold text-slate-800 tabular-nums whitespace-nowrap">
+                          {daysPresent}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
+                          {baseSalary > 0 ? formatMoney(baseSalary) : 'Not set'}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              step="1"
+                              disabled={Boolean(paidExpense)}
+                              value={paidExpense ? String(paidExpense.amount) : draftValue}
+                              onChange={(e) =>
+                                setPayableDrafts((prev) => ({
+                                  ...prev,
+                                  [member.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="PKR"
+                              aria-label={`Payable salary for ${member.name}`}
+                              className="w-28 h-8 px-2 rounded-md border border-slate-300 bg-white font-mono text-xs text-slate-900 focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100 disabled:text-slate-500"
+                            />
+                            {!paidExpense && baseSalary > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPayableDrafts((prev) => ({
+                                    ...prev,
+                                    [member.id]: String(baseSalary),
+                                  }))
+                                }
+                                className="text-[10px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                              >
+                                Full
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <select
+                            disabled={Boolean(paidExpense)}
+                            value={paidExpense ? paidExpense.paymentMethod : selectedMethod}
+                            onChange={(e) =>
+                              setSalaryMethodByStaff((prev) => ({
+                                ...prev,
+                                [member.id]: e.target.value as ExpensePaymentMethod,
+                              }))
+                            }
+                            aria-label={`Payment method for ${member.name}`}
+                            className="h-8 px-2 rounded-md border border-slate-300 bg-white text-[11px] font-medium text-slate-800 focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
+                          >
+                            <option value="cash">Cash</option>
+                            <option value="bank_transfer">Bank</option>
+                            <option value="easypaisa_jazzcash">EasyPaisa / JazzCash</option>
+                          </select>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {paidExpense ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
+                              <CheckCircle2 className="w-3 h-3" />
+                              Paid
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
+                              Unpaid
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={Boolean(paidExpense) || postingStaffId === member.id}
+                            onClick={async () => {
+                              const amt = Number.parseFloat(draftValue);
+                              if (!Number.isFinite(amt) || amt <= 0) {
+                                showToast(
+                                  'warning',
+                                  `Enter a valid payable salary amount for ${member.name}.`
+                                );
+                                return;
+                              }
+                              setPostingStaffId(member.id);
+                              try {
+                                await postStaffSalaryToExpense(
+                                  member.id,
+                                  payrollMonth,
+                                  amt,
+                                  selectedMethod
+                                );
+                              } finally {
+                                setPostingStaffId(null);
+                              }
+                            }}
+                            className="h-8 px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-45 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            <Wallet className="w-3.5 h-3.5" />
+                            <span>
+                              {paidExpense
+                                ? 'Posted'
+                                : postingStaffId === member.id
+                                ? 'Posting...'
+                                : 'Post Salary to Expenses'}
+                            </span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : (
+        <>
       {/* Super Admin Quota Overview Strip (3 Cards) */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 lg:gap-4">
         {/* Branch Quota Card */}
@@ -847,6 +1204,17 @@ export const BranchesCashiersModule: React.FC = () => {
               aria-label="New Cashier 4-Digit PIN"
               className="lg:col-span-1 h-9 px-2 rounded-lg border border-slate-300 bg-white text-slate-900 font-mono text-center focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
             />
+            <input
+              type="number"
+              min={0}
+              step="1"
+              disabled={!activeStoreQuota.canCreateCashier}
+              value={cashierSalary}
+              onChange={(e) => setCashierSalary(e.target.value)}
+              placeholder="Monthly Salary (PKR)"
+              aria-label="Monthly Salary (PKR)"
+              className="sm:col-span-1 lg:col-span-2 h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-900 font-mono focus:outline-none focus:border-[#2563EB] disabled:bg-slate-100"
+            />
             <button
               type="submit"
               disabled={
@@ -914,14 +1282,22 @@ export const BranchesCashiersModule: React.FC = () => {
                               setResetTarget(cashier);
                               setResetNewPassword('');
                               setResetNewPin('');
+                              setResetSalary(
+                                cashier.monthlySalary ? String(cashier.monthlySalary) : ''
+                              );
                               setResetError(null);
                             }}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-[11px] cursor-pointer"
                           >
                             <KeyRound className="w-3 h-3 text-[#2563EB]" />
-                            <span>Reset Password</span>
+                            <span>Edit / Reset</span>
                           </button>
                         </div>
+                        {cashier.monthlySalary ? (
+                          <div className="mt-1 text-[11px] font-mono text-slate-500">
+                            Salary: {formatMoney(cashier.monthlySalary)}/mo
+                          </div>
+                        ) : null}
                       </td>
 
                       <td className="py-3 px-4 whitespace-nowrap">
@@ -990,6 +1366,8 @@ export const BranchesCashiersModule: React.FC = () => {
           </table>
         </div>
       </section>
+        </>
+      )}
 
       {resetTarget && (
         <div
@@ -1021,14 +1399,27 @@ export const BranchesCashiersModule: React.FC = () => {
                 setResetError(null);
                 setResettingPassword(true);
                 try {
-                  const res = await resetStaffPassword(
-                    resetTarget.id,
-                    resetNewPassword,
-                    resetNewPin || undefined
-                  );
-                  if (!res.ok) {
-                    setResetError(res.error ?? 'Failed to reset password.');
-                    return;
+                  const parsedSal = Number.parseFloat(resetSalary);
+                  if (resetNewPassword.trim()) {
+                    const res = await resetStaffPassword(
+                      resetTarget.id,
+                      resetNewPassword,
+                      resetNewPin || undefined
+                    );
+                    if (!res.ok) {
+                      setResetError(res.error ?? 'Failed to reset password.');
+                      return;
+                    }
+                  }
+                  const nextSalary =
+                    Number.isFinite(parsedSal) && parsedSal > 0
+                      ? Math.round(parsedSal)
+                      : undefined;
+                  if (nextSalary !== resetTarget.monthlySalary) {
+                    await saveStaffMember({
+                      ...resetTarget,
+                      monthlySalary: nextSalary,
+                    });
                   }
                   setResetTarget(null);
                 } finally {
@@ -1039,15 +1430,14 @@ export const BranchesCashiersModule: React.FC = () => {
             >
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  New Password (min 6 chars) *
+                  New Password (min 6 chars, optional if only updating salary)
                 </label>
                 <input
                   type="password"
-                  required
                   minLength={6}
                   value={resetNewPassword}
                   onChange={(e) => setResetNewPassword(e.target.value)}
-                  placeholder="Enter new password"
+                  placeholder="Leave blank to keep current password"
                   className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-[#2563EB]"
                 />
               </div>
@@ -1063,6 +1453,21 @@ export const BranchesCashiersModule: React.FC = () => {
                   value={resetNewPin}
                   onChange={(e) => setResetNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                   placeholder="Leave blank to keep current PIN"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono text-slate-900 focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Monthly Salary (PKR)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="1"
+                  value={resetSalary}
+                  onChange={(e) => setResetSalary(e.target.value)}
+                  placeholder="e.g. 25000"
                   className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono text-slate-900 focus:outline-none focus:border-[#2563EB]"
                 />
               </div>

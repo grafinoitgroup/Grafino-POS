@@ -641,7 +641,7 @@ export const POSRegisterView: React.FC = () => {
       </header>
 
       {/* Mobile / Tablet (< lg) Product Grid + Sticky Bottom Cart Bar */}
-      <div className="flex lg:hidden flex-1 min-h-0 flex-col overflow-hidden relative">
+      <div className="flex lg:hidden flex-1 min-h-0 flex-col overflow-hidden relative pb-24">
         <ProductCatalogPanel
           searchQuery={searchQuery}
           onSelectWeighedProduct={(prod) => setWeighedProductTarget(prod)}
@@ -922,7 +922,7 @@ export const POSRegisterView: React.FC = () => {
                 type="button"
                 disabled={cartTotals.lines.length === 0}
                 onClick={() => openPaymentWithMethod('card')}
-                className="rounded-lg border border-slate-200 bg-slate-50 active:bg-[#EFF6FF] disabled:opacity-45 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] rounded-lg border border-slate-200 bg-slate-50 active:bg-[#EFF6FF] disabled:opacity-45 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <CreditCard className="w-4 h-4 text-[#2563EB]" />
                 <span>Card</span>
@@ -931,7 +931,7 @@ export const POSRegisterView: React.FC = () => {
                 type="button"
                 disabled={cartTotals.lines.length === 0}
                 onClick={() => openPaymentWithMethod('mobile')}
-                className="rounded-lg border border-slate-200 bg-slate-50 active:bg-sky-50 disabled:opacity-45 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] rounded-lg border border-slate-200 bg-slate-50 active:bg-sky-50 disabled:opacity-45 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Wallet className="w-4 h-4 text-sky-600" />
                 <span>Wallet</span>
@@ -940,7 +940,7 @@ export const POSRegisterView: React.FC = () => {
                 type="button"
                 disabled={cartTotals.lines.length === 0}
                 onClick={() => openPaymentWithMethod('credit')}
-                className="rounded-lg border border-amber-200 bg-amber-50 active:bg-amber-100 disabled:opacity-45 text-xs font-semibold text-amber-900 flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] rounded-lg border border-amber-200 bg-amber-50 active:bg-amber-100 disabled:opacity-45 text-xs font-semibold text-amber-900 flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <BookOpen className="w-4 h-4 text-amber-600" />
                 <span>Udhar</span>

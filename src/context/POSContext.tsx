@@ -27,6 +27,7 @@ import {
   initClientFirebase,
   isClientFirebaseConnected,
   isMasterFirebaseConfigured,
+  isShopTrialExpired,
   logMasterLicenseEvent,
   masterDb,
   masterFirebaseConfig,
@@ -35,6 +36,8 @@ import {
   resetShopAIMonthlyQuotaInMaster,
   restoreBackupToClientDb,
   reverifySavedTerminalLicense,
+  saveAttendanceToClientDb,
+  saveAuditLogToClientDb,
   saveClientBinding,
   saveExpenseToClientDb,
   signInAdminWithEmail,
@@ -51,9 +54,13 @@ import {
 } from '../lib/firebase';
 import { SEED_BRANCHES, SEED_SETTINGS, SEED_STORES } from '../data/seedData';
 import type {
+  AIAgentAction,
   AIConfig,
   ActiveView,
   AroniumDocument,
+  AttendanceRecord,
+  AuditLogAction,
+  AuditLogEntry,
   Branch,
   CartItem,
   CartTotals,
@@ -61,11 +68,14 @@ import type {
   CatalogViewMode,
   Category,
   ClientFirebaseConfig,
+  ComboItem,
   CreditLedgerEntry,
   Customer,
   Discount,
   DocumentLineItem,
   Entity,
+  ExpenseCategory,
+  ExpensePaymentMethod,
   ExpenseRecord,
   HeldOrder,
   InvoicePaymentSplit,
@@ -96,10 +106,13 @@ import {
   authenticateStaffByPin,
   calculateCartTotals,
   calculatePaymentSummary,
+  computeComboAvailableStock,
+  computeComboEconomics,
   computeZReport,
   deriveTerminalShortCode,
   formatMoney,
   formatQuantity,
+  generateInternalEan13,
   generateUniqueDocumentId,
   getDefaultPermissionsForRole,
   getStoreQuotaUsage,
@@ -495,7 +508,7 @@ interface POSContextValue {
   loginWithCredentials: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   bindTerminalWithShopCode: (
     shopCode: string
-  ) => Promise<{ ok: boolean; error?: string; shop?: StoreTenant }>;
+  ) => Promise<{ ok: boolean; error?: string; shop?: StoreTenant; trialExpired?: boolean }>;
   unbindTerminalShop: () => Promise<void>;
   recheckTerminalLicense: () => Promise<{ ok: boolean; locked?: boolean; reason?: string }>;
   openShopCodeSetup: () => void;
@@ -518,6 +531,8 @@ interface POSContextValue {
     maxDevices?: number;
     maxStorageMB?: number;
     licenseStatus?: LicenseStatus;
+    trialEndsAt?: string;
+    supportWhatsApp?: string;
     clientFirebaseConfig?: ClientFirebaseConfig | null;
   }) => Promise<{ ok: boolean; error?: string; store?: StoreTenant; owner?: StaffMember }>;
   toggleStoreStatus: (storeId: string) => Promise<void>;
@@ -545,6 +560,8 @@ interface POSContextValue {
       maxDevices?: number;
       maxStorageMB?: number;
       licenseStatus?: LicenseStatus;
+      trialEndsAt?: string | null;
+      supportWhatsApp?: string;
       clientFirebaseConfig?: ClientFirebaseConfig | null;
       aiConfig?: AIConfig;
     }
@@ -602,9 +619,28 @@ interface POSContextValue {
   sales: SaleTransaction[]; // derived documents where type === '200'
   cashMovements: CashMovement[];
   expenses: ExpenseRecord[];
+  auditLogs: AuditLogEntry[];
+  attendanceRecords: AttendanceRecord[];
   promotions: Promotion[];
   zReportHistory: ZReportArchive[];
   settings: StoreSettings;
+  markStaffCheckIn: (member: StaffMember) => Promise<AttendanceRecord | null>;
+  markStaffCheckOut: (staffId: string) => Promise<AttendanceRecord | null>;
+  postStaffSalaryToExpense: (
+    staffId: string,
+    monthKey: string,
+    amount: number,
+    paymentMethod: ExpensePaymentMethod
+  ) => Promise<{ ok: boolean; message: string; expense?: ExpenseRecord }>;
+  logAuditEvent: (entry: {
+    action: AuditLogAction;
+    detail: string;
+    amount?: number;
+    staffId?: string;
+    staffName?: string;
+    role?: string;
+    branchId?: string;
+  }) => Promise<AuditLogEntry>;
 
   // Cart State
   cartItems: CartItem[];
@@ -737,6 +773,7 @@ interface POSContextValue {
   deleteCustomer: (id: string) => Promise<void>;
   savePromotion: (promo: Promotion) => Promise<void>;
   deletePromotion: (id: string) => Promise<void>;
+  executeAIAgentAction: (action: AIAgentAction) => Promise<{ ok: boolean; message: string }>;
   saveStaffMember: (member: StaffMember) => Promise<{ ok: boolean; error?: string }>;
   resetStaffPassword: (
     staffId: string,
@@ -849,6 +886,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [documents, setDocuments] = useState<AroniumDocument[]>([]);
   const [cashMovements, setCashMovements] = useState<CashMovement[]>([]);
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [zReportHistory, setZReportHistory] = useState<ZReportArchive[]>([]);
   const [allBranches, setAllBranches] = useState<Branch[]>(SEED_BRANCHES);
@@ -927,6 +966,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const immediatePolicy = checkOfflineLicensePolicy();
         if (immediatePolicy.locked) {
           setLicenseLockReason(immediatePolicy.reason || LICENSE_INTERNET_REQUIRED_MESSAGE);
+        } else if (saved.shopMeta && isShopTrialExpired(saved.shopMeta)) {
+          setLicenseLockReason(
+            `Your 7-Day Free Trial for "${saved.shopMeta.name}" (${saved.shopCode}) has ended. Contact Admin on WhatsApp to activate your full license.`
+          );
         }
 
         // Re-verify license status & device lock live against Master Firebase
@@ -934,6 +977,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (cancelled || !getSavedClientBinding()) return;
 
         if (verify.locked) {
+          if (verify.shop) {
+            setBoundShop(verify.shop);
+            setActiveStoreId(verify.shop.id);
+          }
           setLicenseLockReason(
             verify.reason || LICENSE_INTERNET_REQUIRED_MESSAGE
           );
@@ -966,7 +1013,13 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             saveClientBinding(saved.shopCode, remoteCfg, verify.shop);
           }
         } else if (verify.ok && verify.offline) {
-          setLicenseLockReason(null);
+          if (saved.shopMeta && isShopTrialExpired(saved.shopMeta)) {
+            setLicenseLockReason(
+              `Your 7-Day Free Trial for "${saved.shopMeta.name}" (${saved.shopCode}) has ended. Contact Admin on WhatsApp to activate your full license.`
+            );
+          } else {
+            setLicenseLockReason(null);
+          }
         }
       } catch (err) {
         console.warn('Terminal startup hydration warning:', err);
@@ -1003,6 +1056,9 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (cancelled) return;
 
         if (verify.locked) {
+          if (verify.shop) {
+            setBoundShop(verify.shop);
+          }
           setLicenseLockReason(verify.reason || LICENSE_INTERNET_REQUIRED_MESSAGE);
           return;
         }
@@ -1246,6 +1302,20 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
         if (pending) setHasPendingWrites(true);
       }),
+      provider.subscribe<AuditLogEntry>('audit_logs', (items) => {
+        setAuditLogs(
+          [...items].sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          )
+        );
+      }),
+      provider.subscribe<AttendanceRecord>('attendance', (items) => {
+        setAttendanceRecords(
+          [...items].sort(
+            (a, b) => new Date(b.checkInAt).getTime() - new Date(a.checkInAt).getTime()
+          )
+        );
+      }),
       provider.subscribe<Promotion>('promotions', (items) => {
         setPromotions(items);
       }),
@@ -1453,6 +1523,121 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return branches.find((b) => b.id === activeBranchId) ?? branches[0];
   }, [branches, activeBranchId]);
 
+  const logAuditEvent: POSContextValue['logAuditEvent'] = useCallback(
+    async (entry) => {
+      const fullEntry: AuditLogEntry = {
+        id: makeId('audit'),
+        action: entry.action,
+        detail: entry.detail.trim().slice(0, 500),
+        ...(typeof entry.amount === 'number' && Number.isFinite(entry.amount)
+          ? { amount: roundMoney(entry.amount) }
+          : {}),
+        staffId: entry.staffId || activeCashier?.id || 'system',
+        staffName: entry.staffName || activeCashier?.name || 'System',
+        role: entry.role || activeCashier?.role || 'cashier',
+        branchId: entry.branchId || activeBranch?.id,
+        createdAt: new Date().toISOString(),
+      };
+      setAuditLogs((prev) =>
+        [fullEntry, ...prev.filter((item) => item.id !== fullEntry.id)].sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        )
+      );
+      try {
+        await saveAuditLogToClientDb(
+          fullEntry,
+          provider.namespace,
+          provider.mode === 'firebase' || isClientFirebaseConnected()
+        );
+      } catch (err) {
+        console.warn('Audit log cloud sync warning:', err);
+      }
+      return fullEntry;
+    },
+    [activeCashier, activeBranch, provider.namespace, provider.mode]
+  );
+
+  const markStaffCheckIn: POSContextValue['markStaffCheckIn'] = useCallback(
+    async (member: StaffMember): Promise<AttendanceRecord | null> => {
+      if (!member?.id || member.role === 'super_admin') return null;
+      const dateStr = getTodayIsoDate();
+      const monthKey = dateStr.slice(0, 7);
+      const recordId = `att_${member.id}_${dateStr}`;
+      const existing = attendanceRecords.find(
+        (r) => r.id === recordId || (r.staffId === member.id && r.date === dateStr)
+      );
+      if (existing) {
+        return existing;
+      }
+      const record: AttendanceRecord = {
+        id: recordId,
+        staffId: member.id,
+        staffName: member.name,
+        role: member.role,
+        branchId: member.branchId || activeBranch?.id,
+        date: dateStr,
+        monthKey,
+        checkInAt: new Date().toISOString(),
+        status: 'present',
+      };
+      setAttendanceRecords((prev) =>
+        [record, ...prev.filter((r) => r.id !== record.id)].sort(
+          (a, b) => new Date(b.checkInAt).getTime() - new Date(a.checkInAt).getTime()
+        )
+      );
+      try {
+        await saveAttendanceToClientDb(
+          record,
+          provider.namespace,
+          provider.mode === 'firebase' || isClientFirebaseConnected()
+        );
+      } catch (err) {
+        console.warn('Attendance check-in sync warning:', err);
+      }
+      return record;
+    },
+    [attendanceRecords, activeBranch?.id, provider.namespace, provider.mode]
+  );
+
+  const markStaffCheckOut: POSContextValue['markStaffCheckOut'] = useCallback(
+    async (staffId: string): Promise<AttendanceRecord | null> => {
+      if (!staffId) return null;
+      const dateStr = getTodayIsoDate();
+      const existing = attendanceRecords.find(
+        (r) => r.staffId === staffId && r.date === dateStr
+      );
+      if (!existing) return null;
+      const checkOutIso = new Date().toISOString();
+      const checkInMs = new Date(existing.checkInAt).getTime();
+      const checkOutMs = new Date(checkOutIso).getTime();
+      const hoursWorked =
+        Number.isFinite(checkInMs) && Number.isFinite(checkOutMs) && checkOutMs >= checkInMs
+          ? Math.round(((checkOutMs - checkInMs) / (1000 * 60 * 60)) * 100) / 100
+          : 0;
+      const updated: AttendanceRecord = {
+        ...existing,
+        checkOutAt: checkOutIso,
+        hoursWorked,
+      };
+      setAttendanceRecords((prev) =>
+        [updated, ...prev.filter((r) => r.id !== updated.id)].sort(
+          (a, b) => new Date(b.checkInAt).getTime() - new Date(a.checkInAt).getTime()
+        )
+      );
+      try {
+        await saveAttendanceToClientDb(
+          updated,
+          provider.namespace,
+          provider.mode === 'firebase' || isClientFirebaseConnected()
+        );
+      } catch (err) {
+        console.warn('Attendance check-out sync warning:', err);
+      }
+      return updated;
+    },
+    [attendanceRecords, provider.namespace, provider.mode]
+  );
+
   const activeRegister = useMemo(
     () =>
       activeBranch.registers.find((r) => r.id === activeRegisterId) ??
@@ -1527,7 +1712,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           currentDeviceLabel
         );
         if (!res.ok || !res.shop) {
-          return { ok: false, error: res.error || 'Could not verify Shop Code.' };
+          if (res.trialExpired && res.shop) {
+            setBoundShop(res.shop);
+          }
+          return {
+            ok: false,
+            error: res.error || 'Could not verify Shop Code.',
+            trialExpired: res.trialExpired,
+            shop: res.shop,
+          };
         }
 
         const shop = res.shop;
@@ -1729,6 +1922,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveRegisterId(assignedRegisterId);
         setAdminEmail(lockedUser.email ?? email);
         setActiveCashier(lockedUser);
+        void markStaffCheckIn(lockedUser);
         setAuthStage('ready');
         setActiveView('register');
         showToast(
@@ -1754,7 +1948,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       return { ok: false, error: localAuth.error };
     },
-    [allStaff, stores, boundShop, boundShopCode, allBranches, activeStore.id, loginWithFirebase, provider, showToast]
+    [allStaff, stores, boundShop, boundShopCode, allBranches, activeStore.id, loginWithFirebase, markStaffCheckIn, provider, showToast]
   );
 
   const enterDemoMode = useCallback(() => {
@@ -1802,6 +1996,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       maxDevices,
       maxStorageMB,
       licenseStatus = 'active',
+      trialEndsAt,
+      supportWhatsApp,
       clientFirebaseConfig = null,
     }) => {
       const cleanEmail = ownerEmail.trim().toLowerCase();
@@ -1867,6 +2063,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         planName: safePlanName,
         status,
         licenseStatus,
+        ...(licenseStatus === 'trial' && trialEndsAt ? { trialEndsAt } : {}),
+        ...(supportWhatsApp?.trim() ? { supportWhatsApp: supportWhatsApp.trim() } : {}),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         maxBranches: safeMaxBranches,
@@ -2114,6 +2312,18 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           maxStorageMB: nextMaxStorageMB,
           licenseStatus: nextLicenseStatus,
           status: nextStatus,
+          trialEndsAt:
+            updates.trialEndsAt === null
+              ? undefined
+              : updates.trialEndsAt !== undefined
+              ? updates.trialEndsAt
+              : nextLicenseStatus === 'active'
+              ? undefined
+              : targetStore.trialEndsAt,
+          supportWhatsApp:
+            updates.supportWhatsApp !== undefined
+              ? updates.supportWhatsApp.trim() || undefined
+              : targetStore.supportWhatsApp,
           clientFirebaseConfig:
             updates.clientFirebaseConfig !== undefined
               ? updates.clientFirebaseConfig
@@ -2626,18 +2836,20 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (lockedCashier.branchId) setActiveBranchId(lockedCashier.branchId);
         if (lockedCashier.registerId) setActiveRegisterId(lockedCashier.registerId);
         setActiveCashier(lockedCashier);
+        void markStaffCheckIn(lockedCashier);
         setAuthStage('ready');
         setActiveView('register');
         showToast('success', `Signed in as ${lockedCashier.name} (${liveDeviceLabel})`);
         return { ok: true, staff: lockedCashier };
       }
       setActiveCashier(matched);
+      void markStaffCheckIn(matched);
       setAuthStage('ready');
       setActiveView('register');
       showToast('success', `Signed in as ${matched.name} (${matched.role.toUpperCase()})`);
       return { ok: true, staff: matched };
     },
-    [staff, provider, showToast]
+    [staff, provider, markStaffCheckIn, showToast]
   );
 
   const lockTerminal = useCallback(() => {
@@ -2647,6 +2859,9 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logoutCompletely = useCallback(async () => {
     setDrawerOpen(false);
+    if (activeCashier?.id && activeCashier.role !== 'super_admin') {
+      await markStaffCheckOut(activeCashier.id);
+    }
     if (activeCashier?.role === 'cashier') {
       const latest = allStaff.find((s) => s.id === activeCashier.id) ?? activeCashier;
       if (latest.activeDeviceId === getCurrentDeviceId()) {
@@ -2662,7 +2877,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveCashier(null);
     setAdminEmail(null);
     setAuthStage('login');
-  }, [activeCashier, allStaff, provider]);
+  }, [activeCashier, allStaff, markStaffCheckOut, provider]);
 
   // --- Cart Operations ---
   const addProductToCart = useCallback(
@@ -2889,11 +3104,28 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
         return;
       }
+      const targetLine = cartItems.find((item) => item.lineId === lineId);
       setCartItems((prev) =>
         prev.map((item) => (item.lineId === lineId ? { ...item, discount } : item))
       );
+      if (discount && discount.value > 0 && targetLine) {
+        const computedLine = cartTotals.lines.find((item) => item.lineId === lineId);
+        const unitPrice = computedLine?.unitPrice ?? targetLine.retailPrice;
+        const lineGross = roundMoney(unitPrice * targetLine.quantity);
+        const discAmount =
+          discount.type === 'percent'
+            ? roundMoney((lineGross * discount.value) / 100)
+            : roundMoney(discount.value);
+        const discLabel =
+          discount.type === 'percent' ? `${discount.value}%` : formatMoney(discount.value);
+        void logAuditEvent({
+          action: 'manual_discount',
+          detail: `Item discount (${discLabel}) applied to "${targetLine.name}" × ${targetLine.quantity}${discount.reason ? ` — ${discount.reason}` : ''}`,
+          amount: discAmount,
+        });
+      }
     },
-    [activeCashier, showToast]
+    [activeCashier, cartItems, cartTotals.lines, logAuditEvent, showToast]
   );
 
   const applyCartDiscount = useCallback(
@@ -2911,8 +3143,21 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       setCartDiscount(discount);
+      if (discount && discount.value > 0) {
+        const discAmount =
+          discount.type === 'percent'
+            ? roundMoney((cartTotals.grossSubtotal * discount.value) / 100)
+            : roundMoney(discount.value);
+        const discLabel =
+          discount.type === 'percent' ? `${discount.value}%` : formatMoney(discount.value);
+        void logAuditEvent({
+          action: 'manual_discount',
+          detail: `Cart discount (${discLabel}) applied to ${cartItems.length} item(s)${discount.reason ? ` — ${discount.reason}` : ''}`,
+          amount: discAmount,
+        });
+      }
     },
-    [activeCashier, showToast]
+    [activeCashier, cartItems.length, cartTotals.grossSubtotal, logAuditEvent, showToast]
   );
 
   const attachCustomer = useCallback(
@@ -3057,6 +3302,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           voidedBy: `${supervisor.name}${reason ? ` (${reason})` : ''}`,
         };
         await provider.upsert('documents', voidedRecord);
+        void logAuditEvent({
+          action: 'void_sale',
+          detail: `Voided order ${voidNum} (${cartItems.length} item(s)) — Authorized by ${supervisor.name}${reason?.trim() ? ` · Reason: ${reason.trim()}` : ''}`,
+          amount: cartTotals.grandTotal,
+          staffId: activeCashier?.id ?? supervisor.id,
+          staffName: activeCashier?.name ?? supervisor.name,
+          role: activeCashier?.role ?? supervisor.role,
+          branchId: activeBranch.id,
+        });
       }
       clearCart();
       showToast('error', `Order voided — Authorized by ${supervisor.name}`);
@@ -3075,6 +3329,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cartTotals,
       cartDiscount,
       provider,
+      logAuditEvent,
       clearCart,
       showToast,
     ]
@@ -3370,6 +3625,16 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         creditReversed: refundMethod === 'credit' ? grandTotal : 0,
       });
 
+      void logAuditEvent({
+        action: 'void_sale',
+        detail: `Issued refund ${docItem.documentNumber} for ${originalSale.documentNumber} (${refundMethod}) — Approved by ${supervisor.name}${reason?.trim() ? ` · Reason: ${reason.trim()}` : ''}`,
+        amount: docItem.grandTotal,
+        staffId: activeCashier?.id ?? supervisor.id,
+        staffName: activeCashier?.name ?? supervisor.name,
+        role: activeCashier?.role ?? supervisor.role,
+        branchId: activeBranch.id,
+      });
+
       showToast(
         'warning',
         `Refund ${docItem.documentNumber} issued (${formatMoney(docItem.grandTotal)}) · ${restockItems.length} item(s) restocked`
@@ -3382,6 +3647,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       terminalShortCode,
       activeCashier,
       provider,
+      logAuditEvent,
       showToast,
       assertStorageQuotaAvailable,
       shopQuotas.maxStorageMB,
@@ -3751,6 +4017,63 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [assertStorageQuotaAvailable, activeBranch.id, activeCashier, provider, showToast]
   );
 
+  const postStaffSalaryToExpense: POSContextValue['postStaffSalaryToExpense'] = useCallback(
+    async (staffId, monthKey, amount, paymentMethod) => {
+      const member = allStaff.find((s) => s.id === staffId) ?? staff.find((s) => s.id === staffId);
+      if (!member) {
+        const message = 'Staff member not found.';
+        showToast('error', message);
+        return { ok: false, message };
+      }
+      const cleanMonth = (monthKey || getTodayIsoDate().slice(0, 7)).trim();
+      const duplicate = expenses.find(
+        (exp) =>
+          exp.category === 'employee_salary' &&
+          exp.staffId === member.id &&
+          exp.monthKey === cleanMonth
+      );
+      if (duplicate) {
+        const message = `Salary already posted for ${member.name} in ${cleanMonth} (${formatMoney(duplicate.amount)}).`;
+        showToast('warning', message);
+        return { ok: false, message };
+      }
+      const cleanAmount = roundMoney(Math.max(0, Number(amount) || 0));
+      if (cleanAmount <= 0) {
+        const message = 'Please enter a salary amount greater than 0.';
+        showToast('error', message);
+        return { ok: false, message };
+      }
+      const created = await addExpense({
+        category: 'employee_salary',
+        title: `Salary — ${member.name} (${cleanMonth})`,
+        amount: cleanAmount,
+        date: getTodayIsoDate(),
+        monthKey: cleanMonth,
+        paymentMethod,
+        staffId: member.id,
+        staffName: member.name,
+        branchId: member.branchId || activeBranch.id,
+        notes: `Auto-posted payroll for ${cleanMonth}`,
+      });
+      if (!created) {
+        const message = 'Could not post salary expense (check storage quota).';
+        return { ok: false, message };
+      }
+      void logAuditEvent({
+        action: 'blind_shift_close',
+        detail: `Posted salary for "${member.name}" (${cleanMonth}, ${paymentMethod}) to Expenses`,
+        amount: cleanAmount,
+        branchId: member.branchId || activeBranch.id,
+      });
+      return {
+        ok: true,
+        message: `Posted ${formatMoney(cleanAmount)} salary for ${member.name} (${cleanMonth}).`,
+        expense: created,
+      };
+    },
+    [allStaff, staff, expenses, addExpense, activeBranch.id, logAuditEvent, showToast]
+  );
+
   const updateExpense = useCallback(
     async (
       id: string,
@@ -3802,10 +4125,24 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteExpense = useCallback(
     async (id: string): Promise<void> => {
+      const target = expenses.find((item) => item.id === id);
       await deleteExpenseFromClientDb(id, provider.namespace, provider.mode === 'firebase');
+      if (target) {
+        void logAuditEvent({
+          action: 'delete_expense',
+          detail: `Deleted expense "${target.title}" (${target.category.replace(/_/g, ' ')}, ${target.date})`,
+          amount: target.amount,
+          branchId: target.branchId || activeBranch.id,
+        });
+      } else {
+        void logAuditEvent({
+          action: 'delete_expense',
+          detail: `Deleted expense record (ID: ${id})`,
+        });
+      }
       showToast('warning', 'Expense deleted.');
     },
-    [provider, showToast]
+    [expenses, activeBranch.id, provider, logAuditEvent, showToast]
   );
 
   const triggerOpenCashDrawer = useCallback(() => {
@@ -3822,9 +4159,12 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const closeShiftAndStartNew = useCallback(
     async (nextFloat: number, countedCash?: number): Promise<ZReportArchive> => {
+      const expectedCash = roundMoney(zReport.expectedCashInDrawer);
       const actualCount =
-        typeof countedCash === 'number' ? roundMoney(countedCash) : zReport.expectedCashInDrawer;
-      const variance = roundMoney(actualCount - zReport.expectedCashInDrawer);
+        typeof countedCash === 'number' && Number.isFinite(countedCash)
+          ? roundMoney(countedCash)
+          : expectedCash;
+      const variance = roundMoney(actualCount - expectedCash);
       const archive: ZReportArchive = {
         id: generateUniqueDocumentId(),
         shiftNumber: prefixDocumentNumber(
@@ -3839,11 +4179,22 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         closedAt: new Date().toISOString(),
         closedBy: activeCashier?.name ?? 'Supervisor',
         summary: zReport,
+        expectedCash,
         countedCash: actualCount,
         variance,
+        cashVariance: variance,
         nextOpeningFloat: roundMoney(Math.max(0, nextFloat)),
       };
       await provider.upsert('z_reports', archive);
+      void logAuditEvent({
+        action: 'blind_shift_close',
+        detail: `Shift ${archive.shiftNumber} closed on ${activeRegister.name}${settings.blindCloseEnabled ? ' (Blind Close)' : ''} — Counted: ${formatMoney(actualCount)}, Expected: ${formatMoney(expectedCash)}, Variance: ${variance >= 0 ? '+' : ''}${formatMoney(variance)}`,
+        amount: variance,
+        branchId: activeBranch.id,
+      });
+      if (activeCashier?.id && activeCashier.role !== 'super_admin') {
+        await markStaffCheckOut(activeCashier.id);
+      }
       setOpeningFloat(roundMoney(Math.max(0, nextFloat)));
       setShiftStartedAt(new Date().toISOString());
       showToast(
@@ -3860,7 +4211,10 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeRegister,
       shiftStartedAt,
       activeCashier,
+      settings.blindCloseEnabled,
+      markStaffCheckOut,
       provider,
+      logAuditEvent,
       showToast,
     ]
   );
@@ -4006,7 +4360,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // --- Back-Office CRUD ---
   const saveProduct = useCallback(
     async (product: Product) => {
-      const isNewProduct = !products.some((p) => p.id === product.id);
+      const existingProduct = products.find((p) => p.id === product.id);
+      const isNewProduct = !existingProduct;
       if (isNewProduct && !assertStorageQuotaAvailable()) return;
       const normalized: Product = {
         ...product,
@@ -4014,17 +4369,55 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         stockQty: product.stockQty,
       };
       await provider.upsert('products', normalized);
+      if (existingProduct) {
+        const changes: string[] = [];
+        if (roundMoney(existingProduct.retailPrice) !== roundMoney(normalized.retailPrice)) {
+          changes.push(
+            `Retail ${formatMoney(existingProduct.retailPrice)} → ${formatMoney(normalized.retailPrice)}`
+          );
+        }
+        if (roundMoney(existingProduct.wholesalePrice) !== roundMoney(normalized.wholesalePrice)) {
+          changes.push(
+            `Wholesale ${formatMoney(existingProduct.wholesalePrice)} → ${formatMoney(normalized.wholesalePrice)}`
+          );
+        }
+        if (roundMoney(existingProduct.costPrice) !== roundMoney(normalized.costPrice)) {
+          changes.push(
+            `Cost ${formatMoney(existingProduct.costPrice)} → ${formatMoney(normalized.costPrice)}`
+          );
+        }
+        if (roundMoney(existingProduct.mrp) !== roundMoney(normalized.mrp)) {
+          changes.push(
+            `MRP ${formatMoney(existingProduct.mrp)} → ${formatMoney(normalized.mrp)}`
+          );
+        }
+        if (changes.length > 0) {
+          void logAuditEvent({
+            action: 'price_change',
+            detail: `Updated price for "${normalized.name}" (${changes.join(', ')})`,
+            amount: normalized.retailPrice,
+          });
+        }
+      }
       showToast('success', `Saved product "${normalized.name}"`);
     },
-    [products, provider, showToast, assertStorageQuotaAvailable]
+    [products, provider, logAuditEvent, showToast, assertStorageQuotaAvailable]
   );
 
   const deleteProduct = useCallback(
     async (id: string) => {
+      const target = products.find((p) => p.id === id);
       await provider.remove('products', id);
+      void logAuditEvent({
+        action: 'delete_product',
+        detail: target
+          ? `Deleted product "${target.name}" (SKU: ${target.sku || '—'})`
+          : `Deleted product (ID: ${id})`,
+        amount: target?.retailPrice,
+      });
       showToast('info', 'Product removed from catalog');
     },
-    [provider, showToast]
+    [products, provider, logAuditEvent, showToast]
   );
 
   const saveBatch = useCallback(
@@ -4259,6 +4652,388 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('info', 'Promotion removed');
     },
     [provider, showToast]
+  );
+
+  const executeAIAgentAction: POSContextValue['executeAIAgentAction'] = useCallback(
+    async (action: AIAgentAction) => {
+      const roleKey = String(activeCashier?.role || '').trim().toLowerCase();
+      const isOwnerOrAdmin =
+        roleKey === 'owner' || roleKey === 'admin' || roleKey === 'super_admin';
+      if (!isOwnerOrAdmin) {
+        const message = 'Only Owner or Admin accounts can execute Grafino AI Agent actions.';
+        showToast('warning', message);
+        return { ok: false, message };
+      }
+
+      if (action.type === 'ADD_EXPENSE') {
+        const { title, category, amount, paymentMethod, date, notes } = action.payload;
+        const cleanTitle = title.trim();
+        const cleanAmount = roundMoney(Math.max(0, Number(amount) || 0));
+        if (!cleanTitle || cleanAmount <= 0) {
+          const message = 'Invalid expense title or amount.';
+          showToast('error', message);
+          return { ok: false, message };
+        }
+        const validCategories: ExpenseCategory[] = [
+          'employee_salary',
+          'shop_rent',
+          'godam_rent',
+          'utilities',
+          'maintenance',
+          'transport',
+          'misc',
+          'other',
+        ];
+        const resolvedCategory: ExpenseCategory = validCategories.includes(
+          category as ExpenseCategory
+        )
+          ? (category as ExpenseCategory)
+          : 'other';
+        const resolvedMethod: ExpensePaymentMethod =
+          paymentMethod === 'bank'
+            ? 'bank_transfer'
+            : paymentMethod === 'mobile'
+            ? 'easypaisa_jazzcash'
+            : 'cash';
+
+        const created = await addExpense({
+          category: resolvedCategory,
+          title: cleanTitle,
+          amount: cleanAmount,
+          date: date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : getTodayIsoDate(),
+          paymentMethod: resolvedMethod,
+          branchId: activeBranch.id,
+          notes: notes?.trim() || 'Added via Grafino AI 2.0 Action Agent',
+        });
+
+        if (!created) {
+          const message = 'Could not add expense (check storage quota).';
+          return { ok: false, message };
+        }
+
+        void logAuditEvent({
+          action: 'blind_shift_close',
+          detail: `Grafino AI Agent added expense "${created.title}" (${resolvedCategory}, ${resolvedMethod})`,
+          amount: created.amount,
+        });
+        return {
+          ok: true,
+          message: `Added expense "${created.title}" (${formatMoney(created.amount)}).`,
+        };
+      }
+
+      if (action.type === 'UPDATE_PRODUCT_PRICE') {
+        const { productId, newSalePrice, reason } = action.payload;
+        const cleanPrice = roundMoney(Number(newSalePrice) || 0);
+        if (cleanPrice <= 0) {
+          const message = 'New sale price must be greater than 0.';
+          showToast('error', message);
+          return { ok: false, message };
+        }
+        const existing = products.find((p) => p.id === productId);
+        if (!existing) {
+          const message = 'Product not found in catalog.';
+          showToast('error', message);
+          return { ok: false, message };
+        }
+        const oldPrice = roundMoney(existing.retailPrice);
+        const updated: Product = {
+          ...existing,
+          retailPrice: cleanPrice,
+          mrp: existing.mrp < cleanPrice ? cleanPrice : existing.mrp,
+        };
+        await provider.upsert('products', updated);
+        void logAuditEvent({
+          action: 'price_change',
+          detail: `Grafino AI Agent updated price for "${updated.name}": ${formatMoney(oldPrice)} → ${formatMoney(cleanPrice)}${reason ? ` (${reason})` : ''}`,
+          amount: cleanPrice,
+        });
+        const message = `Updated "${updated.name}" price: ${formatMoney(oldPrice)} → ${formatMoney(cleanPrice)}.`;
+        showToast('success', message);
+        return { ok: true, message };
+      }
+
+      if (action.type === 'CREATE_DISCOUNT_PROMO') {
+        const { name, discountPercent, productIds, reason } = action.payload;
+        const cleanName = name.trim();
+        const cleanPct = roundMoney(Math.min(90, Math.max(0, Number(discountPercent) || 0)));
+        if (!cleanName || cleanPct <= 0) {
+          const message = 'Invalid promotion name or discount percentage.';
+          showToast('error', message);
+          return { ok: false, message };
+        }
+        const matchedIds = Array.isArray(productIds)
+          ? productIds.filter((id) => products.some((p) => p.id === id)).slice(0, 10)
+          : [];
+
+        if (matchedIds.length > 1) {
+          for (const pid of matchedIds) {
+            const prod = products.find((p) => p.id === pid);
+            const promo: Promotion = {
+              id: makeId('promo'),
+              name: prod ? `${cleanName} — ${prod.name}` : cleanName,
+              type: 'happy_hour',
+              active: true,
+              discountPercent: cleanPct,
+              targetProductId: pid,
+              targetCategoryId: null,
+              minTier: 'all',
+            };
+            await provider.upsert('promotions', promo);
+          }
+        } else {
+          const promo: Promotion = {
+            id: makeId('promo'),
+            name: cleanName,
+            type: 'happy_hour',
+            active: true,
+            discountPercent: cleanPct,
+            targetProductId: matchedIds[0] ?? null,
+            targetCategoryId: null,
+            minTier: 'all',
+          };
+          await provider.upsert('promotions', promo);
+        }
+
+        const scopeLabel =
+          matchedIds.length === 0
+            ? 'all products'
+            : `${matchedIds.length} product${matchedIds.length === 1 ? '' : 's'}`;
+        void logAuditEvent({
+          action: 'manual_discount',
+          detail: `Grafino AI Agent created ${cleanPct}% promo "${cleanName}" for ${scopeLabel}${reason ? ` (${reason})` : ''}`,
+          amount: cleanPct,
+        });
+        const message = `Created ${cleanPct}% promo "${cleanName}" (${scopeLabel}).`;
+        showToast('success', message);
+        return { ok: true, message };
+      }
+
+      if (action.type === 'SEND_UDHAR_WHATSAPP') {
+        const { customerName, phone, message: waText } = action.payload;
+        let digits = String(phone || '').replace(/\D/g, '');
+        if (digits.startsWith('00')) digits = digits.slice(2);
+        else if (digits.length === 11 && digits.startsWith('03')) digits = `92${digits.slice(1)}`;
+        else if (digits.length === 10 && digits.startsWith('3')) digits = `92${digits}`;
+
+        const waUrl = digits
+          ? `https://wa.me/${digits}?text=${encodeURIComponent(waText)}`
+          : `https://wa.me/?text=${encodeURIComponent(waText)}`;
+
+        if (typeof document !== 'undefined') {
+          const anchor = document.createElement('a');
+          anchor.href = waUrl;
+          anchor.target = '_blank';
+          anchor.rel = 'noopener noreferrer';
+          document.body.appendChild(anchor);
+          anchor.click();
+          document.body.removeChild(anchor);
+        }
+
+        void logAuditEvent({
+          action: 'blind_shift_close',
+          detail: `Grafino AI Agent opened WhatsApp Udhar reminder for "${customerName}" (${digits || 'no phone'})`,
+          amount: action.payload.balance,
+        });
+        const message = digits
+          ? `Opened WhatsApp reminder for ${customerName}.`
+          : `Opened WhatsApp message draft for ${customerName} (select contact to send).`;
+        showToast('success', message);
+        return { ok: true, message };
+      }
+
+      if (action.type === 'RECEIVE_UDHAR_PAYMENT') {
+        const { customerId, customerName, amount, paymentMethod, notes } = action.payload;
+        const customer = entities.find((e) => e.id === customerId && e.isCustomer);
+        if (!customer) {
+          const message = `Customer "${customerName}" not found.`;
+          showToast('error', message);
+          return { ok: false, message };
+        }
+        const cleanAmount = roundMoney(Math.max(0, Number(amount) || 0));
+        if (cleanAmount <= 0) {
+          const message = 'Udhar payment amount must be greater than 0.';
+          showToast('error', message);
+          return { ok: false, message };
+        }
+        const mappedMethod: PaymentMethod =
+          paymentMethod === 'bank' ? 'card' : paymentMethod === 'mobile' ? 'mobile' : 'cash';
+        const noteText =
+          notes?.trim() || `Udhar payment recorded via Grafino AI 2.0 (${paymentMethod})`;
+
+        await receiveCreditPayment(customer.id, cleanAmount, mappedMethod, noteText);
+
+        void logAuditEvent({
+          action: 'blind_shift_close',
+          detail: `Grafino AI Agent received Udhar payment from "${customer.name}" (${paymentMethod})`,
+          amount: cleanAmount,
+        });
+        const message = `Received ${formatMoney(cleanAmount)} Udhar payment from ${customer.name} (${paymentMethod}).`;
+        return { ok: true, message };
+      }
+
+      if (action.type === 'SEND_SUPPLIER_WHATSAPP_ORDER') {
+        const { supplierName, phone, items, message: waText } = action.payload;
+        let digits = String(phone || '').replace(/\D/g, '');
+        if (digits.startsWith('00')) digits = digits.slice(2);
+        else if (digits.length === 11 && digits.startsWith('03')) digits = `92${digits.slice(1)}`;
+        else if (digits.length === 10 && digits.startsWith('3')) digits = `92${digits}`;
+
+        const waUrl = digits
+          ? `https://wa.me/${digits}?text=${encodeURIComponent(waText)}`
+          : `https://wa.me/?text=${encodeURIComponent(waText)}`;
+
+        if (typeof document !== 'undefined') {
+          const anchor = document.createElement('a');
+          anchor.href = waUrl;
+          anchor.target = '_blank';
+          anchor.rel = 'noopener noreferrer';
+          document.body.appendChild(anchor);
+          anchor.click();
+          document.body.removeChild(anchor);
+        }
+
+        const itemCount = Array.isArray(items) ? items.length : 0;
+        void logAuditEvent({
+          action: 'blind_shift_close',
+          detail: `Grafino AI Agent opened WhatsApp order for supplier "${supplierName}" (${itemCount} item${itemCount === 1 ? '' : 's'}, ${digits || 'no phone'})`,
+        });
+        const message = digits
+          ? `Opened WhatsApp purchase order for ${supplierName} (${itemCount} item${itemCount === 1 ? '' : 's'}).`
+          : `Opened WhatsApp order draft for ${supplierName} (select contact to send).`;
+        showToast('success', message);
+        return { ok: true, message };
+      }
+
+      if (action.type === 'ADJUST_PRODUCT_STOCK') {
+        const { productId, delta, reason } = action.payload;
+        const cleanDelta = Number(delta) || 0;
+        if (cleanDelta === 0) {
+          const message = 'Stock adjustment quantity cannot be 0.';
+          showToast('error', message);
+          return { ok: false, message };
+        }
+        const existing = products.find((p) => p.id === productId);
+        if (!existing) {
+          const message = 'Product not found in catalog.';
+          showToast('error', message);
+          return { ok: false, message };
+        }
+        const currentStock =
+          typeof existing.stockQty === 'number' ? existing.stockQty : existing.stock || 0;
+        const nextStock = existing.isWeighed
+          ? roundWeight(Math.max(0, currentStock + cleanDelta))
+          : Math.max(0, Math.round((currentStock + cleanDelta) * 100) / 100);
+        const updated: Product = {
+          ...existing,
+          stock: nextStock,
+          stockQty: nextStock,
+        };
+        await provider.upsert('products', updated);
+        const cleanReason = reason?.trim() || 'Stock adjustment via Grafino AI 2.0';
+        const deltaLabel = cleanDelta > 0 ? `+${cleanDelta}` : `${cleanDelta}`;
+        void logAuditEvent({
+          action: 'blind_shift_close',
+          detail: `Grafino AI Agent adjusted stock for "${existing.name}" (${currentStock} → ${nextStock}, ${deltaLabel}): ${cleanReason}`,
+          amount: Math.abs(cleanDelta),
+        });
+        const message = `Adjusted "${existing.name}" stock: ${currentStock} → ${nextStock} (${deltaLabel}) · ${cleanReason}.`;
+        showToast('success', message);
+        return { ok: true, message };
+      }
+
+      if (action.type === 'CREATE_COMBO_PRODUCT') {
+        const { name, salePrice, items } = action.payload;
+        const cleanName = name.trim();
+        const cleanSalePrice = roundMoney(Math.max(0, Number(salePrice) || 0));
+        if (!cleanName || cleanSalePrice <= 0) {
+          const message = 'Combo name and a valid sale price (> 0) are required.';
+          showToast('error', message);
+          return { ok: false, message };
+        }
+        const comboItems: ComboItem[] = [];
+        for (const item of Array.isArray(items) ? items : []) {
+          const child = products.find((p) => p.id === item.productId);
+          const qty = Math.max(0, Number(item.qty) || 0);
+          if (child && qty > 0) {
+            comboItems.push({
+              productId: child.id,
+              name: child.name,
+              qty,
+            });
+          }
+        }
+        if (comboItems.length === 0) {
+          const message = 'No valid store products found for this combo bundle.';
+          showToast('error', message);
+          return { ok: false, message };
+        }
+        if (!assertStorageQuotaAvailable()) {
+          return { ok: false, message: 'Storage quota reached. Could not create combo product.' };
+        }
+
+        const econ = computeComboEconomics(comboItems, products, cleanSalePrice);
+        const availableStock = computeComboAvailableStock(
+          { isCombo: true, comboItems, stockQty: 0 },
+          products
+        );
+        const ean13 = generateInternalEan13();
+        const comboProduct: Product = {
+          id: makeId('prod'),
+          sku: `COMBO-${Date.now().toString().slice(-5)}`,
+          name: cleanName,
+          categoryId: categories[0]?.id ?? '',
+          mrp: roundMoney(Math.max(cleanSalePrice, econ.totalRetailValue)),
+          retailPrice: cleanSalePrice,
+          wholesalePrice: cleanSalePrice,
+          vipPrice: cleanSalePrice,
+          costPrice: econ.totalCost,
+          taxRate: 0,
+          stock: availableStock,
+          stockQty: availableStock,
+          minStock: 1,
+          unit: 'pack',
+          isWeighed: false,
+          trackExpiry: false,
+          color: '#7c3aed',
+          barcodes: [
+            {
+              code: ean13,
+              packMultiplier: 1,
+              label: 'Combo',
+            },
+          ],
+          isCombo: true,
+          comboItems,
+          active: true,
+        };
+
+        await saveProduct(comboProduct);
+        void logAuditEvent({
+          action: 'blind_shift_close',
+          detail: `Grafino AI Agent created combo product "${cleanName}" (${comboItems.map((i) => `${i.qty}x ${i.name}`).join(', ')}) · EAN-13: ${ean13}`,
+          amount: cleanSalePrice,
+        });
+        const message = `Created combo "${cleanName}" at ${formatMoney(cleanSalePrice)} (Barcode: ${ean13}, ${comboItems.length} item${comboItems.length === 1 ? '' : 's'}).`;
+        return { ok: true, message };
+      }
+
+      return { ok: false, message: 'Unsupported AI action type.' };
+    },
+    [
+      activeCashier,
+      activeBranch.id,
+      addExpense,
+      assertStorageQuotaAvailable,
+      categories,
+      entities,
+      logAuditEvent,
+      products,
+      provider,
+      receiveCreditPayment,
+      saveProduct,
+      showToast,
+    ]
   );
 
   const saveStaffMember: POSContextValue['saveStaffMember'] = useCallback(
@@ -4903,9 +5678,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     sales,
     cashMovements,
     expenses,
+    auditLogs,
+    attendanceRecords,
     promotions,
     zReportHistory,
     settings,
+    markStaffCheckIn,
+    markStaffCheckOut,
+    postStaffSalaryToExpense,
+    logAuditEvent,
     cartItems,
     selectedLineId,
     setSelectedLineId,
@@ -4961,6 +5742,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deleteCustomer,
     savePromotion,
     deletePromotion,
+    executeAIAgentAction,
     saveStaffMember,
     resetStaffPassword,
     deleteStaffMember,

@@ -86,6 +86,15 @@ export interface AIQuotaHistoryEntry {
   adminEmail: string;
 }
 
+export type AIActionType =
+  | 'chat_advisor'
+  | 'expense_scan'
+  | 'catalog_audit'
+  | 'reorder_insights'
+  | 'bulk_import';
+
+export type AIActionCreditCosts = Partial<Record<AIActionType, number>>;
+
 export interface AIConfig {
   enabled: boolean;
   aiDisplayName: string;
@@ -95,8 +104,94 @@ export interface AIConfig {
   monthlyCredits: number;
   usedCredits: number;
   creditsPerAction: number;
+  actionCredits?: AIActionCreditCosts;
   quotaResetMonth: string; // YYYY-MM e.g. "2026-12"
   quotaHistory?: AIQuotaHistoryEntry[];
+}
+
+export type AIAgentPaymentMethod = 'cash' | 'bank' | 'mobile';
+
+export type AIAgentAction =
+  | {
+      type: 'ADD_EXPENSE';
+      payload: {
+        title: string;
+        category: string;
+        amount: number;
+        paymentMethod: AIAgentPaymentMethod;
+        date?: string;
+        notes?: string;
+      };
+    }
+  | {
+      type: 'UPDATE_PRODUCT_PRICE';
+      payload: {
+        productId: string;
+        productName: string;
+        newSalePrice: number;
+        reason?: string;
+      };
+    }
+  | {
+      type: 'CREATE_DISCOUNT_PROMO';
+      payload: {
+        name: string;
+        discountPercent: number;
+        productIds?: string[];
+        reason?: string;
+      };
+    }
+  | {
+      type: 'SEND_UDHAR_WHATSAPP';
+      payload: {
+        customerId: string;
+        customerName: string;
+        phone: string;
+        balance: number;
+        message: string;
+      };
+    }
+  | {
+      type: 'RECEIVE_UDHAR_PAYMENT';
+      payload: {
+        customerId: string;
+        customerName: string;
+        amount: number;
+        paymentMethod: AIAgentPaymentMethod;
+        notes?: string;
+      };
+    }
+  | {
+      type: 'SEND_SUPPLIER_WHATSAPP_ORDER';
+      payload: {
+        supplierId: string;
+        supplierName: string;
+        phone: string;
+        items: Array<{ productName: string; qty: number }>;
+        message: string;
+      };
+    }
+  | {
+      type: 'ADJUST_PRODUCT_STOCK';
+      payload: {
+        productId: string;
+        productName: string;
+        delta: number;
+        reason: string;
+      };
+    }
+  | {
+      type: 'CREATE_COMBO_PRODUCT';
+      payload: {
+        name: string;
+        salePrice: number;
+        items: Array<{ productId: string; productName: string; qty: number }>;
+      };
+    };
+
+export interface AIAdvisorResponse {
+  reply: string;
+  proposedAction?: AIAgentAction | null;
 }
 
 export interface ShopQuotas {
@@ -127,6 +222,8 @@ export interface StoreTenant {
   maxStorageMB?: number;
   status: 'active' | 'suspended';
   licenseStatus?: LicenseStatus;
+  trialEndsAt?: string; // ISO timestamp for 7-day auto-trial expiry
+  supportWhatsApp?: string; // e.g. +923001234567 for trial renewal contact
   registeredDevices?: RegisteredDevice[];
   clientFirebaseConfig?: ClientFirebaseConfig | null;
   aiConfig?: AIConfig;
@@ -268,7 +365,24 @@ export interface StaffMember {
   pinHash?: string;
   isDemoAccount?: boolean;
   active: boolean;
+  monthlySalary?: number; // Optional PKR base monthly salary
   permissions: StaffPermissions;
+}
+
+export type AttendanceStatus = 'present' | 'half_day' | 'absent';
+
+export interface AttendanceRecord {
+  id: string;
+  staffId: string;
+  staffName: string;
+  role: StaffRole;
+  branchId?: string;
+  date: string; // YYYY-MM-DD
+  monthKey: string; // YYYY-MM
+  checkInAt: string; // ISO timestamp
+  checkOutAt?: string; // ISO timestamp
+  status: AttendanceStatus;
+  hoursWorked?: number;
 }
 
 export interface Branch {
@@ -583,8 +697,10 @@ export interface ZReportArchive {
   closedAt: string;
   closedBy: string;
   summary: ZReportSummary;
+  expectedCash?: number;
   countedCash: number;
   variance: number;
+  cashVariance?: number;
   nextOpeningFloat: number;
 }
 
@@ -637,4 +753,25 @@ export interface StoreSettings {
   invoicePrinterName?: string;
   autoPrintReceipt?: boolean;
   printerBridgeUrl?: string;
+  blindCloseEnabled?: boolean;
+}
+
+export type AuditLogAction =
+  | 'void_sale'
+  | 'manual_discount'
+  | 'price_change'
+  | 'delete_product'
+  | 'delete_expense'
+  | 'blind_shift_close';
+
+export interface AuditLogEntry {
+  id: string;
+  action: AuditLogAction;
+  detail: string;
+  amount?: number;
+  staffId: string;
+  staffName: string;
+  role: string;
+  branchId?: string;
+  createdAt: string;
 }

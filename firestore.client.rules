@@ -24,6 +24,13 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isOwnerOrAdmin() {
+      return request.auth != null && (
+        request.auth.token.firebase.sign_in_provider == 'password' ||
+        ('role' in request.auth.token && request.auth.token.role in ['owner', 'admin', 'super_admin'])
+      );
+    }
+
     // Catalog products (including retail variants, combos, and pack barcodes)
     match /products/{productId} {
       allow read, create, update, delete: if isAuthenticatedTerminal();
@@ -94,6 +101,18 @@ service cloud.firestore {
     // Store profile, receipt, printer & loyalty settings
     match /settings/{settingId} {
       allow read, create, update, delete: if isAuthenticatedTerminal();
+    }
+
+    // Staff audit logs (immutable append-only trail)
+    match /audit_logs/{logId} {
+      allow read, create: if isAuthenticatedTerminal();
+      allow update, delete: if false;
+    }
+
+    // Staff attendance & check-in/check-out records
+    match /attendance/{recordId} {
+      allow read, create, update: if isAuthenticatedTerminal();
+      allow delete: if isOwnerOrAdmin();
     }
 
     // Default deny all other collections

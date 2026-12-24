@@ -87,10 +87,11 @@ export const SettingsModule: React.FC = () => {
     restoreShopBackup,
   } = usePOS();
 
+  const normalizedRole = (activeCashier?.role || '').toLowerCase();
   const canManageBackupAndArchive =
-    activeCashier?.role === 'owner' ||
-    activeCashier?.role === 'admin' ||
-    activeCashier?.role === 'super_admin';
+    normalizedRole === 'owner' ||
+    normalizedRole === 'admin' ||
+    normalizedRole === 'super_admin';
 
   const usedOwnersCount = staff.filter((m) => m.role === 'owner').length;
   const usedCashiersCount = staff.filter((m) => m.role === 'cashier').length;
@@ -1615,6 +1616,41 @@ export const SettingsModule: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Owner/Admin Shift Control: Blind Shift Close */}
+          {canManageBackupAndArchive && (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900 border-b border-slate-200 pb-2">
+                <ShieldCheck className="w-4 h-4 text-[#2563EB]" />
+                <span>Shift Control &amp; Anti-Theft</span>
+              </div>
+              <label className="flex items-start justify-between gap-3 cursor-pointer p-3 rounded-lg bg-slate-50 border border-slate-200 hover:bg-slate-100/70 transition-colors">
+                <div>
+                  <div className="text-xs font-bold text-slate-900">
+                    Blind Shift Close (Hide Expected Cash from Cashiers)
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    When enabled, cashiers cannot see expected drawer cash or variance until they
+                    count physical cash and close their shift. Only Owners/Admins can view full
+                    cash variance breakdowns in Z-Report.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.blindCloseEnabled)}
+                  onChange={(e) => {
+                    const nextForm: StoreSettings = {
+                      ...form,
+                      blindCloseEnabled: e.target.checked,
+                    };
+                    setForm(nextForm);
+                    void saveSettings(nextForm);
+                  }}
+                  className="mt-0.5 h-4 w-4 accent-[#2563EB] shrink-0 cursor-pointer"
+                />
+              </label>
+            </div>
+          )}
 
           {/* Grafino AI 2.0 Status Card (Supervisor / Admin PIN Protected) */}
           <GrafinoAIStatusCard />

@@ -249,7 +249,7 @@ export const UdharKhataView: React.FC = () => {
   return (
     <div
       data-testid="udhar-khata-screen"
-      className="h-screen w-full bg-[#F4F6F9] text-slate-900 flex flex-col overflow-hidden"
+      className="h-[100dvh] lg:h-screen w-full bg-[#F4F6F9] text-slate-900 flex flex-col overflow-hidden"
     >
       <div className="no-print">
         <BackOfficeHeader
@@ -317,7 +317,7 @@ export const UdharKhataView: React.FC = () => {
               : 'hidden'
           } lg:static lg:z-auto lg:w-auto lg:max-w-none lg:shadow-none lg:flex lg:col-span-4 xl:col-span-3 bg-white border-r border-slate-200 flex-col min-h-0`}
         >
-          <div className="lg:hidden h-12 px-3.5 border-b border-slate-200 flex items-center justify-between shrink-0 bg-slate-50">
+          <div className="lg:hidden safe-top px-3.5 py-2.5 border-b border-slate-200 flex items-center justify-between shrink-0 bg-slate-50">
             <span className="font-display text-xs font-bold text-slate-900">
               Select Customer ({filteredCustomerRows.length})
             </span>
@@ -325,7 +325,7 @@ export const UdharKhataView: React.FC = () => {
               type="button"
               onClick={() => setMobileCustomerDrawerOpen(false)}
               aria-label="Close customer list"
-              className="w-8 h-8 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-600 cursor-pointer"
+              className="w-10 h-10 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-600 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -573,29 +573,31 @@ export const UdharKhataView: React.FC = () => {
               )}
 
               {/* Customer Header Card */}
-              <div className="bg-white border border-slate-200 rounded-xl p-4 lg:p-5 flex flex-wrap items-center justify-between gap-3 lg:gap-4">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="font-display text-xl font-bold text-slate-900">
+              <div className="w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-xl p-3.5 lg:p-5 flex flex-wrap items-center justify-between gap-3 lg:gap-4">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap min-w-0">
+                    <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 break-words min-w-0">
                       {selectedCustomer.name}
                     </h2>
-                    <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-xs font-semibold text-slate-700">
+                    <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-xs font-semibold text-slate-700 shrink-0">
                       {selectedCustomer.code}
                     </span>
                     {selectedSummary.overdueAmount > 0.005 && (
-                      <span className="px-2 py-0.5 rounded bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5" />
-                        <span>Overdue {formatMoney(selectedSummary.overdueAmount)}</span>
+                      <span className="px-2 py-0.5 rounded bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center gap-1 max-w-full">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">Overdue {formatMoney(selectedSummary.overdueAmount)}</span>
                       </span>
                     )}
                   </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                    <span className="flex items-center gap-1">
-                      <Phone className="w-3.5 h-3.5 text-slate-400" />
-                      {selectedCustomer.phone || 'No phone on file'}
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 min-w-0">
+                    <span className="flex items-center gap-1 min-w-0">
+                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="break-all">{selectedCustomer.phone || 'No phone on file'}</span>
                     </span>
-                    {selectedCustomer.address && <span>· {selectedCustomer.address}</span>}
-                    <span>
+                    {selectedCustomer.address && (
+                      <span className="break-words min-w-0">· {selectedCustomer.address}</span>
+                    )}
+                    <span className="whitespace-nowrap">
                       · Credit Limit:{' '}
                       <strong className="font-mono text-slate-800">
                         {formatMoney(selectedCustomer.creditLimit)}
@@ -620,7 +622,7 @@ export const UdharKhataView: React.FC = () => {
                   )}
                 </div>
 
-                <div className="no-print flex flex-wrap items-center gap-2 lg:gap-2.5 shrink-0">
+                <div className="no-print grid grid-cols-1 sm:flex sm:flex-wrap gap-2 lg:gap-2.5 w-full sm:w-auto shrink-0">
                   {selectedSummary.remainingUdharDue > 0.005 && (() => {
                     const cleanBal = roundMoney(selectedSummary.remainingUdharDue);
                     const formattedBal = Number.isInteger(cleanBal)
@@ -641,7 +643,7 @@ export const UdharKhataView: React.FC = () => {
                         target="_blank"
                         rel="noopener noreferrer"
                         data-testid="udhar-whatsapp-reminder-btn"
-                        className="h-10 px-3.5 rounded-lg bg-[#25D366] hover:bg-[#1FB859] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors"
+                        className="h-10 min-h-[42px] md:min-h-0 px-3.5 rounded-lg bg-[#25D366] hover:bg-[#1FB859] text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
                       >
                         <MessageCircle className="w-4 h-4 shrink-0" />
                         <span>WhatsApp Reminder</span>
@@ -651,9 +653,9 @@ export const UdharKhataView: React.FC = () => {
                   <button
                     type="button"
                     onClick={handlePrintStatement}
-                    className="h-10 px-3.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+                    className="h-10 min-h-[42px] md:min-h-0 px-3.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Printer className="w-4 h-4 text-slate-500" />
+                    <Printer className="w-4 h-4 text-slate-500 shrink-0" />
                     <span>Print Statement</span>
                   </button>
                   <button
@@ -661,9 +663,9 @@ export const UdharKhataView: React.FC = () => {
                     data-testid="udhar-receive-payment-btn"
                     disabled={selectedSummary.remainingUdharDue <= 0.005}
                     onClick={() => openReceivePaymentForm('auto')}
-                    className="h-10 px-4 rounded-lg bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    className="h-10 min-h-[42px] md:min-h-0 px-4 rounded-lg bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                   >
-                    <DollarSign className="w-4 h-4" />
+                    <DollarSign className="w-4 h-4 shrink-0" />
                     <span>Receive Udhar Payment</span>
                   </button>
                 </div>
@@ -926,131 +928,261 @@ export const UdharKhataView: React.FC = () => {
                 </div>
 
                 {rightTab === 'bills' ? (
-                  <div className="w-full overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                          <th className="py-2.5 px-4 whitespace-nowrap">Invoice #</th>
-                          <th className="py-2.5 px-3 whitespace-nowrap">Sale Date</th>
-                          <th className="py-2.5 px-3 whitespace-nowrap">Promised Date</th>
-                          <th className="py-2.5 px-3 text-right whitespace-nowrap">Bill Total</th>
-                          <th className="py-2.5 px-3 text-right whitespace-nowrap">Paid</th>
-                          <th className="py-2.5 px-3 text-right whitespace-nowrap">Remaining</th>
-                          <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
-                          <th className="no-print py-2.5 px-4 text-right whitespace-nowrap">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 text-xs">
-                        {selectedSummary.allUdharInvoices.length === 0 ? (
-                          <tr>
-                            <td colSpan={8} className="py-10 text-center text-slate-500">
-                              No Udhar sales invoices recorded for {selectedCustomer.name} yet.
-                            </td>
-                          </tr>
-                        ) : (
-                          selectedSummary.allUdharInvoices.map(({ doc, status }) => (
-                            <tr key={doc.id} className="hover:bg-slate-50/80">
-                              <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
-                                {doc.documentNumber}
-                              </td>
-                              <td className="py-3 px-3 font-mono text-slate-600 whitespace-nowrap">
-                                {doc.createdAt.slice(0, 10)}
-                              </td>
-                              <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
-                                {doc.dueDate || '—'}
-                              </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                                {formatMoney(status.grandTotal)}
-                              </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">
-                                {formatMoney(status.collectedAmount)}
-                              </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-amber-700 whitespace-nowrap">
-                                {formatMoney(status.remainingDue)}
-                              </td>
-                              <td className="py-3 px-3 whitespace-nowrap">
-                                <span
-                                  className={`inline-flex px-2 py-0.5 rounded text-[11px] font-semibold whitespace-nowrap ${
-                                    status.displayStatus === 'Paid'
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : status.displayStatus === 'Overdue'
-                                        ? 'bg-red-100 text-red-700'
-                                        : status.displayStatus === 'Partial'
-                                          ? 'bg-amber-100 text-amber-800'
-                                          : 'bg-slate-200 text-slate-700'
-                                  }`}
+                  <>
+                    {/* Mobile Udhar Bills Cards (< md) */}
+                    <div className="md:hidden divide-y divide-slate-100">
+                      {selectedSummary.allUdharInvoices.length === 0 ? (
+                        <div className="py-10 px-4 text-center text-xs text-slate-500">
+                          No Udhar sales invoices recorded for {selectedCustomer.name} yet.
+                        </div>
+                      ) : (
+                        selectedSummary.allUdharInvoices.map(({ doc, status }) => (
+                          <div key={doc.id} className="w-full max-w-full overflow-hidden p-3.5 space-y-2.5">
+                            <div className="flex items-start justify-between gap-2 min-w-0">
+                              <div className="min-w-0">
+                                <div className="font-mono font-bold text-xs text-slate-900 break-all">
+                                  {doc.documentNumber}
+                                </div>
+                                <div className="mt-0.5 text-[11px] font-mono text-slate-500">
+                                  Sale: {doc.createdAt.slice(0, 10)}
+                                  {doc.dueDate ? ` · Due: ${doc.dueDate}` : ''}
+                                </div>
+                              </div>
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                                  status.displayStatus === 'Paid'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : status.displayStatus === 'Overdue'
+                                      ? 'bg-red-100 text-red-700'
+                                      : status.displayStatus === 'Partial'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {status.displayStatus}
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2 text-xs bg-slate-50 rounded-lg p-2.5 border border-slate-200/80">
+                              <div className="min-w-0">
+                                <div className="text-[10px] font-semibold text-slate-500">Total</div>
+                                <div className="font-mono font-semibold text-slate-900 tabular-nums truncate">
+                                  {formatMoney(status.grandTotal)}
+                                </div>
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-[10px] font-semibold text-slate-500">Paid</div>
+                                <div className="font-mono font-semibold text-emerald-700 tabular-nums truncate">
+                                  {formatMoney(status.collectedAmount)}
+                                </div>
+                              </div>
+                              <div className="min-w-0 text-right">
+                                <div className="text-[10px] font-semibold text-slate-500">Balance</div>
+                                <div className="font-mono font-bold text-amber-700 tabular-nums truncate">
+                                  {formatMoney(status.remainingDue)}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="no-print flex justify-end">
+                              {status.remainingDue > 0.005 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openReceivePaymentForm(doc.id, status.remainingDue)
+                                  }
+                                  className="w-full min-h-[40px] px-3 rounded-lg bg-[#EFF6FF] active:bg-blue-100 border border-[#2563EB]/30 text-[#1D4ED8] text-xs font-bold cursor-pointer"
                                 >
-                                  {status.displayStatus}
+                                  Collect Payment
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-emerald-600 font-semibold">
+                                  Settled
                                 </span>
-                              </td>
-                              <td className="no-print py-3 px-4 text-right whitespace-nowrap">
-                                {status.remainingDue > 0.005 ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      openReceivePaymentForm(doc.id, status.remainingDue)
-                                    }
-                                    className="px-3 py-1 rounded-md bg-[#EFF6FF] hover:bg-blue-100 border border-[#2563EB]/30 text-[#1D4ED8] text-[11px] font-semibold cursor-pointer whitespace-nowrap"
-                                  >
-                                    Collect
-                                  </button>
-                                ) : (
-                                  <span className="text-[11px] text-emerald-600 font-medium whitespace-nowrap">
-                                    Settled
-                                  </span>
-                                )}
-                              </td>
+                              )}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    {/* Desktop Udhar Bills Table (md+ unchanged) */}
+                    <div className="hidden md:block">
+                      <div className="w-full overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                              <th className="py-2.5 px-4 whitespace-nowrap">Invoice #</th>
+                              <th className="py-2.5 px-3 whitespace-nowrap">Sale Date</th>
+                              <th className="py-2.5 px-3 whitespace-nowrap">Promised Date</th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap">Bill Total</th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap">Paid</th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap">Remaining</th>
+                              <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
+                              <th className="no-print py-2.5 px-4 text-right whitespace-nowrap">Action</th>
                             </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 text-xs">
+                            {selectedSummary.allUdharInvoices.length === 0 ? (
+                              <tr>
+                                <td colSpan={8} className="py-10 text-center text-slate-500">
+                                  No Udhar sales invoices recorded for {selectedCustomer.name} yet.
+                                </td>
+                              </tr>
+                            ) : (
+                              selectedSummary.allUdharInvoices.map(({ doc, status }) => (
+                                <tr key={doc.id} className="hover:bg-slate-50/80">
+                                  <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                                    {doc.documentNumber}
+                                  </td>
+                                  <td className="py-3 px-3 font-mono text-slate-600 whitespace-nowrap">
+                                    {doc.createdAt.slice(0, 10)}
+                                  </td>
+                                  <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
+                                    {doc.dueDate || '—'}
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                                    {formatMoney(status.grandTotal)}
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">
+                                    {formatMoney(status.collectedAmount)}
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-amber-700 whitespace-nowrap">
+                                    {formatMoney(status.remainingDue)}
+                                  </td>
+                                  <td className="py-3 px-3 whitespace-nowrap">
+                                    <span
+                                      className={`inline-flex px-2 py-0.5 rounded text-[11px] font-semibold whitespace-nowrap ${
+                                        status.displayStatus === 'Paid'
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : status.displayStatus === 'Overdue'
+                                            ? 'bg-red-100 text-red-700'
+                                            : status.displayStatus === 'Partial'
+                                              ? 'bg-amber-100 text-amber-800'
+                                              : 'bg-slate-200 text-slate-700'
+                                      }`}
+                                    >
+                                      {status.displayStatus}
+                                    </span>
+                                  </td>
+                                  <td className="no-print py-3 px-4 text-right whitespace-nowrap">
+                                    {status.remainingDue > 0.005 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openReceivePaymentForm(doc.id, status.remainingDue)
+                                        }
+                                        className="px-3 py-1 rounded-md bg-[#EFF6FF] hover:bg-blue-100 border border-[#2563EB]/30 text-[#1D4ED8] text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                      >
+                                        Collect
+                                      </button>
+                                    ) : (
+                                      <span className="text-[11px] text-emerald-600 font-medium whitespace-nowrap">
+                                        Settled
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </>
                 ) : (
-                  <div className="w-full overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                          <th className="py-2.5 px-4 whitespace-nowrap">Date</th>
-                          <th className="py-2.5 px-3 whitespace-nowrap">Invoice / Ref</th>
-                          <th className="py-2.5 px-3">Description</th>
-                          <th className="py-2.5 px-3 text-right whitespace-nowrap">+ Udhar Bill</th>
-                          <th className="py-2.5 px-3 text-right whitespace-nowrap">- Paid</th>
-                          <th className="py-2.5 px-4 text-right whitespace-nowrap">Running Balance</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 text-xs">
-                        {selectedSummary.ledgerEntries.length === 0 ? (
-                          <tr>
-                            <td colSpan={6} className="py-10 text-center text-slate-500">
-                              No ledger entries yet for {selectedCustomer.name}.
-                            </td>
-                          </tr>
-                        ) : (
-                          selectedSummary.ledgerEntries.map((entry) => (
-                            <tr key={entry.id} className="hover:bg-slate-50/80">
-                              <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
-                                {entry.date}
-                              </td>
-                              <td className="py-3 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
-                                {entry.documentNumber}
-                              </td>
-                              <td className="py-3 px-3 text-slate-700">{entry.description}</td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums text-amber-700 font-semibold whitespace-nowrap">
-                                {entry.udharAmount > 0 ? `+${formatMoney(entry.udharAmount)}` : '—'}
-                              </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 font-semibold whitespace-nowrap">
-                                {entry.paidAmount > 0 ? `-${formatMoney(entry.paidAmount)}` : '—'}
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
-                                {formatMoney(entry.runningBalance)}
-                              </td>
+                  <>
+                    {/* Mobile Udhar Khata Ledger Cards (< md) */}
+                    <div className="md:hidden divide-y divide-slate-100">
+                      {selectedSummary.ledgerEntries.length === 0 ? (
+                        <div className="py-10 px-4 text-center text-xs text-slate-500">
+                          No ledger entries yet for {selectedCustomer.name}.
+                        </div>
+                      ) : (
+                        selectedSummary.ledgerEntries.map((entry) => (
+                          <div key={entry.id} className="w-full max-w-full overflow-hidden p-3.5 space-y-2">
+                            <div className="flex items-start justify-between gap-2 min-w-0">
+                              <div className="min-w-0">
+                                <div className="font-mono font-bold text-xs text-slate-900 break-all">
+                                  {entry.documentNumber}
+                                </div>
+                                <div className="text-[11px] font-mono text-slate-500">
+                                  {entry.date}
+                                </div>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <div className="text-[10px] font-semibold uppercase text-slate-400">
+                                  Balance
+                                </div>
+                                <div className="font-mono font-bold text-xs text-slate-900 tabular-nums whitespace-nowrap">
+                                  {formatMoney(entry.runningBalance)}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-xs text-slate-700 break-words">
+                              {entry.description}
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-xs font-mono tabular-nums">
+                              <span className="text-amber-700 font-semibold">
+                                {entry.udharAmount > 0 ? `+${formatMoney(entry.udharAmount)}` : ''}
+                              </span>
+                              <span className="text-emerald-700 font-semibold">
+                                {entry.paidAmount > 0 ? `-${formatMoney(entry.paidAmount)}` : ''}
+                              </span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    {/* Desktop Udhar Khata Ledger Table (md+ unchanged) */}
+                    <div className="hidden md:block">
+                      <div className="w-full overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                              <th className="py-2.5 px-4 whitespace-nowrap">Date</th>
+                              <th className="py-2.5 px-3 whitespace-nowrap">Invoice / Ref</th>
+                              <th className="py-2.5 px-3">Description</th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap">+ Udhar Bill</th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap">- Paid</th>
+                              <th className="py-2.5 px-4 text-right whitespace-nowrap">Running Balance</th>
                             </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 text-xs">
+                            {selectedSummary.ledgerEntries.length === 0 ? (
+                              <tr>
+                                <td colSpan={6} className="py-10 text-center text-slate-500">
+                                  No ledger entries yet for {selectedCustomer.name}.
+                                </td>
+                              </tr>
+                            ) : (
+                              selectedSummary.ledgerEntries.map((entry) => (
+                                <tr key={entry.id} className="hover:bg-slate-50/80">
+                                  <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
+                                    {entry.date}
+                                  </td>
+                                  <td className="py-3 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                                    {entry.documentNumber}
+                                  </td>
+                                  <td className="py-3 px-3 text-slate-700">{entry.description}</td>
+                                  <td className="py-3 px-3 text-right font-mono tabular-nums text-amber-700 font-semibold whitespace-nowrap">
+                                    {entry.udharAmount > 0 ? `+${formatMoney(entry.udharAmount)}` : '—'}
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 font-semibold whitespace-nowrap">
+                                    {entry.paidAmount > 0 ? `-${formatMoney(entry.paidAmount)}` : '—'}
+                                  </td>
+                                  <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
+                                    {formatMoney(entry.runningBalance)}
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </>
                 )}
               </div>
             </div>
