@@ -223,7 +223,7 @@ export const EntitiesModule: React.FC = () => {
           </div>
         </div>
 
-        <div className="w-full overflow-x-auto">
+        <div className="hidden md:block w-full overflow-x-auto">
           <table className="w-full text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] border-b border-slate-200">
               <tr>
@@ -321,6 +321,106 @@ export const EntitiesModule: React.FC = () => {
               ))}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Entity Cards (< md) */}
+        <div className="md:hidden divide-y divide-slate-100">
+          {filtered.length === 0 ? (
+            <div className="py-10 px-4 text-center text-xs text-slate-400">
+              No customers or suppliers match your search.
+            </div>
+          ) : (
+            filtered.map((e) => (
+              <div key={e.id} className="p-3.5 space-y-2.5 bg-white">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-sm text-slate-900 truncate">{e.name}</div>
+                    <div className="text-[11px] text-slate-500 font-mono truncate">
+                      {e.code} · {e.phone || 'No phone'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {e.isCustomer && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#2563EB] text-[10px] font-bold">
+                        CUSTOMER
+                      </span>
+                    )}
+                    {e.isSupplier && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px] font-bold">
+                        SUPPLIER
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+                  <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                    <div className="text-[10px] uppercase text-slate-400 font-semibold">Tier</div>
+                    <div className="uppercase font-bold text-slate-700 mt-0.5 truncate">
+                      {e.defaultTier}
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                    <div className="text-[10px] uppercase text-slate-400 font-semibold">Khata</div>
+                    <div
+                      className={`font-bold tabular-nums mt-0.5 truncate ${
+                        e.creditBalance > 0 ? 'text-amber-700' : 'text-slate-700'
+                      }`}
+                    >
+                      {formatMoney(e.creditBalance)}
+                    </div>
+                    <div className="text-[10px] text-slate-400 tabular-nums truncate">
+                      Limit {formatMoney(e.creditLimit)}
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                    <div className="text-[10px] uppercase text-slate-400 font-semibold">Points</div>
+                    <div className="inline-flex items-center gap-1 font-bold text-[#2563EB] tabular-nums mt-0.5">
+                      <Award className="w-3 h-3 shrink-0" />
+                      <span>{e.loyaltyPoints.toLocaleString()}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+                  {e.creditBalance > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => openPaymentModal(e)}
+                      className="min-h-[38px] px-3 rounded-lg bg-[#EFF6FF] active:bg-blue-100 text-[#2563EB] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer mr-auto"
+                    >
+                      <Wallet className="w-3.5 h-3.5" />
+                      <span>Receive Payment</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setLedgerEntity(e)}
+                    aria-label="View Khata Ledger"
+                    className="min-w-[38px] min-h-[38px] rounded-lg bg-slate-100 active:bg-amber-50 text-amber-700 inline-flex items-center justify-center cursor-pointer"
+                  >
+                    <CreditCard className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditing(e)}
+                    aria-label="Edit Entity"
+                    className="min-w-[38px] min-h-[38px] rounded-lg bg-slate-100 active:bg-slate-200 text-slate-800 inline-flex items-center justify-center cursor-pointer"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteEntity(e.id)}
+                    aria-label="Delete Entity"
+                    className="min-w-[38px] min-h-[38px] rounded-lg bg-slate-100 active:bg-red-50 text-red-700 inline-flex items-center justify-center cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
 
@@ -484,7 +584,7 @@ export const EntitiesModule: React.FC = () => {
       {/* Create / Edit Entity Modal */}
       {editing && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-[70] flex items-end md:items-center justify-center bg-black/50 backdrop-blur-[1px] p-0 md:p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Entity Editor"
@@ -496,24 +596,25 @@ export const EntitiesModule: React.FC = () => {
               await saveEntity(editing);
               setEditing(null);
             }}
-            className="w-full max-w-lg bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xl"
+            className="w-full h-[100dvh] md:h-auto md:max-h-[90vh] md:max-w-lg bg-white md:rounded-2xl md:border md:border-slate-200 shadow-2xl flex flex-col overflow-hidden"
           >
-            <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#2563EB]" />
-                <h3 className="font-display text-sm font-bold text-slate-900">
+            <div className="shrink-0 pt-[max(0.75rem,env(safe-area-inset-top))] px-4 pb-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Users className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <h3 className="font-display text-sm font-bold text-slate-900 truncate">
                   {editing.name ? `Edit ${editing.name}` : 'New Customer / Supplier Entity'}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setEditing(null)}
-                className="text-slate-500 hover:text-slate-900 cursor-pointer"
+                aria-label="Close entity editor"
+                className="w-9 h-9 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 space-y-3 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-slate-700 mb-1">Full Name / Business</label>
@@ -622,17 +723,17 @@ export const EntitiesModule: React.FC = () => {
                 </div>
               </div>
             </div>
-            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+            <div className="shrink-0 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-slate-200 bg-white flex gap-2 md:justify-end">
               <button
                 type="button"
                 onClick={() => setEditing(null)}
-                className="h-9 px-4 rounded-lg bg-slate-100 text-xs text-slate-700 cursor-pointer"
+                className="flex-1 md:flex-none min-h-[42px] md:min-h-0 md:h-9 px-4 rounded-lg bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="h-9 px-5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-bold text-white cursor-pointer"
+                className="flex-1 md:flex-none min-h-[42px] md:min-h-0 md:h-9 px-5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-bold text-white cursor-pointer"
               >
                 Save Entity
               </button>

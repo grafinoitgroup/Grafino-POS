@@ -546,16 +546,16 @@ export const ManagementView: React.FC = () => {
       {/* Tablet / Mobile Slide-Over Sidebar Drawer (< 1024px) */}
       {mobileSidebarOpen && (
         <div
-          className="no-print fixed inset-0 z-50 lg:hidden flex"
+          className="no-print fixed inset-0 z-[80] lg:hidden flex"
           role="dialog"
           aria-modal="true"
           aria-label="Back-office navigation drawer"
         >
           <div
-            className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+            className="fixed inset-0 z-[80] bg-slate-900/50 backdrop-blur-[1px]"
             onClick={() => setMobileSidebarOpen(false)}
           />
-          <aside className="relative z-10 w-[84vw] max-w-[320px] h-[100dvh] bg-white border-r border-slate-200 flex flex-col shadow-2xl text-slate-900">
+          <aside className="relative z-[90] w-[84vw] max-w-[320px] h-[100dvh] bg-white border-r border-slate-200 flex flex-col shadow-2xl text-slate-900">
             {/* Shop + Active Staff Header */}
             <div className="safe-top px-4 pt-3 pb-3 border-b border-slate-200 bg-slate-50 shrink-0">
               <div className="flex items-center justify-between gap-2">

@@ -292,7 +292,7 @@ export const PromotionsModule: React.FC = () => {
             className="h-8 px-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 w-full sm:w-48"
           />
         </div>
-        <div className="w-full overflow-x-auto max-h-[340px] overflow-y-auto">
+        <div className="hidden md:block w-full overflow-x-auto max-h-[340px] overflow-y-auto">
           <table className="w-full text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] sticky top-0 border-b border-slate-200">
               <tr>
@@ -336,6 +336,68 @@ export const PromotionsModule: React.FC = () => {
               })}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Price List Cards (< md) */}
+        <div className="md:hidden divide-y divide-slate-200 max-h-[420px] overflow-y-auto">
+          {filteredProducts.length === 0 ? (
+            <div className="py-8 px-4 text-center text-xs text-slate-500">
+              No products match your filter.
+            </div>
+          ) : (
+            filteredProducts.map((p) => {
+              const whlDiff =
+                p.retailPrice > 0
+                  ? Math.round(((p.retailPrice - p.wholesalePrice) / p.retailPrice) * 100)
+                  : 0;
+              return (
+                <div key={p.id} className="p-3.5 space-y-2.5 bg-white">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-xs text-slate-900 truncate">{p.name}</div>
+                      <div className="text-[11px] font-mono text-slate-500 mt-0.5 truncate">
+                        {p.sku}
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 font-mono text-[10px] font-bold text-amber-800 shrink-0 tabular-nums">
+                      WHL -{whlDiff}%
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                      <div className="text-[10px] uppercase font-semibold text-slate-400">MRP</div>
+                      <div className="font-mono font-semibold text-slate-600 tabular-nums truncate">
+                        {formatMoney(p.mrp)}
+                      </div>
+                    </div>
+                    <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                      <div className="text-[10px] uppercase font-semibold text-slate-400">
+                        Retail
+                      </div>
+                      <div className="font-mono font-bold text-slate-900 tabular-nums truncate">
+                        {formatMoney(p.retailPrice)}
+                      </div>
+                    </div>
+                    <div className="px-2.5 py-1.5 rounded-lg bg-[#EFF6FF]/60 border border-blue-100">
+                      <div className="text-[10px] uppercase font-semibold text-[#2563EB]">
+                        Wholesale
+                      </div>
+                      <div className="font-mono font-bold text-[#2563EB] tabular-nums truncate">
+                        {formatMoney(p.wholesalePrice)}
+                      </div>
+                    </div>
+                    <div className="px-2.5 py-1.5 rounded-lg bg-sky-50/70 border border-sky-100">
+                      <div className="text-[10px] uppercase font-semibold text-sky-700">VIP</div>
+                      <div className="font-mono font-bold text-sky-700 tabular-nums truncate">
+                        {formatMoney(p.vipPrice)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
     </div>

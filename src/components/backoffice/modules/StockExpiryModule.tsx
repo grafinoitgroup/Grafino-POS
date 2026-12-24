@@ -251,7 +251,7 @@ export const StockExpiryModule: React.FC = () => {
               1-click Clearance automatically applies a POS line discount to fast-move expiring stock
             </span>
           </div>
-          <div className="w-full overflow-x-auto">
+          <div className="hidden md:block w-full overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] border-b border-slate-200">
                 <tr>
@@ -339,6 +339,112 @@ export const StockExpiryModule: React.FC = () => {
               </tbody>
             </table>
           </div>
+
+          {/* Mobile FEFO Batches Cards (< md) */}
+          <div className="md:hidden space-y-2.5 p-3">
+            {productBatches.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500">
+                No active product batches found.
+              </div>
+            ) : (
+              productBatches.map((b) => {
+                const prod = products.find((p) => p.id === b.productId);
+                const daysLeft = Math.ceil(
+                  (new Date(b.expiryDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
+                );
+                const expiryBadgeCls =
+                  daysLeft <= 0
+                    ? 'bg-red-50 text-red-700 border-red-200'
+                    : daysLeft <= 7
+                      ? 'bg-red-50 text-red-700 border-red-200'
+                      : daysLeft <= 15
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : daysLeft <= 30
+                          ? 'bg-yellow-50 text-yellow-800 border-yellow-200'
+                          : 'bg-[#EFF6FF] text-[#1D4ED8] border-blue-200';
+
+                return (
+                  <div
+                    key={b.id}
+                    className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 truncate">
+                          {prod?.name ?? b.productId}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 mt-0.5 truncate">
+                          {prod?.sku ? `${prod.sku} · ` : ''}Batch {b.batchNumber}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase shrink-0 ${
+                          b.status === 'active'
+                            ? 'bg-[#EFF6FF] text-[#2563EB] border-blue-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        {b.status}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded border font-mono text-[10px] font-bold ${expiryBadgeCls}`}
+                      >
+                        Exp {b.expiryDate} · {daysLeft <= 0 ? 'EXPIRED' : `${daysLeft}d left`}
+                      </span>
+                      {b.manufactureDate && (
+                        <span className="px-2 py-0.5 rounded bg-slate-50 border border-slate-200 font-mono text-[10px] text-slate-600">
+                          MFG {b.manufactureDate}
+                        </span>
+                      )}
+                      {b.clearanceDiscountPercent ? (
+                        <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800">
+                          -{b.clearanceDiscountPercent}% Active
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                        <div className="text-[10px] uppercase font-semibold text-slate-400">Qty</div>
+                        <div className="font-mono font-bold text-slate-900 tabular-nums truncate">
+                          {b.quantity} {prod?.unit ?? ''}
+                        </div>
+                      </div>
+                      <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                        <div className="text-[10px] uppercase font-semibold text-slate-400">
+                          Unit Cost
+                        </div>
+                        <div className="font-mono font-bold text-slate-700 tabular-nums truncate">
+                          {formatMoney(b.costPrice)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => applyBatchClearance(b, 25)}
+                        className="min-h-[38px] rounded-lg bg-amber-50 active:bg-amber-100 border border-amber-200 text-amber-800 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Percent className="w-3.5 h-3.5" />
+                        <span>Clear -25%</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyBatchClearance(b, 50)}
+                        className="min-h-[38px] rounded-lg bg-red-50 active:bg-red-100 border border-red-200 text-red-700 font-bold text-xs flex items-center justify-center cursor-pointer"
+                      >
+                        Clear -50%
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
 
@@ -366,7 +472,7 @@ export const StockExpiryModule: React.FC = () => {
             </div>
             <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap">{ledgerRows.length} movement(s)</span>
           </div>
-          <div className="w-full overflow-x-auto">
+          <div className="hidden md:block w-full overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] border-b border-slate-200">
                 <tr>
@@ -411,6 +517,51 @@ export const StockExpiryModule: React.FC = () => {
               </tbody>
             </table>
           </div>
+
+          {/* Mobile Stock Movement Ledger Cards (< md) */}
+          <div className="md:hidden space-y-2.5 p-3">
+            {ledgerRows.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500">
+                No stock movements recorded for this product yet.
+              </div>
+            ) : (
+              ledgerRows.map((row) => (
+                <div
+                  key={row.id}
+                  className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono font-bold text-slate-900 truncate">
+                        {row.docNumber}
+                      </div>
+                      <div className="text-[11px] font-medium text-slate-600 truncate">
+                        {row.docType}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono text-xs font-bold tabular-nums shrink-0 ${
+                        row.delta >= 0
+                          ? 'bg-[#EFF6FF] text-[#2563EB]'
+                          : 'bg-red-50 text-red-700'
+                      }`}
+                    >
+                      {row.delta >= 0 ? `+${row.delta}` : row.delta}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>{new Date(row.date).toLocaleString()}</span>
+                    <span className="font-mono font-semibold text-slate-700">
+                      {formatMoney(row.unitCost)}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 truncate">
+                    By {row.actor} · {row.note}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
 
@@ -445,7 +596,7 @@ export const StockExpiryModule: React.FC = () => {
             </div>
           </div>
 
-          <div className="w-full overflow-x-auto max-h-[460px] overflow-y-auto">
+          <div className="hidden md:block w-full overflow-x-auto max-h-[460px] overflow-y-auto">
             <table className="w-full text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] sticky top-0 border-b border-slate-200">
                 <tr>
@@ -504,6 +655,79 @@ export const StockExpiryModule: React.FC = () => {
                 })}
               </tbody>
             </table>
+          </div>
+
+          {/* Mobile Inventory Count Cards (< md) */}
+          <div className="md:hidden space-y-2.5 p-3 max-h-[460px] overflow-y-auto">
+            {products.map((p) => {
+              const raw = countedMap[p.id];
+              const hasInput = raw !== undefined && raw.trim() !== '';
+              const counted = hasInput ? Number.parseFloat(raw) || 0 : p.stockQty;
+              const variance = hasInput ? Math.round((counted - p.stockQty) * 1000) / 1000 : 0;
+              const impact = roundMoney(variance * p.costPrice);
+
+              return (
+                <div
+                  key={p.id}
+                  className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 truncate">{p.name}</div>
+                      <div className="font-mono text-[11px] text-slate-500 mt-0.5 truncate">
+                        {p.sku}
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] font-semibold text-slate-700 shrink-0 tabular-nums">
+                      Sys: {p.stockQty} {p.unit}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 items-end">
+                    <div>
+                      <label className="block text-[10px] uppercase font-semibold text-slate-400 mb-1">
+                        Counted
+                      </label>
+                      <input
+                        type="number"
+                        step={p.isWeighed ? '0.01' : '1'}
+                        min="0"
+                        value={raw ?? ''}
+                        placeholder={String(p.stockQty)}
+                        onChange={(e) =>
+                          setCountedMap((prev) => ({ ...prev, [p.id]: e.target.value }))
+                        }
+                        className="w-full h-9 px-2 rounded-lg bg-slate-50 border border-slate-200 text-right font-mono text-slate-900 tabular-nums focus:outline-none focus:border-[#2563EB]"
+                      />
+                    </div>
+                    <div className="px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-100 text-right">
+                      <div className="text-[10px] uppercase font-semibold text-slate-400">
+                        Variance
+                      </div>
+                      <div
+                        className={`font-mono font-bold tabular-nums mt-0.5 ${
+                          variance > 0
+                            ? 'text-[#2563EB]'
+                            : variance < 0
+                              ? 'text-red-700'
+                              : 'text-slate-500'
+                        }`}
+                      >
+                        {variance === 0 ? '—' : variance > 0 ? `+${variance}` : variance}
+                      </div>
+                    </div>
+                    <div className="px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-100 text-right">
+                      <div className="text-[10px] uppercase font-semibold text-slate-400">
+                        Impact
+                      </div>
+                      <div className="font-mono font-semibold text-slate-700 tabular-nums mt-0.5 truncate">
+                        {variance === 0 ? '—' : formatMoney(impact)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

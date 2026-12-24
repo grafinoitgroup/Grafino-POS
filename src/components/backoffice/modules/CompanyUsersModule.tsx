@@ -138,6 +138,8 @@ export const CompanyUsersModule: React.FC = () => {
   const [staffPassword, setStaffPassword] = useState('');
   const [staffRole, setStaffRole] = useState<'owner' | 'admin' | 'manager' | 'cashier'>('cashier');
   const [staffPin, setStaffPin] = useState('');
+  const [editingPinStaffId, setEditingPinStaffId] = useState<string | null>(null);
+  const [pinDraft, setPinDraft] = useState('');
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -652,7 +654,7 @@ export const CompanyUsersModule: React.FC = () => {
           </form>
         </div>
 
-        <div className="w-full overflow-x-auto">
+        <div className="hidden md:block w-full overflow-x-auto">
           <table className="w-full text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] font-bold border-b border-slate-200">
               <tr>
@@ -823,6 +825,251 @@ export const CompanyUsersModule: React.FC = () => {
               })}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Staff Accounts Cards (< md) */}
+        <div className="md:hidden space-y-2.5 p-3">
+          {staff.map((m) => {
+            const rawRole = String(m.role || 'cashier').trim().toLowerCase();
+            const normalizedRole: StaffRole =
+              rawRole === 'super_admin' ||
+              rawRole === 'owner' ||
+              rawRole === 'admin' ||
+              rawRole === 'manager' ||
+              rawRole === 'cashier'
+                ? (rawRole as StaffRole)
+                : 'cashier';
+            const isOwner = normalizedRole === 'owner';
+            const isEditingPin = editingPinStaffId === m.id;
+            const canVoid = Boolean(m.permissions?.canVoid);
+
+            return (
+              <div
+                key={m.id}
+                className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3 text-xs"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-bold text-sm text-slate-900 flex flex-wrap items-center gap-1.5">
+                      <span className="truncate">{m.name}</span>
+                      {isOwner && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2563EB] uppercase shrink-0">
+                          <Crown className="w-3 h-3" />
+                          Owner
+                        </span>
+                      )}
+                      {normalizedRole === 'admin' && (
+                        <span className="text-[10px] font-bold text-indigo-700 uppercase shrink-0">
+                          Admin
+                        </span>
+                      )}
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500 mt-0.5 truncate">
+                      {m.email ?? 'PIN-only account'}
+                    </div>
+                  </div>
+                  {!isOwner ? (
+                    <button
+                      type="button"
+                      onClick={() => void deleteStaffMember(m.id)}
+                      aria-label={`Remove ${m.name}`}
+                      className="min-w-[38px] min-h-[38px] rounded-lg border border-red-200 bg-red-50 active:bg-red-100 text-red-600 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <span className="px-2 py-1 rounded bg-slate-100 text-[10px] font-semibold text-slate-500 shrink-0">
+                      Protected
+                    </span>
+                  )}
+                </div>
+
+                {normalizedRole === 'cashier' && m.activeDeviceId && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-emerald-50 border border-emerald-200">
+                    <span className="text-[10px] font-semibold text-emerald-700 truncate">
+                      1/1 Device: {m.activeDeviceLabel || m.activeDeviceId}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void resetCashierDeviceLock(m.id)}
+                      className="text-[10px] font-bold text-amber-800 hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      Reset
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] uppercase font-semibold text-slate-400 mb-1">
+                      Role
+                    </label>
+                    {isOwner ? (
+                      <div className="h-9 px-3 rounded-lg bg-blue-50 border border-blue-200 flex items-center text-xs font-bold text-[#2563EB] uppercase">
+                        OWNER
+                      </div>
+                    ) : (
+                      <select
+                        value={normalizedRole}
+                        onChange={(e) => void handleRoleChange(m, e.target.value as StaffRole)}
+                        className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800"
+                      >
+                        <option value="owner">OWNER</option>
+                        <option value="admin">ADMIN</option>
+                        <option value="manager">MANAGER</option>
+                        <option value="cashier">CASHIER</option>
+                      </select>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-[10px] uppercase font-semibold text-slate-400 mb-1">
+                      4-Digit PIN
+                    </label>
+                    {isEditingPin ? (
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={pinDraft}
+                          onChange={(e) =>
+                            setPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))
+                          }
+                          placeholder="0000"
+                          aria-label={`New 4-digit PIN for ${m.name}`}
+                          className="w-full h-9 px-2 rounded-lg border border-[#2563EB] bg-white font-mono text-center text-xs text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!/^\d{4}$/.test(pinDraft)) {
+                              showToast('warning', 'PIN must be exactly 4 digits.');
+                              return;
+                            }
+                            await saveStaffMember({ ...m, pin: pinDraft });
+                            setEditingPinStaffId(null);
+                            setPinDraft('');
+                          }}
+                          className="h-9 px-2.5 rounded-lg bg-[#2563EB] text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="h-9 px-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-slate-600">
+                          {m.pin ? m.pin : '••••'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPinStaffId(m.id);
+                            setPinDraft(m.pin || '');
+                          }}
+                          className="text-[11px] font-bold text-[#2563EB] cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Can Void Toggle Switch + Key Permissions */}
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-semibold text-slate-800">Can Void Bills</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={canVoid}
+                      aria-label={`Toggle Can Void for ${m.name}`}
+                      disabled={isOwner}
+                      onClick={() => void togglePermission(m, 'canVoid', !canVoid)}
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
+                        canVoid ? 'bg-[#2563EB]' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                          canVoid ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+                    <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100 text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={isOwner}
+                        checked={m.permissions?.canRefund ?? false}
+                        onChange={(e) => void togglePermission(m, 'canRefund', e.target.checked)}
+                        className="accent-[#2563EB] disabled:opacity-60"
+                      />
+                      <span>Can Refund</span>
+                    </label>
+                    <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100 text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={isOwner}
+                        checked={m.permissions?.canViewCostPrice ?? false}
+                        onChange={(e) =>
+                          void togglePermission(m, 'canViewCostPrice', e.target.checked)
+                        }
+                        className="accent-[#2563EB] disabled:opacity-60"
+                      />
+                      <span>View Cost</span>
+                    </label>
+                    <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100 text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={isOwner}
+                        checked={m.permissions?.canAccessBackOffice ?? false}
+                        onChange={(e) =>
+                          void togglePermission(m, 'canAccessBackOffice', e.target.checked)
+                        }
+                        className="accent-[#2563EB] disabled:opacity-60"
+                      />
+                      <span>Back-Office</span>
+                    </label>
+                    <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100 text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={isOwner}
+                        checked={m.permissions?.canManageStaff ?? false}
+                        onChange={(e) =>
+                          void togglePermission(m, 'canManageStaff', e.target.checked)
+                        }
+                        className="accent-[#2563EB] disabled:opacity-60"
+                      />
+                      <span>Manage Staff</span>
+                    </label>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <span className="text-[11px] font-medium text-slate-600">Max Discount %</span>
+                    <input
+                      type="number"
+                      disabled={isOwner}
+                      min="0"
+                      max="100"
+                      value={m.permissions?.maxDiscountPercent ?? 10}
+                      onChange={(e) =>
+                        void togglePermission(
+                          m,
+                          'maxDiscountPercent',
+                          Math.min(100, Math.max(0, Number.parseInt(e.target.value, 10) || 0))
+                        )
+                      }
+                      className="w-20 h-8 px-2 rounded-lg bg-white border border-slate-300 text-center font-mono text-xs text-slate-900 tabular-nums disabled:bg-slate-100"
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>

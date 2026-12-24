@@ -716,7 +716,7 @@ export const DocumentsLedgerModule: React.FC = () => {
               </span>
             </div>
 
-            <div className="w-full overflow-x-auto max-h-[300px] overflow-y-auto">
+            <div className="hidden md:block w-full overflow-x-auto max-h-[300px] overflow-y-auto">
               <table className="w-full text-xs border-collapse">
                 <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                   <tr>
@@ -835,6 +835,115 @@ export const DocumentsLedgerModule: React.FC = () => {
                 </tbody>
               </table>
             </div>
+
+            {/* Mobile Documents Cards (< md) */}
+            <div className="md:hidden divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
+              {filteredDocs.length === 0 ? (
+                <div className="py-10 px-4 text-center text-xs text-slate-400">
+                  No documents match the current filters.
+                </div>
+              ) : (
+                filteredDocs.map((doc) => {
+                  const pay = getDocumentPaidStatus(doc);
+                  const active = selectedDoc?.id === doc.id;
+                  const checked = checkedIds.includes(doc.id);
+                  const typeInfo = DOCUMENT_TYPE_CATALOG[doc.type];
+                  const badge =
+                    pay.paidStatus === 'paid'
+                      ? { label: 'Paid', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+                      : pay.paidStatus === 'partial'
+                        ? { label: 'Partial', cls: 'bg-amber-50 text-amber-700 border-amber-200' }
+                        : { label: 'Unpaid', cls: 'bg-red-50 text-red-700 border-red-200' };
+
+                  return (
+                    <div
+                      key={doc.id}
+                      onClick={() => setSelectedDocId(doc.id)}
+                      className={`p-3.5 space-y-2.5 cursor-pointer transition-colors ${
+                        active ? 'bg-[#EFF6FF]' : 'bg-white active:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select document ${doc.documentNumber}`}
+                            checked={checked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => handleToggleCheck(doc.id)}
+                            className="mt-1 rounded border-slate-300 text-[#2563EB] shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-mono text-sm font-bold text-slate-900 truncate">
+                              {doc.documentNumber}
+                            </div>
+                            <div className="text-[11px] font-medium text-slate-600 truncate">
+                              {typeInfo?.label ?? doc.type} · {doc.createdAt.slice(0, 10)}
+                            </div>
+                            <div className="text-xs font-semibold text-slate-800 truncate mt-0.5">
+                              {doc.entityName || doc.customerName || 'Walk-in'}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded border font-sans text-[10px] font-bold uppercase shrink-0 ${badge.cls}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums">
+                        <div className="px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                          <div className="font-sans text-[10px] uppercase text-slate-400 font-semibold">
+                            Total
+                          </div>
+                          <div className="font-bold text-slate-900 truncate">
+                            {fmtMoney(doc.grandTotal)}
+                          </div>
+                        </div>
+                        <div className="px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                          <div className="font-sans text-[10px] uppercase text-slate-400 font-semibold">
+                            Paid
+                          </div>
+                          <div className="font-semibold text-emerald-700 truncate">
+                            {fmtMoney(pay.totalPaid)}
+                          </div>
+                        </div>
+                        <div className="px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                          <div className="font-sans text-[10px] uppercase text-slate-400 font-semibold">
+                            Remaining
+                          </div>
+                          <div
+                            className={`font-bold truncate ${
+                              pay.remainingBalance > 0 ? 'text-amber-700' : 'text-slate-500'
+                            }`}
+                          >
+                            {fmtMoney(pay.remainingBalance)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+                        <span className="text-slate-500 truncate">
+                          {doc.externalDocument ? `Ref: ${doc.externalDocument} · ` : ''}
+                          By {doc.cashierName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openExistingDocumentTab(doc, 'items');
+                          }}
+                          className="h-8 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 font-semibold text-slate-700 shrink-0 cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
 
           {/* Bottom Table: Document Items Preview */}
@@ -871,7 +980,7 @@ export const DocumentsLedgerModule: React.FC = () => {
               )}
             </div>
 
-            <div className="w-full overflow-x-auto max-h-[240px] overflow-y-auto">
+            <div className="hidden md:block w-full overflow-x-auto max-h-[240px] overflow-y-auto">
               <table className="w-full text-xs border-collapse">
                 <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                   <tr>
@@ -927,6 +1036,60 @@ export const DocumentsLedgerModule: React.FC = () => {
                   )}
                 </tbody>
               </table>
+            </div>
+
+            {/* Mobile Document Items Cards (< md) */}
+            <div className="md:hidden divide-y divide-slate-100 max-h-[300px] overflow-y-auto">
+              {!selectedDoc || selectedDoc.items.length === 0 ? (
+                <div className="py-8 px-4 text-center text-xs text-slate-400">
+                  Select a document above to inspect its line items.
+                </div>
+              ) : (
+                selectedDoc.items.map((line) => (
+                  <div key={line.lineId} className="p-3.5 space-y-2 bg-white">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-sans text-xs font-bold text-slate-900">
+                          {line.name}
+                          {line.expiryDate && (
+                            <span className="ml-1.5 text-[10px] font-mono text-amber-700 whitespace-nowrap">
+                              (Exp {line.expiryDate})
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500 mt-0.5 truncate">
+                          {line.sku} · {line.unit}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0 font-mono tabular-nums">
+                        <div className="text-xs font-bold text-[#1D4ED8]">
+                          {fmtMoney(line.lineTotal)}
+                        </div>
+                        <div className="text-[10px] text-slate-500">Qty {line.quantity}</div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums">
+                      <div className="px-2 py-1 rounded bg-slate-50 border border-slate-100">
+                        <div className="font-sans text-[10px] text-slate-400">Ex-Tax</div>
+                        <div className="text-slate-700 truncate">
+                          {fmtMoney(line.priceBeforeTax ?? line.unitPrice)}
+                        </div>
+                      </div>
+                      <div className="px-2 py-1 rounded bg-slate-50 border border-slate-100">
+                        <div className="font-sans text-[10px] text-slate-400">Tax</div>
+                        <div className="text-slate-700 truncate">{line.taxRate}%</div>
+                      </div>
+                      <div className="px-2 py-1 rounded bg-slate-50 border border-slate-100">
+                        <div className="font-sans text-[10px] text-slate-400">Discount</div>
+                        <div className="text-amber-700 truncate">
+                          {line.discountAmount > 0 ? `-${fmtMoney(line.discountAmount)}` : '0.00'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>

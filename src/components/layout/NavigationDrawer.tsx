@@ -252,13 +252,13 @@ export const NavigationDrawer: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-start lg:justify-end bg-slate-900/50 backdrop-blur-[1px] transition-opacity"
+      className="fixed inset-0 z-[80] flex justify-start lg:justify-end"
       role="dialog"
       aria-modal="true"
       aria-label="Grafino POS Navigation Menu"
     >
       {/* Light-Theme Slide-Over Drawer (Left on mobile/tablet, Right on desktop) */}
-      <aside className="order-1 lg:order-2 w-[84vw] max-w-[320px] lg:w-80 lg:max-w-[85vw] h-[100dvh] bg-white border-r lg:border-r-0 lg:border-l border-slate-200 flex flex-col shadow-2xl text-slate-900 animate-in slide-in-from-left lg:slide-in-from-right duration-200">
+      <aside className="relative z-[90] order-1 lg:order-2 w-[84vw] max-w-[320px] lg:w-80 lg:max-w-[85vw] h-[100dvh] bg-white border-r lg:border-r-0 lg:border-l border-slate-200 flex flex-col shadow-2xl text-slate-900 animate-in slide-in-from-left lg:slide-in-from-right duration-200">
         {/* Compact Shop + Active Staff Header */}
         <div className="safe-top px-4 pt-3 pb-3 border-b border-slate-200 bg-slate-50 shrink-0">
           <div className="flex items-center justify-between gap-2">
@@ -493,7 +493,7 @@ export const NavigationDrawer: React.FC = () => {
         type="button"
         aria-label="Close navigation menu"
         onClick={() => setDrawerOpen(false)}
-        className="order-2 lg:order-1 flex-1 cursor-default"
+        className="fixed inset-0 z-[80] bg-slate-900/50 backdrop-blur-[1px] cursor-default"
       />
     </div>
   );

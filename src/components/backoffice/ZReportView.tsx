@@ -690,7 +690,7 @@ export const ZReportView: React.FC = () => {
                     {zReportHistory.length} shift(s)
                   </span>
                 </div>
-                <div className="w-full overflow-x-auto">
+                <div className="hidden md:block w-full overflow-x-auto">
                   <table className="w-full text-xs text-left">
                     <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] font-bold border-b border-slate-200">
                       <tr>
@@ -748,6 +748,71 @@ export const ZReportView: React.FC = () => {
                       })}
                     </tbody>
                   </table>
+                </div>
+
+                {/* Mobile Shift Variance History Cards (< md) */}
+                <div className="md:hidden divide-y divide-slate-100">
+                  {zReportHistory.slice(0, 20).map((shift) => {
+                    const expected =
+                      shift.expectedCash ?? shift.summary.expectedCashInDrawer ?? 0;
+                    const diff = shift.cashVariance ?? shift.variance ?? 0;
+                    const varianceBadgeCls =
+                      diff === 0
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : diff > 0
+                          ? 'bg-sky-50 text-sky-700 border-sky-200'
+                          : 'bg-red-50 text-red-700 border-red-200';
+                    return (
+                      <div key={shift.id} className="p-3.5 space-y-2.5 bg-white">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-mono text-sm font-bold text-slate-900 truncate">
+                              Shift #{shift.shiftNumber}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                              {new Date(shift.closedAt).toLocaleString()}
+                            </div>
+                            <div className="text-xs font-semibold text-slate-700 mt-0.5 truncate">
+                              {shift.registerName} · {shift.closedBy}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded border font-mono text-[11px] font-bold tabular-nums shrink-0 ${varianceBadgeCls}`}
+                          >
+                            {diff > 0 ? '+' : ''}
+                            {formatMoney(diff)}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums">
+                          <div className="px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                            <div className="font-sans text-[10px] uppercase text-slate-400 font-semibold">
+                              Net Sales
+                            </div>
+                            <div className="font-bold text-slate-900 truncate">
+                              {formatMoney(shift.summary.netSales)}
+                            </div>
+                          </div>
+                          <div className="px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                            <div className="font-sans text-[10px] uppercase text-slate-400 font-semibold">
+                              Expected
+                            </div>
+                            <div className="font-semibold text-slate-700 truncate">
+                              {formatMoney(expected)}
+                            </div>
+                          </div>
+                          <div className="px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                            <div className="font-sans text-[10px] uppercase text-slate-400 font-semibold">
+                              Counted
+                            </div>
+                            <div className="font-bold text-slate-900 truncate">
+                              {formatMoney(shift.countedCash)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             )}

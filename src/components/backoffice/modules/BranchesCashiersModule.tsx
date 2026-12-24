@@ -447,7 +447,7 @@ export const BranchesCashiersModule: React.FC = () => {
             </div>
           </div>
 
-          <div className="w-full overflow-x-auto">
+          <div className="hidden md:block w-full overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] font-bold border-b border-slate-200">
                 <tr>
@@ -655,6 +655,193 @@ export const BranchesCashiersModule: React.FC = () => {
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Mobile Attendance & Payroll Cards (< md) */}
+          <div className="md:hidden space-y-2.5 p-3">
+            {payrollStaffList.length === 0 ? (
+              <div className="py-8 px-4 text-center text-xs text-slate-500">
+                No active staff members found for {activeStore.name}.
+              </div>
+            ) : (
+              payrollStaffList.map((member) => {
+                const monthAttendance = attendanceRecords.filter(
+                  (r) =>
+                    r.staffId === member.id &&
+                    r.monthKey === payrollMonth &&
+                    r.status !== 'absent'
+                );
+                const daysPresent = monthAttendance.reduce(
+                  (sum, r) => sum + (r.status === 'half_day' ? 0.5 : 1),
+                  0
+                );
+                const todayRecord = attendanceRecords.find(
+                  (r) => r.staffId === member.id && r.date === todayIso
+                );
+                const baseSalary = Math.max(0, Number(member.monthlySalary) || 0);
+                const defaultPayable =
+                  daysPresent > 0 && baseSalary > 0
+                    ? Math.round((baseSalary / 30) * daysPresent)
+                    : baseSalary;
+                const draftValue =
+                  payableDrafts[member.id] !== undefined
+                    ? payableDrafts[member.id]
+                    : String(defaultPayable || '');
+                const paidExpense = expenses.find(
+                  (exp) =>
+                    exp.category === 'employee_salary' &&
+                    exp.staffId === member.id &&
+                    exp.monthKey === payrollMonth
+                );
+                const selectedMethod: ExpensePaymentMethod =
+                  salaryMethodByStaff[member.id] ?? 'cash';
+
+                return (
+                  <div
+                    key={member.id}
+                    className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 truncate">{member.name}</div>
+                        <div className="text-[11px] uppercase font-medium text-slate-400">
+                          {member.role} · {daysPresent} day(s) present
+                        </div>
+                      </div>
+                      {paidExpense ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold shrink-0">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Paid
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold shrink-0">
+                          Unpaid
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-100">
+                      <div className="text-[11px] text-slate-600">
+                        Base:{' '}
+                        <strong className="font-mono text-slate-900">
+                          {baseSalary > 0 ? formatMoney(baseSalary) : 'Not set'}
+                        </strong>
+                      </div>
+                      {todayRecord ? (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-medium text-emerald-700">
+                            {todayRecord.checkOutAt
+                              ? `Out · ${todayRecord.hoursWorked ?? 0}h`
+                              : `In ${new Date(todayRecord.checkInAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}`}
+                          </span>
+                          {!todayRecord.checkOutAt && (
+                            <button
+                              type="button"
+                              disabled={markingStaffId === member.id}
+                              onClick={() => void handleToggleTodayAttendance(member)}
+                              className="h-7 px-2 rounded border border-amber-300 bg-amber-50 text-amber-800 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              Check Out
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={markingStaffId === member.id}
+                          onClick={() => void handleToggleTodayAttendance(member)}
+                          className="h-7 px-2.5 rounded border border-blue-200 bg-blue-50 text-[#1D4ED8] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          Mark Present
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] uppercase font-semibold text-slate-400 mb-1">
+                          Payable
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="1"
+                          disabled={Boolean(paidExpense)}
+                          value={paidExpense ? String(paidExpense.amount) : draftValue}
+                          onChange={(e) =>
+                            setPayableDrafts((prev) => ({
+                              ...prev,
+                              [member.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="PKR"
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs text-slate-900 disabled:bg-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] uppercase font-semibold text-slate-400 mb-1">
+                          Method
+                        </label>
+                        <select
+                          disabled={Boolean(paidExpense)}
+                          value={paidExpense ? paidExpense.paymentMethod : selectedMethod}
+                          onChange={(e) =>
+                            setSalaryMethodByStaff((prev) => ({
+                              ...prev,
+                              [member.id]: e.target.value as ExpensePaymentMethod,
+                            }))
+                          }
+                          className="w-full h-9 px-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-800 disabled:bg-slate-100"
+                        >
+                          <option value="cash">Cash</option>
+                          <option value="bank_transfer">Bank</option>
+                          <option value="easypaisa_jazzcash">EasyPaisa / JazzCash</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={Boolean(paidExpense) || postingStaffId === member.id}
+                      onClick={async () => {
+                        const amt = Number.parseFloat(draftValue);
+                        if (!Number.isFinite(amt) || amt <= 0) {
+                          showToast(
+                            'warning',
+                            `Enter a valid payable salary amount for ${member.name}.`
+                          );
+                          return;
+                        }
+                        setPostingStaffId(member.id);
+                        try {
+                          await postStaffSalaryToExpense(
+                            member.id,
+                            payrollMonth,
+                            amt,
+                            selectedMethod
+                          );
+                        } finally {
+                          setPostingStaffId(null);
+                        }
+                      }}
+                      className="w-full min-h-[40px] px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-45 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Wallet className="w-3.5 h-3.5" />
+                      <span>
+                        {paidExpense
+                          ? 'Salary Posted'
+                          : postingStaffId === member.id
+                            ? 'Posting...'
+                            : 'Post Salary to Expenses'}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })
+            )}
           </div>
         </section>
       ) : (
@@ -1240,7 +1427,7 @@ export const BranchesCashiersModule: React.FC = () => {
           </form>
         </div>
 
-        <div className="w-full overflow-x-auto">
+        <div className="hidden md:block w-full overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] font-bold border-b border-slate-200">
               <tr>
@@ -1364,6 +1551,137 @@ export const BranchesCashiersModule: React.FC = () => {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Cashiers Cards (< md) */}
+        <div className="md:hidden space-y-2.5 p-3">
+          {storeCashiers.length === 0 ? (
+            <div className="py-8 px-4 text-center text-xs text-slate-500">
+              No cashier accounts created yet for {activeStore.name}. Add your first cashier above.
+            </div>
+          ) : (
+            storeCashiers.map((cashier) => {
+              const selectableCounters = allStoreCounters.filter(
+                (c) => !c.assignedCashier || c.assignedCashier.id === cashier.id
+              );
+              const assignedCounter = allStoreCounters.find(
+                (c) => c.registerId === cashier.registerId
+              );
+
+              return (
+                <div
+                  key={cashier.id}
+                  className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-sm text-slate-900 truncate">
+                        {cashier.name}
+                      </div>
+                      <div className="font-mono text-[11px] text-[#2563EB] truncate mt-0.5">
+                        {cashier.email ?? '—'}
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] font-bold text-slate-600 shrink-0">
+                      PIN ••••
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {assignedCounter ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10px] font-bold text-[#1D4ED8]">
+                        <Monitor className="w-3 h-3" />
+                        {assignedCounter.branchName} · {assignedCounter.registerName}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800">
+                        Unassigned Counter
+                      </span>
+                    )}
+                    {cashier.monthlySalary ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-50 border border-slate-200 font-mono text-[10px] font-semibold text-slate-700">
+                        {formatMoney(cashier.monthlySalary)}/mo
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] uppercase font-semibold text-slate-400 mb-1">
+                      Assigned Branch &amp; Counter
+                    </label>
+                    <select
+                      value={cashier.registerId ?? ''}
+                      onChange={(e) =>
+                        void handleReassignCashierCounter(cashier, e.target.value)
+                      }
+                      aria-label={`Counter for ${cashier.name}`}
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-[#2563EB]"
+                    >
+                      {!cashier.registerId && (
+                        <option value="">Unassigned Counter</option>
+                      )}
+                      {selectableCounters.map((c) => (
+                        <option key={c.registerId} value={c.registerId}>
+                          {c.branchName} · {c.registerName} ({c.registerCode})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {cashier.activeDeviceId ? (
+                    <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-emerald-800 font-semibold text-[11px] min-w-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                        <span className="truncate">
+                          1/1 Active · {cashier.activeDeviceLabel || cashier.activeDeviceId}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void resetCashierDeviceLock(cashier.id)}
+                        className="h-7 px-2.5 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Reset Device</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="inline-flex items-center gap-1.5 text-slate-500 font-medium text-[11px]">
+                      <Laptop className="w-3.5 h-3.5 text-slate-400" />
+                      <span>0/1 Device · Ready to Login</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetTarget(cashier);
+                        setResetNewPassword('');
+                        setResetNewPin('');
+                        setResetSalary(
+                          cashier.monthlySalary ? String(cashier.monthlySalary) : ''
+                        );
+                        setResetError(null);
+                      }}
+                      className="min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white active:bg-slate-100 text-slate-800 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-[#2563EB]" />
+                      <span>Edit / Reset</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteStaffMember(cashier.id)}
+                      className="min-h-[40px] px-3 rounded-lg border border-red-200 bg-red-50 active:bg-red-100 text-red-700 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
       </section>
         </>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import type { Entity, PaymentMethod } from '../../types/pos';
-import { formatMoney, roundMoney } from '../../utils/posEngine';
+import { canAccessBackOffice, formatMoney, roundMoney } from '../../utils/posEngine';
 import { buildWhatsAppShareUrl } from '../../utils/receiptPrinter';
 import {
   addDaysIsoDate,
@@ -40,10 +40,15 @@ export const UdharKhataView: React.FC = () => {
     saveEntity,
     receiveCreditPayment,
     activeBranch,
+    activeCashier,
     settings,
     priceTier,
+    drawerOpen,
+    setActiveView,
+    setActiveManagementModule,
   } = usePOS();
 
+  const allowBackOffice = canAccessBackOffice(activeCashier);
   const todayIso = getTodayIsoDate();
 
   const [search, setSearch] = useState('');
@@ -51,6 +56,10 @@ export const UdharKhataView: React.FC = () => {
   const [rightTab, setRightTab] = useState<'bills' | 'ledger'>('bills');
   const [showNewCustomerForm, setShowNewCustomerForm] = useState(false);
   const [mobileCustomerDrawerOpen, setMobileCustomerDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    if (drawerOpen) setMobileCustomerDrawerOpen(false);
+  }, [drawerOpen]);
 
   // New customer quick-add state
   const [newName, setNewName] = useState('');
@@ -255,9 +264,72 @@ export const UdharKhataView: React.FC = () => {
         <BackOfficeHeader
           title="Customer Udhar / Credit Khata"
           subtitle="Track unpaid customer bills, collect partial installments, and update promised payment dates."
-          onOpenSidebar={() => setMobileCustomerDrawerOpen(true)}
-          sidebarAriaLabel="Open customer list"
         />
+        {/* Mobile / Tablet Quick-Switch Pill Bar (< lg) */}
+        <div
+          className="lg:hidden px-3 py-2 bg-white border-b border-slate-200 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+          aria-label="Quick module switch"
+        >
+          {allowBackOffice && (
+            <button
+              type="button"
+              data-touch-exempt="true"
+              onClick={() => {
+                setActiveManagementModule('dashboard');
+                setActiveView('management');
+              }}
+              className="h-8 px-3 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 border bg-slate-50 text-slate-700 border-slate-200 active:bg-slate-100 cursor-pointer"
+            >
+              Dashboard
+            </button>
+          )}
+          {allowBackOffice && (
+            <button
+              type="button"
+              data-touch-exempt="true"
+              onClick={() => {
+                setActiveManagementModule('products');
+                setActiveView('management');
+              }}
+              className="h-8 px-3 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 border bg-slate-50 text-slate-700 border-slate-200 active:bg-slate-100 cursor-pointer"
+            >
+              Products
+            </button>
+          )}
+          <button
+            type="button"
+            data-touch-exempt="true"
+            className="h-8 px-3 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 border bg-[#2563EB] text-white border-[#2563EB] shadow-2xs cursor-pointer"
+          >
+            Udhar / Khata
+          </button>
+          {allowBackOffice && (
+            <button
+              type="button"
+              data-touch-exempt="true"
+              onClick={() => {
+                setActiveManagementModule('expenses');
+                setActiveView('management');
+              }}
+              className="h-8 px-3 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 border bg-slate-50 text-slate-700 border-slate-200 active:bg-slate-100 cursor-pointer"
+            >
+              Expenses
+            </button>
+          )}
+          {allowBackOffice && (
+            <button
+              type="button"
+              data-touch-exempt="true"
+              onClick={() => {
+                setActiveManagementModule('reports');
+                setActiveView('management');
+              }}
+              className="h-8 px-3 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 border bg-slate-50 text-slate-700 border-slate-200 active:bg-slate-100 cursor-pointer"
+            >
+              Reports
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Portfolio Summary Strip */}
@@ -266,10 +338,10 @@ export const UdharKhataView: React.FC = () => {
           <button
             type="button"
             onClick={() => setMobileCustomerDrawerOpen(true)}
-            className="lg:hidden px-3 py-1.5 rounded-lg bg-[#EFF6FF] border border-[#2563EB]/30 text-[#1D4ED8] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            className="lg:hidden min-h-[40px] px-3 py-1.5 rounded-lg bg-[#EFF6FF] border border-[#2563EB]/30 text-[#1D4ED8] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Users className="w-3.5 h-3.5" />
-            <span>Customers ({filteredCustomerRows.length})</span>
+            <span>Select Customer ({filteredCustomerRows.length})</span>
           </button>
           <div className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200">
             <span className="text-slate-500">Customers Owing: </span>
@@ -313,7 +385,7 @@ export const UdharKhataView: React.FC = () => {
         <aside
           className={`no-print ${
             mobileCustomerDrawerOpen
-              ? 'fixed inset-y-0 left-0 z-50 w-80 max-w-[88vw] flex shadow-2xl'
+              ? 'fixed inset-y-0 left-0 z-[45] w-80 max-w-[88vw] flex shadow-2xl'
               : 'hidden'
           } lg:static lg:z-auto lg:w-auto lg:max-w-none lg:shadow-none lg:flex lg:col-span-4 xl:col-span-3 bg-white border-r border-slate-200 flex-col min-h-0`}
         >
